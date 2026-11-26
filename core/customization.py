@@ -832,6 +832,15 @@ class CustomizationRegistry:
                 css_var="--cust-scroll-inertia-mode",
                 tags=["typography", "animation", "motion"],
             ),
+            OptionSpec(
+                domain="lyrics",
+                name="smooth_extension_reflow",
+                type=OptionType.BOOL,
+                default=True,
+                description="Smoothly adjust surrounding words and lines during sustained syllable extensions",
+                css_var="--cust-lyrics-smooth-reflow",
+                tags=["typography", "animation", "layout"],
+            ),
         ]
         for opt in lyrics_opts:
             self.register_option(opt)
