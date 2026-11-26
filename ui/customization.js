@@ -77,7 +77,6 @@
     'lyrics.alignment': 'layout.lyrics_alignment',
     'lyrics.syllableStretchEnabled': 'lyrics.syllable_stretch_enabled',
     'lyrics.syllablePopEnabled': 'lyrics.syllable_pop_enabled',
-    'lyrics.smoothExtensionReflow': 'lyrics.smooth_extension_reflow',
     'lyrics.fontFamilySecondary': 'lyrics.font_family_secondary',
     'lyrics.fontFamilyAdlib': 'lyrics.font_family_adlib',
     'lyrics.gradientWipeEnabled': 'lyrics.gradient_wipe_enabled',
@@ -603,13 +602,6 @@
         cssVar: '--cust-lyrics-syllable-pop',
         label: 'Syllable Pop Transient',
         tags: ['typography', 'animation']
-      });
-      this.registerProperty('lyrics', 'smooth_extension_reflow', {
-        type: 'boolean',
-        default: true,
-        cssVar: '--cust-lyrics-smooth-reflow',
-        label: 'Smooth Full-Line Reflow',
-        tags: ['typography', 'animation', 'layout']
       });
       this.registerProperty('lyrics', 'font_family_secondary', {
         type: 'string',
@@ -1208,10 +1200,6 @@
           } else if (varName === '--cust-lyrics-bevel') {
             if (canSetAttr) {
               rootEl.setAttribute('data-lyrics-bevel', toBoolStr(val));
-            }
-          } else if (varName === '--cust-lyrics-smooth-reflow') {
-            if (canSetAttr) {
-              rootEl.setAttribute('data-smooth-reflow', toBoolStr(val));
             }
           } else if (varName === '--cust-show-album-art') {
             if (canSetAttr) {
@@ -2584,7 +2572,6 @@
     setElemText('cust-bevel-state', Boolean(engine.get('lyrics.bevel_effect')) ? 'On' : 'Off');
     setElemText('cust-syllable-stretch-state', engine.get('lyrics.syllable_stretch_enabled') !== false ? 'On' : 'Off');
     setElemText('cust-syllable-pop-state', engine.get('lyrics.syllable_pop_enabled') !== false ? 'On' : 'Off');
-    setElemText('cust-smooth-reflow-state', engine.get('lyrics.smooth_extension_reflow') !== false ? 'On' : 'Off');
     setElemText('cust-gradient-wipe-state', engine.get('lyrics.gradient_wipe_enabled') !== false ? 'On' : 'Off');
 
     // 3. Visuals & Particle Systems
@@ -2840,10 +2827,6 @@
     return toggleBooleanSetting('lyrics.syllable_pop_enabled', 'cust-syllable-pop-state', true);
   }
 
-  function toggleCustomizationSmoothReflow() {
-    return toggleBooleanSetting('lyrics.smooth_extension_reflow', 'cust-smooth-reflow-state', true);
-  }
-
   function toggleCustomizationGradientWipe() {
     return toggleBooleanSetting('lyrics.gradient_wipe_enabled', 'cust-gradient-wipe-state', true);
   }
@@ -2911,7 +2894,6 @@
     window.toggleCustomizationBeatSync = toggleCustomizationBeatSync;
     window.toggleCustomizationSyllableStretch = toggleCustomizationSyllableStretch;
     window.toggleCustomizationSyllablePop = toggleCustomizationSyllablePop;
-    window.toggleCustomizationSmoothReflow = toggleCustomizationSmoothReflow;
     window.toggleCustomizationGradientWipe = toggleCustomizationGradientWipe;
     window.toggleCustomizationBreakdownStasis = toggleCustomizationBreakdownStasis;
     window.toggleCustomizationAuroraMesh = toggleCustomizationAuroraMesh;

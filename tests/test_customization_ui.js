@@ -253,7 +253,6 @@ const elementIds = [
   // Phase 3 control element IDs
   'cust-toggle-syllable-stretch', 'cust-syllable-stretch-state',
   'cust-toggle-syllable-pop', 'cust-syllable-pop-state',
-  'cust-toggle-smooth-reflow', 'cust-smooth-reflow-state',
   'cust-toggle-gradient-wipe', 'cust-gradient-wipe-state',
   'cust-toggle-breakdown-stasis', 'cust-breakdown-stasis-state',
   'cust-toggle-aurora-mesh', 'cust-aurora-mesh-state',
@@ -315,7 +314,6 @@ assert.strictEqual(elements['badge-cust-active-scale'].textContent, '1.08x');
 assert.strictEqual(elements['cust-beatsync-state'].textContent, 'On');
 assert.strictEqual(elements['cust-syllable-stretch-state'].textContent, 'On');
 assert.strictEqual(elements['cust-syllable-pop-state'].textContent, 'On');
-assert.strictEqual(elements['cust-smooth-reflow-state'].textContent, 'On');
 assert.strictEqual(elements['cust-gradient-wipe-state'].textContent, 'On');
 assert.strictEqual(elements['cust-breakdown-stasis-state'].textContent, 'On');
 assert.strictEqual(elements['cust-aurora-mesh-state'].textContent, 'On');
@@ -372,19 +370,6 @@ window.toggleCustomizationSyllablePop();
 assert.strictEqual(cust.get('lyrics.syllable_pop_enabled'), true);
 assert.strictEqual(elements['cust-syllable-pop-state'].textContent, 'On');
 console.log('[PASS] toggleCustomizationSyllablePop toggles state and updates badge');
-
-// Test Smooth Full-Line Reflow toggle handler & data-smooth-reflow reflection
-window.toggleCustomizationSmoothReflow();
-assert.strictEqual(cust.get('lyrics.smooth_extension_reflow'), false);
-assert.strictEqual(elements['cust-smooth-reflow-state'].textContent, 'Off');
-cust.cssBridge.flushNow();
-assert.strictEqual(docAttrs['data-smooth-reflow'], 'false');
-window.toggleCustomizationSmoothReflow();
-assert.strictEqual(cust.get('lyrics.smooth_extension_reflow'), true);
-assert.strictEqual(elements['cust-smooth-reflow-state'].textContent, 'On');
-cust.cssBridge.flushNow();
-assert.strictEqual(docAttrs['data-smooth-reflow'], 'true');
-console.log('[PASS] toggleCustomizationSmoothReflow toggles state, badge, and data-smooth-reflow');
 
 // Phase 3: Test Gradient Wipe toggle handler
 window.toggleCustomizationGradientWipe();

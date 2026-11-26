@@ -77,11 +77,9 @@ cust.cssBridge.setProperty('themes', 'color_mode', 'vibrant');
 cust.cssBridge.setProperty('visuals', 'aurora_mesh_enabled', false);
 cust.cssBridge.setProperty('visuals', 'visualizer_ribbon_enabled', true);
 cust.cssBridge.setProperty('layout', 'split_column_duet', true);
-cust.cssBridge.setProperty('lyrics', 'smooth_extension_reflow', false);
 cust.cssBridge.flushNow();
 assert.strictEqual(fakeDocument.documentElement.style._styles['--cust-lyrics-font-size-scale'], '1.2');
 assert.strictEqual(fakeDocument.documentElement.style._styles['--cust-lyric-font-size'], '36px');
-assert.strictEqual(fakeDocument.documentElement.style._styles['--cust-lyrics-smooth-reflow'], 'false');
 assert.strictEqual(docAttrs['data-lyrics-bevel'], 'true');
 assert.strictEqual(docAttrs['data-show-album-art'], 'false');
 assert.strictEqual(docAttrs['data-show-progress-bar'], 'false');
@@ -89,10 +87,6 @@ assert.strictEqual(docAttrs['data-color-mode'], 'vibrant');
 assert.strictEqual(docAttrs['data-aurora-mesh'], 'false');
 assert.strictEqual(docAttrs['data-visualizer-ribbon'], 'true');
 assert.strictEqual(docAttrs['data-split-duet'], 'true');
-assert.strictEqual(docAttrs['data-smooth-reflow'], 'false');
-cust.cssBridge.setProperty('lyrics', 'smooth_extension_reflow', true);
-cust.cssBridge.flushNow();
-assert.strictEqual(docAttrs['data-smooth-reflow'], 'true');
 console.log('[PASS] CSS Bridge reflection to style.setProperty and data-* attributes verified');
 
 // Test 7: Presets & Diffing
@@ -129,20 +123,9 @@ console.log('[PASS] JSON state serialization, export, and import verified');
 cust.set('lyrics.fontSizeScale', 1.4);
 assert.strictEqual(cust.get('lyrics.font_size_scale'), 1.4);
 assert.strictEqual(cust.get('lyrics.fontSizeScale'), 1.4);
-cust.set('lyrics.smoothExtensionReflow', false);
-assert.strictEqual(cust.get('lyrics.smooth_extension_reflow'), false);
-assert.strictEqual(cust.get('lyrics.smoothExtensionReflow'), false);
-cust.set('lyrics.smoothExtensionReflow', true);
 console.log('[PASS] camelCase to snake_case property alias resolution verified');
 
-// Test 11: Schema parity (particle_type, pulse_strength & smooth_extension_reflow)
-const smoothReflowSpec = cust.registry.getProperty('lyrics', 'smooth_extension_reflow');
-assert(smoothReflowSpec, 'lyrics.smooth_extension_reflow spec missing');
-assert.strictEqual(smoothReflowSpec.type, 'boolean');
-assert.strictEqual(smoothReflowSpec.default, true);
-assert.strictEqual(smoothReflowSpec.cssVar, '--cust-lyrics-smooth-reflow');
-assert.strictEqual(smoothReflowSpec.label, 'Smooth Full-Line Reflow');
-assert(smoothReflowSpec.tags.includes('typography') && smoothReflowSpec.tags.includes('animation') && smoothReflowSpec.tags.includes('layout'));
+// Test 11: Schema parity (particle_type & pulse_strength)
 const particleTypeSpec = cust.registry.getProperty('visuals', 'particle_type');
 assert(particleTypeSpec.options.includes('fireflies'), 'particle_type must include fireflies');
 assert(particleTypeSpec.options.includes('vinyl'), 'particle_type must include vinyl');
