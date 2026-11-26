@@ -635,15 +635,33 @@ class TtmlApiTest(unittest.TestCase):
     def test_spicy_api_key_window_api(self):
         with mock.patch("core.resolver.http_get") as mock_get:
             mock_get.return_value = mock.Mock(status_code=200)
-            res = self.api.set_spicy_api_key("sl_sk_testkey9999")
+            res = self.api.set_spicy_api_key("sl_pk_testkey9999")
             self.assertTrue(res["ok"])
             self.assertTrue(res["verified"])
             self.bridge.request_reload.assert_called()
 
         info = self.api.get_spicy_api_key()
         self.assertTrue(info["set"])
-        self.assertEqual(info["key"], "sl_sk_testkey9999")
-        self.assertIn("sl_sk_", info["masked"])
+        self.assertEqual(info["key"], "sl_pk_testkey9999")
+        self.assertIn("sl_pk_", info["masked"])
+
+        # Secret keys must be rejected cleanly
+        bad_res = self.api.set_spicy_api_key("sl_sk_secret9999")
+        self.assertFalse(bad_res["success"])
+        self.assertFalse(bad_res["verified"])
+        self.assertIn("Secret keys", bad_res["error"])
+
+        # HTTP 403 probe must reject and not leave unauthorized key active
+        with mock.patch("core.resolver.http_get") as mock_get:
+            mock_get.return_value = mock.Mock(
+                status_code=403,
+                json=lambda: {"Body": {"error": "origin_not_allowed", "message": "Origin denied"}},
+            )
+            denied_res = self.api.set_spicy_api_key("sl_pk_denied9999")
+            self.assertFalse(denied_res["ok"])
+            self.assertFalse(denied_res["verified"])
+            self.assertIn("origin_not_allowed", denied_res["error"])
+            self.assertFalse(self.api.get_spicy_api_key()["set"])
 
         self.bridge.reset_mock()
         clear_res = self.api.set_spicy_api_key("")

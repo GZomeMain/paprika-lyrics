@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
 import config
 from config import (get_spicy_api_key, BASE_URL, APP_VERSION, PARSER_VERSION,
                     debug_log, warn_missing_api_key)
@@ -11,6 +13,39 @@ from core.ttml_library import TTML_LIBRARY
 ASYNC_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
 _API_KEY_WARNED = False
+_SPICY_COOLDOWN_LOCK = threading.Lock()
+_SPICY_COOLDOWN_UNTIL = 0.0
+_MAX_RETRY_AFTER_S = 300.0
+_DEFAULT_RETRY_AFTER_S = 10.0
+
+
+def _parse_retry_after(res) -> float:
+    """Parses Retry-After header (seconds) with safe bounds for 429/503 responses."""
+    try:
+        headers = getattr(res, "headers", None) or {}
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+        if raw is not None:
+            secs = float(str(raw).strip())
+            if secs > 0:
+                return min(secs, _MAX_RETRY_AFTER_S)
+    except (ValueError, TypeError):
+        pass
+    return _DEFAULT_RETRY_AFTER_S
+
+
+def _extract_spicy_error(res) -> tuple[str, str]:
+    """Extracts documented ErrorEnvelope (`Body.error`, `Body.message`) if present."""
+    try:
+        payload = res.json()
+        if isinstance(payload, dict):
+            body = payload.get("Body") or payload.get("body")
+            if isinstance(body, dict):
+                code = str(body.get("error") or "").strip()
+                msg = str(body.get("message") or "").strip()
+                return code, msg
+    except Exception:
+        pass
+    return "", ""
 
 
 def _warn_key_once():
@@ -189,10 +224,20 @@ def _build_fallback_attribution(source: str | None = None, ttml: str = "") -> di
 
 
 def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple:
+    global _SPICY_COOLDOWN_UNTIL
     api_key = get_spicy_api_key()
     if track_id and api_key:
+        with _SPICY_COOLDOWN_LOCK:
+            cooldown_remaining = _SPICY_COOLDOWN_UNTIL - time.monotonic()
+        if cooldown_remaining > 0:
+            debug_log(f"Spicy Lyrics rate-limit/service backoff active ({cooldown_remaining:.1f}s remaining).")
+            return [], None, None
+
         url = f"{config.BASE_URL}/v1/lyrics/{track_id}"
-        headers = {"Authorization": f"Bearer {api_key}"}
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": f"PaprikaLyrics/{APP_VERSION}",
+        }
         print(f"📡 Querying Spicy Lyrics: {url} ...")
         res = http_get(url, headers=headers, timeout=4.5)
         if res and res.status_code == 200:
@@ -214,7 +259,7 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
 
             if not isinstance(body, dict):
                 debug_log("Spicy Lyrics returned an unexpected body type:", type(data).__name__)
-                return [], None
+                return [], None, None
 
             try:
                 lines, syl_count = parse_spicy_body(body, lrclib_lines=lrclib_lines)
@@ -223,7 +268,7 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                 # degrade to the LRCLIB fallback rather than propagate. A raise
                 # here previously aborted the whole track load.
                 debug_log("Spicy payload failed to parse:", exc)
-                return [], None
+                return [], None, None
             if lines:
                 raw_src = body.get("source")
                 if raw_src is None:
@@ -281,8 +326,17 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                 return lines, source_label, attribution
         elif res and res.status_code == 404:
             print(f"   ℹ️ Spicy Lyrics has no synced syllables for Spotify ID {track_id} (HTTP 404).")
-        elif res and res.status_code in (401, 403):
-            print("   ⚠️ Spicy Lyrics rejected the API key (HTTP %s). Check SPICY_API_KEY." % res.status_code)
+        elif res and res.status_code in (429, 503):
+            retry_s = _parse_retry_after(res)
+            err_code, err_msg = _extract_spicy_error(res)
+            with _SPICY_COOLDOWN_LOCK:
+                _SPICY_COOLDOWN_UNTIL = max(_SPICY_COOLDOWN_UNTIL, time.monotonic() + retry_s)
+            detail = f" ({err_code}: {err_msg})" if err_code else ""
+            print(f"   ⚠️ Spicy Lyrics unavailable/rate-limited (HTTP {res.status_code}{detail}); backing off {retry_s:.0f}s.")
+        elif res and res.status_code in (400, 401, 403):
+            err_code, err_msg = _extract_spicy_error(res)
+            detail = f" ({err_code}: {err_msg})" if err_code else ""
+            print(f"   ⚠️ Spicy Lyrics rejected request (HTTP {res.status_code}{detail}). Check SPICY_API_KEY.")
     return [], None, None
 
 
@@ -345,6 +399,8 @@ def _build_diagnostics(source: str, cache: str, lines: list[dict],
     syl = _count_syllables(lines) if syllables is None else syllables
     if not lines:
         timing = "None"
+    elif all(isinstance(l, dict) and l.get("isStatic") for l in lines):
+        timing = "Static"
     elif syl > 0:
         timing = "Syllable"
     else:

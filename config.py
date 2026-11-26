@@ -157,6 +157,21 @@ def _load_env():
 
 _load_env()
 
+
+def _as_bool(value: str | None) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# Verbose resolver/lyrics diagnostics toggle. Defined early because
+# get_spicy_api_key() calls debug_log() during module initialization.
+DEBUG = _as_bool(os.getenv("SPICY_DEBUG"))
+
+
+def debug_log(*args):
+    """Prints only when SPICY_DEBUG is enabled, keeping normal runs quiet."""
+    if DEBUG:
+        print("[debug]", *args)
+
 # The cache holds the user's listening history, so it is data, not a bundled
 # resource. `.gitignore` names the file, not the folder, so the default beside
 # the app is still the one the README documents.
@@ -321,7 +336,7 @@ def set_spicy_api_key(key: str) -> dict:
     masked = ""
     if clean_key:
         if len(clean_key) > 8:
-            prefix = clean_key[:6] if (clean_key.startswith("sl_pk_") or clean_key.startswith("sl_sk_")) else clean_key[:3]
+            prefix = clean_key[:6] if clean_key.startswith("sl_pk_") else clean_key[:3]
             suffix = clean_key[-4:]
             masked = f"{prefix}••••••••{suffix}"
         else:
@@ -365,7 +380,10 @@ APP_VERSION = "0.3.3"
 # track-wide offset consensus, so cached payloads that stacked duplicate
 # chorus lines at one instant are no longer trustworthy.
 # Bumped to 12: Cached payloads now store creator & provider attribution (Section 6).
-PARSER_VERSION = 12
+# Bumped to 13: Invalidate pre-compliance cached payloads (unknown-source "Apple Music"
+# fallback / old "Community lyrics" labels) and support Type="Static", TransliteratedText,
+# and OppositeAligned per Spicy Lyrics API docs.
+PARSER_VERSION = 13
 # Unified single source of truth for the per-track sync offset. A track whose
 # lyrics came from the on-disk cache opens at DEFAULT_LATENCY_MS; a fresh fetch
 # (a cache miss, so the pipeline is doing network work the cached path never
@@ -412,13 +430,6 @@ def clamp_cache_ttl(val: int | float | str | None) -> int:
 CACHE_TTL_SECONDS = clamp_cache_ttl(os.getenv("SPICY_CACHE_TTL_SECONDS"))
 
 
-def _as_bool(value: str | None) -> bool:
-    return (value or "").strip().lower() in ("1", "true", "yes", "on")
-
-
-# Verbose resolver/lyrics diagnostics toggle.
-DEBUG = _as_bool(os.getenv("SPICY_DEBUG"))
-
 DEFAULT_WIDTH = 430
 DEFAULT_HEIGHT = 680
 
@@ -451,14 +462,8 @@ def log_to_file(message: str) -> bool:
         return False
 
 
-def debug_log(*args):
-    """Prints only when SPICY_DEBUG is enabled, keeping normal runs quiet."""
-    if DEBUG:
-        print("[debug]", *args)
-
-
 def warn_missing_api_key():
-    """Human-readable warning when the Spicy API key is absent."""
+    """Human-readable warning when the Spicy API publishable key is absent."""
     try:
         has_key = bool(get_spicy_api_key())
     except ValueError:
@@ -467,5 +472,6 @@ def warn_missing_api_key():
         print(
             "[Config] SPICY_API_KEY is not set. Syllable-level lyrics from the Spicy "
             "Lyrics API will be unavailable and the app will fall back to LRCLIB.\n"
-            "         Set it in Settings (Ctrl + ,) or in a .env file to enable it."
+            "         Add Paprika Lyrics from https://developers.spicylyrics.org/catalog "
+            "to get a publishable key (sl_pk_...) and set it in Settings (Ctrl + ,) or .env."
         )

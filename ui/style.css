@@ -1377,6 +1377,21 @@ body.mini .fx-canvas,
   filter: blur(0.5px) !important;
 }
 
+body.static-lyrics .line {
+  cursor: default;
+  opacity: 0.92;
+  filter: none;
+}
+
+body.static-lyrics .line:hover {
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+body.static-lyrics .syllable-base {
+  color: rgba(255, 255, 255, 0.92);
+}
+
 /* Lines are roving-tabindex buttons (the active line is a tab stop so keyboard
    users can seek), and Chromium's default ring turned a stray Tab press into a
    box drawn around a lyric — it read as the line being selected. The focus

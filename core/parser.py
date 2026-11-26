@@ -111,10 +111,37 @@ def _extract_text_fields(track_obj: dict) -> tuple[str | None, str | None]:
 
     translation = pick("Translation", "translation", "TranslatedText", "translatedText", "Translated")
     transliteration = pick(
+        "TransliteratedText", "transliteratedText",
         "Transliteration", "transliteration", "RomanizedText", "romanizedText",
         "Romanized", "Romanization", "Romaji", "romaji",
     )
     return translation, transliteration
+
+
+def _build_syllable_transliteration(raw_syllables: list) -> str | None:
+    """
+    Assembles line-level transliteration from syllable-level `TransliteratedText`
+    and `TransliteratedIsPartOfWord` when a whole-group transliteration is absent.
+    """
+    if not isinstance(raw_syllables, list) or not raw_syllables:
+        return None
+    parts: list[str] = []
+    for i, s in enumerate(raw_syllables):
+        if not isinstance(s, dict):
+            continue
+        t = s.get("TransliteratedText") or s.get("transliteratedText")
+        if not isinstance(t, str) or not t.strip():
+            continue
+        txt = t.strip()
+        parts.append(txt)
+        is_part = s.get("TransliteratedIsPartOfWord")
+        if is_part is None:
+            is_part = s.get("transliteratedIsPartOfWord")
+        if i < len(raw_syllables) - 1:
+            if is_part is False or (is_part is None and (t.endswith(" ") or t.endswith("\t"))):
+                parts.append(" ")
+    joined = "".join(parts).strip()
+    return joined or None
 
 
 def is_backing_vocal_text(text: str) -> bool:
@@ -785,15 +812,17 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
     if not isinstance(body, dict):
         return [], 0
 
+    body_type = str(body.get("Type") or body.get("type") or "").strip().lower()
     content = body.get("Content") or body.get("content") or []
     body_lines = body.get("Lines") or body.get("lines") or []
+    is_static_body = (body_type == "static")
     if not content and body_lines:
         content = body_lines
 
     if not isinstance(content, list) or not content:
         return [], 0
 
-    is_seconds = detect_is_seconds(content)
+    is_seconds = False if is_static_body else detect_is_seconds(content)
     total_syllables_found = 0
     parsed_lines = []
 
@@ -808,6 +837,10 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
     for item in content:
         if not isinstance(item, dict):
             continue
+        item_opposite = bool(
+            item.get("OppositeAligned") or item.get("oppositeAligned") or
+            item.get("OppositeAlign") or item.get("oppositeAlign")
+        )
         vocal_tracks = _extract_vocal_tracks(item)
         fallback_item_start = float(item.get("StartTime") or item.get("startTime") or 0) * (1000.0 if is_seconds else 1.0)
         fallback_item_end = float(item.get("EndTime") or item.get("endTime") or 0) * (1000.0 if is_seconds else 1.0)
@@ -826,13 +859,35 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
             else:
                 s_time = float(raw_s) * (1000.0 if is_seconds else 1.0)
 
-            is_bg = is_bg_default or bool(
+            raw_e = track_obj.get("EndTime") or track_obj.get("endTime")
+            item_e_time = float(raw_e) * (1000.0 if is_seconds else 1.0) if raw_e is not None else fallback_item_end
+
+            is_bg = is_bg_default or item_opposite or bool(
                 track_obj.get("IsBackground") or track_obj.get("isBackground") or
+                track_obj.get("OppositeAligned") or track_obj.get("oppositeAligned") or
                 track_obj.get("OppositeAlign") or track_obj.get("oppositeAlign")
             )
 
             # Translation/transliteration are lead-vocal metadata; background echoes ignore them.
             translation, transliteration = (None, None) if is_bg else _extract_text_fields(track_obj)
+            if not is_bg and not transliteration and isinstance(raw_syllables, list):
+                transliteration = _build_syllable_transliteration(raw_syllables)
+
+            # Static lyrics (Body.Type == "Static"): untimed lines from Spicy Lyrics API.
+            if is_static_body and not raw_words_native and not raw_syllables:
+                static_text = (track_obj.get("Text") or track_obj.get("text") or "").strip()
+                if static_text:
+                    parsed_lines.append({
+                        "startTimeMs": 0.0,
+                        "endTimeMs": 0.0,
+                        "text": static_text,
+                        "words": [],
+                        "isBackground": is_bg or is_backing_vocal_text(static_text),
+                        "isStatic": True,
+                        "translation": translation,
+                        "transliteration": transliteration,
+                    })
+                continue
 
             # Path 1: Native Words structure
             if raw_words_native and isinstance(raw_words_native, list) and len(raw_words_native) > 0:
@@ -936,6 +991,7 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
                 "own_text": reference_text,
                 "has_own_text": has_own_text,
                 "s_time": s_time,
+                "e_time": item_e_time,
                 "is_bg": is_bg,
                 "translation": translation,
                 "transliteration": transliteration,
@@ -947,7 +1003,7 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
                 ],
             })
 
-    if lrclib_occurrences and pending_path2:
+    if lrclib_occurrences and pending_path2 and not is_static_body:
         _lrclib_reference_plan(pending_path2, lrclib_occurrences, lrclib_lines)
 
     for item in pending_path2:
@@ -985,7 +1041,12 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
         else:
             words = fallback_segment_syllables(clean_syllables)
 
-        e_time = clean_syllables[-1]["endTimeMs"] if clean_syllables else s_time + 4000.0
+        if clean_syllables:
+            e_time = clean_syllables[-1]["endTimeMs"]
+        elif item.get("e_time", 0.0) > s_time:
+            e_time = item["e_time"]
+        else:
+            e_time = s_time + 4000.0
         if e_time <= s_time:
             e_time = s_time + 4000.0
 
@@ -1001,7 +1062,8 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
             "transliteration": item["transliteration"],
         })
 
-    parsed_lines.sort(key=lambda x: x["startTimeMs"])
+    if not is_static_body:
+        parsed_lines.sort(key=lambda x: x["startTimeMs"])
     return parsed_lines, total_syllables_found
 
 

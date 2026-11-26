@@ -83,8 +83,8 @@ Prebuilt binaries for 64-bit Windows are published under [**Releases**](https://
 
 > [!WARNING]
 > **Spicy Lyrics API Notice:**
-> Syllable-level (word-by-word) lyrics from the Spicy Lyrics provider require a valid API key (`SPICY_API_KEY`), configurable in **Settings (<kbd>Ctrl</kbd> + <kbd>,</kbd>) → Lyrics** or via your environment.
-> For obtaining a Spicy Lyrics API key, go to: `---` *(Application is currently still under review. In the meantime, Paprika works completely out-of-the-box using line-synced lyrics via LRCLIB, and fully supports custom syllable-synced `.ttml` files placed in the `ttml/` folder).*
+> Syllable-level (word-by-word) lyrics from the Spicy Lyrics provider require a **publishable client key** (`sl_pk_...`) configured in **Settings (<kbd>Ctrl</kbd> + <kbd>,</kbd>) → Lyrics** or via your `.env` (`SPICY_API_KEY`). Secret keys (`sl_sk_...`) are strictly rejected in desktop clients per Spicy Lyrics Developer Terms.
+> To get your client key without creating a developer application, add **Paprika Lyrics** from the [**Spicy Lyrics App Catalog**](https://developers.spicylyrics.org/catalog). *(In the meantime or without a key, Paprika works out-of-the-box using line-synced lyrics via LRCLIB, and supports custom syllable-synced `.ttml` files placed in the `ttml/` folder).*
 
 ---
 

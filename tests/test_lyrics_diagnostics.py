@@ -620,6 +620,45 @@ class AttributionTest(unittest.TestCase):
             L.get_spicy_api_key = orig_key
             L.http_get = orig_get
 
+    def test_rate_limit_and_503_retry_after_backoff(self):
+        import core.lyrics as L
+        from types import SimpleNamespace
+
+        orig_key = L.get_spicy_api_key
+        orig_get = L.http_get
+        calls = []
+        L.get_spicy_api_key = lambda: "sl_pk_test_key"
+
+        def mock_get(*a, **k):
+            calls.append(a[0])
+            return SimpleNamespace(
+                status_code=429,
+                headers={"Retry-After": "15"},
+                json=lambda: {"Body": {"error": "rate_limited", "message": "Slow down"}},
+            )
+
+        L.http_get = mock_get
+        with L._SPICY_COOLDOWN_LOCK:
+            L._SPICY_COOLDOWN_UNTIL = 0.0
+        try:
+            lines, src, attr = L.fetch_spicy_with_id("track_1")
+            self.assertEqual((lines, src, attr), ([], None, None))
+            self.assertEqual(len(calls), 1)
+            # Second immediate call must back off without hitting the network
+            lines2, src2, attr2 = L.fetch_spicy_with_id("track_2")
+            self.assertEqual((lines2, src2, attr2), ([], None, None))
+            self.assertEqual(len(calls), 1)
+        finally:
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = 0.0
+            L.get_spicy_api_key = orig_key
+            L.http_get = orig_get
+
+    def test_static_timing_diagnostics(self):
+        from core.lyrics import _build_diagnostics
+        diag = _build_diagnostics("Spicy (spicy_lyrics)", "miss", [{"text": "Line 1", "isStatic": True}])
+        self.assertEqual(diag["timing"], "Static")
+
     def test_diagnostics_carries_attribution(self):
         custom_attr = {
             "provider": "community",

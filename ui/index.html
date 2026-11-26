@@ -734,7 +734,7 @@
               <p class="sp-hint">Choose typography for lyrics and interface. Supports .ttf, .otf, and .woff2.</p>
             </section>
 
-            <!-- Spicy Lyrics API Secret Key -->
+            <!-- Spicy Lyrics API Publishable Key -->
             <section class="sp-group">
               <h2 class="sp-group-title">Spicy Lyrics API</h2>
               <div class="spicy-key-card" id="spicy-key-card">
@@ -744,22 +744,22 @@
                 </div>
                 <div class="spicy-input-wrap">
                   <input type="password" id="spicy-key-input" class="spicy-input"
-                         placeholder="Paste secret key: sl_sk_…"
-                         aria-label="Spicy Lyrics API secret key"
+                         placeholder="Paste publishable key: sl_pk_…"
+                         aria-label="Spicy Lyrics API publishable key"
                          autocomplete="off" spellcheck="false">
-                  <button type="button" class="spicy-btn spicy-eye" id="spicy-key-toggle" title="Show / hide secret key" aria-label="Show or hide secret key">
+                  <button type="button" class="spicy-btn spicy-eye" id="spicy-key-toggle" title="Show / hide API key" aria-label="Show or hide API key">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
                       <circle cx="12" cy="12" r="3"/>
                     </svg>
                   </button>
-                  <button type="button" class="spicy-btn spicy-btn-save" id="spicy-key-save" title="Save secret key">Save</button>
+                  <button type="button" class="spicy-btn spicy-btn-save" id="spicy-key-save" title="Save publishable key">Save</button>
                   <button type="button" class="spicy-btn spicy-btn-clear" id="spicy-key-clear" title="Clear key">Clear</button>
                 </div>
                 <div class="spicy-key-feedback" id="spicy-key-feedback" role="status" aria-live="polite"></div>
                 <div class="spicy-key-hint">
-                  Unlocks studio-quality syllable (word-by-word) synced lyrics. Get a free key at
-                  <a href="https://developers.spicylyrics.org" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">developers.spicylyrics.org</a>.
+                  Unlocks studio-quality syllable (word-by-word) synced lyrics using a publishable key (<code>sl_pk_…</code>; secret keys <code>sl_sk_…</code> are rejected). Add Paprika Lyrics from the
+                  <a href="https://developers.spicylyrics.org/catalog" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics Catalog</a> to get your key.
                 </div>
               </div>
             </section>

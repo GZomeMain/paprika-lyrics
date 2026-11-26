@@ -74,11 +74,11 @@ class EnvFileLoadingTests(unittest.TestCase):
         # The regression guard for the fix: moving the loader must not cost the
         # settings that were already working.
         out = _load_config_isolated("""
-            SPICY_API_KEY=key-from-file
+            SPICY_API_KEY=sl_pk_from_file
             SPICY_CACHE_TTL_SECONDS=120
             SPICY_DEBUG=1
         """)
-        self.assertEqual(out["key"], "key-from-file")
+        self.assertEqual(out["key"], "sl_pk_from_file")
         self.assertEqual(out["ttl"], 120)
         self.assertTrue(out["debug"])
 
@@ -88,19 +88,27 @@ class EnvFileLoadingTests(unittest.TestCase):
             SPICY_TTML_DIR=E:/from-file
             SPICY_WEBVIEW_DIR=E:/from-file
             SPICY_FONT_DIR=E:/from-file
-            SPICY_API_KEY=key-from-file
+            SPICY_API_KEY=sl_pk_from_file
             """,
             environ={
                 "SPICY_TTML_DIR": "E:/from-shell",
                 "SPICY_WEBVIEW_DIR": "E:/from-shell",
                 "SPICY_FONT_DIR": "E:/from-shell",
-                "SPICY_API_KEY": "key-from-shell",
+                "SPICY_API_KEY": "sl_pk_from_shell",
             },
         )
         self.assertEqual(Path(out["ttml"]).as_posix(), "E:/from-shell")
         self.assertEqual(Path(out["webview"]).as_posix(), "E:/from-shell")
         self.assertEqual(Path(out["fonts"]).as_posix(), "E:/from-shell")
-        self.assertEqual(out["key"], "key-from-shell")
+        self.assertEqual(out["key"], "sl_pk_from_shell")
+
+    def test_secret_key_in_env_does_not_crash_import_and_is_rejected(self):
+        out = _load_config_isolated("""
+            SPICY_API_KEY=sl_sk_secret_should_be_rejected
+            SPICY_DEBUG=1
+        """)
+        self.assertEqual(out["key"], "")
+        self.assertTrue(out["debug"])
 
     def test_a_missing_env_file_leaves_the_defaults(self):
         out = _load_config_isolated(None)
@@ -128,15 +136,15 @@ class EnvQuoteHandlingTests(unittest.TestCase):
         # a path that pointed at a folder that does not exist.
         out = _load_config_isolated("""
             SPICY_TTML_DIR="E:/Users/O'Brien/lyrics"
-            SPICY_API_KEY='it's a key'
+            SPICY_API_KEY='sl_pk_it\\'s_a_key'
         """)
         self.assertEqual(Path(out["ttml"]).as_posix(), "E:/Users/O'Brien/lyrics")
-        self.assertEqual(out["key"], "it's a key")
+        self.assertEqual(out["key"], "sl_pk_it\\'s_a_key")
 
     def test_an_unmatched_quote_is_left_alone(self):
         # A lone quote is part of the value, not a wrapper around it.
-        out = _load_config_isolated("SPICY_API_KEY=\"half-quoted\n")
-        self.assertEqual(out["key"], '"half-quoted')
+        out = _load_config_isolated("SPICY_API_KEY=sl_pk_half\"quoted\n")
+        self.assertEqual(out["key"], 'sl_pk_half"quoted')
 
 
 class FrozenPathTests(unittest.TestCase):
@@ -406,16 +414,16 @@ class SpicyApiKeyManagementTests(unittest.TestCase):
         config.SPICY_API_KEY = self._orig_config_key
 
     def test_set_and_get_spicy_api_key(self):
-        res = config.set_spicy_api_key("sl_sk_abcdef123456")
+        res = config.set_spicy_api_key("sl_pk_abcdef123456")
         self.assertTrue(res["ok"])
         self.assertTrue(res["key_set"])
-        self.assertIn("sl_sk_", res["masked"])
+        self.assertIn("sl_pk_", res["masked"])
         self.assertIn("3456", res["masked"])
-        self.assertEqual(config.get_spicy_api_key(), "sl_sk_abcdef123456")
-        self.assertEqual(os.environ.get("SPICY_API_KEY"), "sl_sk_abcdef123456")
+        self.assertEqual(config.get_spicy_api_key(), "sl_pk_abcdef123456")
+        self.assertEqual(os.environ.get("SPICY_API_KEY"), "sl_pk_abcdef123456")
 
     def test_clear_spicy_api_key(self):
-        config.set_spicy_api_key("sl_sk_samplekey")
+        config.set_spicy_api_key("sl_pk_samplekey")
         res = config.set_spicy_api_key("")
         self.assertTrue(res["ok"])
         self.assertFalse(res["key_set"])

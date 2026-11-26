@@ -3684,7 +3684,8 @@ function resolveAttributionProvider(attr, srcLabel) {
   } else if (rawProvider === 'none' || rawProvider === 'unknown') {
     provider = 'unknown';
   } else if (!rawProvider) {
-    if (s.includes('apple')) provider = 'apple_music';
+    if (s === 'unknown' || s === 'none' || s.includes('(unknown)') || s.includes('(none)')) provider = 'unknown';
+    else if (s.includes('apple')) provider = 'apple_music';
     else if (s.includes('spotify')) provider = 'spotify';
     else if (s.includes('lrclib')) provider = 'lrclib';
     else if (s.includes('local')) provider = 'local';
@@ -4118,10 +4119,14 @@ function renderDiagnostics() {
   let sourceText = d.source || '\u2014';
   if (d.source) {
     const sLower = d.source.trim().toLowerCase();
-    if (sLower === 'none' || sLower === 'unknown') {
+    if (sLower === 'none' || sLower === 'unknown' || sLower === 'spicy (unknown)' || sLower === 'spicy (none)') {
       sourceText = 'Unknown';
     } else if (sLower.includes('community') || sLower === 'spicy' || sLower === 'spicy_lyrics' || sLower === 'spicy (spicy_lyrics)' || sLower === 'spicy (community)') {
       sourceText = 'Spicy Lyrics';
+    } else if (sLower === 'spicy (apple_music)' || sLower === 'apple_music') {
+      sourceText = 'Apple Music';
+    } else if (sLower === 'spicy (spotify)' || sLower === 'spotify') {
+      sourceText = 'Spotify';
     }
   }
 
@@ -4590,7 +4595,9 @@ function saveSpicyApiKey() {
       .then((res) => {
         spicyKeyBusy = false;
         input.dataset.editing = '';
-        if (res && res.verified) {
+        if (res && (res.success === false || res.ok === false || res.error)) {
+          setSpicyFeedback(res.error || res.status || 'Invalid API key.', 'is-error');
+        } else if (res && res.verified) {
           setSpicyFeedback(res.status || 'Key saved & verified!', 'is-success');
         } else if (res && res.key_set) {
           setSpicyFeedback(res.status || 'Key saved.', 'is-warning');
@@ -8345,8 +8352,6 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
   currentLyricsSource = sourceName || "";
   if (attribution && typeof attribution === 'object') {
     currentAttribution = attribution;
-  } else if (diagnostics && diagnostics.attribution) {
-    currentAttribution = diagnostics.attribution;
   } else {
     currentAttribution = null;
   }
@@ -8430,6 +8435,7 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     container.replaceChildren();
 
     if (!data || data.length === 0) {
+      document.body.classList.remove('static-lyrics');
       const box = document.createElement('div');
       box.className = 'lyrics-empty';
       const icon = document.createElement('div');
@@ -8448,6 +8454,9 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
       renderCornerAttribution();
       return;
     }
+
+    const isStaticTrack = data.length > 0 && data.every((l) => Boolean(l && l.isStatic));
+    document.body.classList.toggle('static-lyrics', isStaticTrack);
 
     lyrics = data.map(line => {
       line.words = prepareLineFallbackWords(line);
@@ -8522,6 +8531,7 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
       // (the card's leading sat over the first line's blank top). Anything that
       // is not inside a word group, or the translation line, is not a seek.
       lineDiv.onclick = (e) => {
+        if (line.isStatic) return;
         const target = e.target;
         const onWord = !!(target && target.closest && target.closest('.word-group, .line-secondary'));
         if (!onWord) return;
@@ -8660,13 +8670,18 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     // screen, unsynced — until the user clicks a line (which forces a hydrated
     // render at the click position). Seeding the active window before painting
     // keeps the paused render one-shot: this paints once, then sleeps again.
-    updateLineDepthOfField([0]);
-    renderProgress(playheadMs + latencyOffsetMs);
-    if (activeLineIdx >= 0 && lyricDom[activeLineIdx]) {
-      scrollToActiveCluster([activeLineIdx]);
-      updateLineDepthOfField();
+    if (isStaticTrack) {
+      container.scrollTop = 0;
+      renderProgress(playheadMs + latencyOffsetMs);
     } else {
-      scrollToActiveCluster([0]);
+      updateLineDepthOfField([0]);
+      renderProgress(playheadMs + latencyOffsetMs);
+      if (activeLineIdx >= 0 && lyricDom[activeLineIdx]) {
+        scrollToActiveCluster([activeLineIdx]);
+        updateLineDepthOfField();
+      } else {
+        scrollToActiveCluster([0]);
+      }
     }
     // Every line is fitted to the column before the first paint: a line whose widest
     // word does not fit would otherwise be clipped for the user who is looking at it.
@@ -8860,6 +8875,14 @@ window.syncPlayhead = function(ms, mode) {
 
 function renderProgress(ms) {
   if (!lyrics || lyrics.length === 0 || !lyricDom || lyricDom.length === 0) return;
+
+  if (lyrics.every((l) => Boolean(l && l.isStatic))) {
+    const introDots = document.getElementById('intro-dots');
+    if (introDots) introDots.style.display = 'none';
+    updateBeatLive(ms);
+    updateMoment(ms);
+    return;
+  }
 
   updateGapIndicator(ms);
   // Art pulse runs only inside the plan's driven runs (see core/beat.py).

@@ -452,6 +452,82 @@ class MalformedPayloadTest(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertTrue(lines[0]["words"])
 
+    def test_static_lyrics_payload_preserves_order_and_marks_static(self):
+        body = {
+            "Type": "Static",
+            "Lines": [
+                {"Text": "First static line", "TransliteratedText": "First romaji", "TranslatedText": "First trans"},
+                {"Text": "Second static line"},
+            ],
+        }
+        lines, count = parse_spicy_body(body)
+        self.assertEqual(count, 0)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["text"], "First static line")
+        self.assertEqual(lines[1]["text"], "Second static line")
+        self.assertTrue(all(l.get("isStatic") for l in lines))
+        self.assertEqual(lines[0]["transliteration"], "First romaji")
+        self.assertEqual(lines[0]["translation"], "First trans")
+
+    def test_line_lyrics_preserves_end_time_and_opposite_aligned(self):
+        body = {
+            "Type": "Line",
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "OppositeAligned": True,
+                    "Text": "Secondary singer",
+                    "StartTime": 10.0,
+                    "EndTime": 12.5,
+                    "TransliteratedText": "sek-on-da-ry",
+                    "TranslatedText": "Singer two",
+                }
+            ],
+        }
+        lines, count = parse_spicy_body(body)
+        self.assertEqual(count, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["startTimeMs"], 10000.0)
+        self.assertEqual(lines[0]["endTimeMs"], 12500.0)
+        self.assertTrue(lines[0]["isBackground"])
+
+    def test_syllable_level_transliterated_text_and_opposite_aligned(self):
+        body = {
+            "Type": "Syllable",
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "OppositeAligned": False,
+                    "Lead": {
+                        "StartTime": 1.0,
+                        "EndTime": 2.0,
+                        "Syllables": [
+                            {
+                                "Text": "東",
+                                "StartTime": 1.0,
+                                "EndTime": 1.4,
+                                "IsPartOfWord": True,
+                                "TransliteratedText": "to",
+                                "TransliteratedIsPartOfWord": True,
+                            },
+                            {
+                                "Text": "京",
+                                "StartTime": 1.4,
+                                "EndTime": 2.0,
+                                "IsPartOfWord": False,
+                                "TransliteratedText": "kyo",
+                                "TransliteratedIsPartOfWord": False,
+                            },
+                        ],
+                    },
+                }
+            ],
+        }
+        lines, count = parse_spicy_body(body)
+        self.assertEqual(count, 2)
+        self.assertFalse(lines[0]["isBackground"])
+        self.assertEqual(lines[0]["transliteration"], "tokyo")
+
 
 if __name__ == "__main__":
     unittest.main()

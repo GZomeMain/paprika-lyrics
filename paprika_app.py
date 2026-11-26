@@ -1194,22 +1194,53 @@ class WindowApi:
             try:
                 from core.resolver import http_get
                 test_url = f"{config.BASE_URL}/v1/lyrics/{config.SPICY_PROBE_TRACK_ID}"
-                resp = http_get(test_url, headers={"Authorization": f"Bearer {clean_key}"}, timeout=3.0)
+                resp = http_get(
+                    test_url,
+                    headers={
+                        "Authorization": f"Bearer {clean_key}",
+                        "User-Agent": f"PaprikaLyrics/{APP_VERSION}",
+                    },
+                    timeout=3.0,
+                )
                 if resp is not None:
                     if resp.status_code in (401, 403):
-                        status_msg = "Key saved, but rejected by Spicy Lyrics (HTTP 401/403). Check your key."
+                        err_code, err_msg = "", ""
+                        try:
+                            err_body = (resp.json() or {}).get("Body") or {}
+                            if isinstance(err_body, dict):
+                                err_code = str(err_body.get("error") or "").strip()
+                                err_msg = str(err_body.get("message") or "").strip()
+                        except Exception:
+                            pass
+                        try:
+                            config.set_spicy_api_key("")
+                        except Exception:
+                            pass
+                        detail = f" ({err_code}: {err_msg})" if err_code and err_msg else (f" ({err_msg or err_code})" if (err_msg or err_code) else "")
+                        return {
+                            "ok": False,
+                            "success": False,
+                            "key_set": False,
+                            "verified": False,
+                            "masked": "",
+                            "error": f"Key rejected by Spicy Lyrics (HTTP {resp.status_code}){detail}.",
+                            "status": f"Key rejected by Spicy Lyrics (HTTP {resp.status_code}){detail}.",
+                        }
                     elif resp.status_code in (200, 404):
                         status_msg = "Key saved & verified! Syllable-sync enabled."
                         verified = True
+                    elif resp.status_code in (429, 500, 502, 503):
+                        status_msg = f"Key saved, but could not be verified right now (HTTP {resp.status_code})."
+                        verified = False
                     else:
                         status_msg = f"Key saved! (Spicy Lyrics responded with HTTP {resp.status_code})"
-                        verified = True
+                        verified = False
                 else:
-                    status_msg = "Key saved! (Spicy Lyrics server could not be reached right now)"
-                    verified = True
+                    status_msg = "Key saved, but Spicy Lyrics could not be reached to verify it."
+                    verified = False
             except Exception:
-                status_msg = "Key saved!"
-                verified = True
+                status_msg = "Key saved, but verification could not complete right now."
+                verified = False
 
             # If playback is active, trigger an immediate lyric reload so the song upgrades
             try:

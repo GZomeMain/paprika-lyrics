@@ -212,6 +212,10 @@ const unkRes3 = resolveAttributionProvider({}, 'unknown');
 assert.strictEqual(unkRes3.provider, 'unknown');
 assert.strictEqual(unkRes3.providerLabel, 'Unknown');
 
+const unkRes4 = resolveAttributionProvider(null, 'Spicy (Unknown)');
+assert.strictEqual(unkRes4.provider, 'unknown');
+assert.strictEqual(unkRes4.providerLabel, 'Unknown');
+
 console.log('[PASS] resolveAttributionProvider correctly normalizes Spicy Lyrics and handles Unknown');
 
 // 8.2 renderCreditsInSettings checks
