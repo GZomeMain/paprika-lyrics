@@ -1029,18 +1029,21 @@
             <div class="sp-disclaimer-card" style="margin-bottom: 14px; border-left: 3px solid #f59e0b; background: rgba(245, 158, 11, 0.08); padding: 10px 14px; border-radius: 6px; font-size: 11.5px; line-height: 1.5; color: #fbbf24;">
               ⚠️ <strong>Pre-Alpha Preview / Experimental:</strong> The advanced customization and preset engine is in active development and not finalized for production. Schemas and settings are subject to change.
             </div>
+
             <!-- Group 1: Presets & Themes Hub -->
-            <section class="sp-group">
+            <section class="sp-group" data-static>
               <div class="sp-group-head">
                 <h2 class="sp-group-title">Presets &amp; Themes Hub</h2>
                 <div class="sp-group-actions">
                   <button type="button" class="sp-action-btn" onclick="openSavePresetDialog()" title="Save current settings as a custom preset">+ Save Preset</button>
+                  <button type="button" class="sp-action-btn" id="cust-btn-update-preset" onclick="updateCurrentCustomPreset()" title="Update active custom preset with current settings">Update</button>
+                  <button type="button" class="sp-action-btn" id="cust-btn-revert-preset" onclick="revertPresetChanges()" title="Revert unsaved tweaks back to active preset">Revert</button>
                   <button type="button" class="sp-action-btn sp-action-danger" id="cust-btn-delete-preset" onclick="deleteCurrentPreset()" title="Delete active custom preset">Delete</button>
                   <button type="button" class="sp-action-btn" onclick="resetCustomizationToDefault()" title="Reset all customization parameters to default">Reset Defaults</button>
                 </div>
               </div>
 
-              <!-- Preset Selection Row -->
+              <!-- Preset Selection & Swatch Cards -->
               <div class="cust-preset-bar">
                 <div class="cust-select-wrap">
                   <label for="cust-preset-select" class="cust-field-label">Active Preset</label>
@@ -1059,6 +1062,9 @@
                   </div>
                 </div>
 
+                <!-- Visual Preset Swatch Cards -->
+                <div class="cust-preset-cards" id="cust-preset-cards" role="listbox" aria-label="Preset Swatch Cards"></div>
+
                 <!-- Export / Import Action Row -->
                 <div class="cust-io-actions">
                   <button type="button" class="sp-action-btn" onclick="exportCustomizationPreset()" title="Export current preset as JSON">Export JSON</button>
@@ -1072,6 +1078,20 @@
                 <input type="text" id="cust-input-new-preset" class="qp-inline-input" placeholder="Preset name..." maxlength="32" onkeydown="onCustomPresetKeyDown(event)">
                 <button type="button" class="qp-inline-submit-btn" onclick="submitSavePreset()">Save</button>
                 <button type="button" class="sp-action-btn" onclick="cancelSavePreset()">Cancel</button>
+              </div>
+
+              <!-- Compact Live Lyric Stage Preview -->
+              <div class="cust-live-preview" id="cust-live-preview" aria-label="Live Customization Preview">
+                <div class="cust-preview-backdrop" aria-hidden="true"></div>
+                <div class="cust-preview-header">
+                  <span class="cust-field-label">Live Stage Preview</span>
+                  <span class="cust-preview-accent-dot" aria-hidden="true"></span>
+                </div>
+                <div class="cust-preview-stage">
+                  <div class="cust-preview-line is-active">Singing in the neon rain</div>
+                  <div class="cust-preview-line is-secondary">(echoes in the distance)</div>
+                  <div class="cust-preview-line is-adlib">yeah, tonight</div>
+                </div>
               </div>
 
               <p class="sp-hint">Presets apply curated aesthetic themes across typography, shaders, dynamics, and responsiveness. Custom presets are persisted and can be exported as JSON files.</p>
@@ -1256,6 +1276,8 @@
                   <option value="stars">Star Field &amp; Stardust</option>
                   <option value="ripples">Acoustic Ripples</option>
                   <option value="bokeh">Dreamy Bokeh</option>
+                  <option value="fireflies">Fireflies</option>
+                  <option value="vinyl">Vinyl Dust</option>
                   <option value="none">None (Disabled)</option>
                 </select>
               </div>
@@ -1293,6 +1315,22 @@
                 </div>
               </div>
 
+              <!-- Particle Size Slider -->
+              <div class="sp-slider-card">
+                <div class="sp-slider-header">
+                  <span class="sp-slider-title">Particle Base Radius</span>
+                  <span class="sp-slider-badge" id="badge-cust-particle-size">4.0px</span>
+                </div>
+                <input type="range" class="sp-range-slider" id="slider-cust-particle-size" min="1.0" max="30.0" step="0.5" value="4.0"
+                       oninput="onCustomizationSliderInput('visuals.particle_size', this.value, 'badge-cust-particle-size', 'px', (v) => parseFloat(v).toFixed(1) + 'px')"
+                       aria-label="Particle Base Radius">
+                <div class="sp-slider-labels">
+                  <span>1.0px (Fine)</span>
+                  <span>4.0px</span>
+                  <span>30.0px (Large)</span>
+                </div>
+              </div>
+
               <!-- Particle Opacity Slider -->
               <div class="sp-slider-card">
                 <div class="sp-slider-header">
@@ -1309,6 +1347,18 @@
                 </div>
               </div>
 
+              <!-- Particle Tint Color -->
+              <div class="qp-row qp-static cust-color-row">
+                <div class="qp-text-wrap">
+                  <span class="qp-label">Particle Tint Color</span>
+                  <span class="qp-sub">Color tint for stars, fireflies, bokeh, and vinyl</span>
+                </div>
+                <div class="qp-val cust-color-ctrl">
+                  <input type="color" id="cust-particle-color" class="cust-color-picker cust-color-picker-lg" value="#ffffff"
+                         onchange="onCustomizationColorChange('visuals.particle_color', this.value)" aria-label="Particle Tint Color">
+                </div>
+              </div>
+
               <!-- Breakdown Stasis Calm Toggle -->
               <button class="qp-row qp-action" id="cust-toggle-breakdown-stasis" onclick="toggleCustomizationBreakdownStasis()">
                 <span class="qp-label">Musical Breakdown Stasis</span>
@@ -1319,6 +1369,12 @@
               <button class="qp-row qp-action" id="cust-toggle-aurora-mesh" onclick="toggleCustomizationAuroraMesh()">
                 <span class="qp-label">Ambient Aurora Mesh</span>
                 <span class="qp-state" id="cust-aurora-mesh-state">On</span>
+              </button>
+
+              <!-- Acoustic Visualizer Ribbon Toggle -->
+              <button class="qp-row qp-action" id="cust-toggle-visualizer-ribbon" onclick="toggleCustomizationVisualizerRibbon()">
+                <span class="qp-label">Acoustic Visualizer Ribbon</span>
+                <span class="qp-state" id="cust-visualizer-ribbon-state">Off</span>
               </button>
             </section>
 
@@ -1386,6 +1442,13 @@
                 </select>
               </div>
 
+              <p class="sp-hint">Coordinates motion, micro-tilts, and glow pulses synchronously across artwork, live lyric lines, and canvas particle emitters.</p>
+            </section>
+
+            <!-- Group 5: Spatial Layout & Artwork -->
+            <section class="sp-group">
+              <h2 class="sp-group-title">Spatial Layout &amp; Artwork</h2>
+
               <!-- Orientation Dropdown -->
               <div class="qp-row qp-static">
                 <span class="qp-label">Spatial Window Orientation</span>
@@ -1428,7 +1491,114 @@
                 </select>
               </div>
 
-              <p class="sp-hint">Coordinates motion, micro-tilts, and glow pulses synchronously across artwork, live lyric lines, and canvas particle emitters.</p>
+              <!-- Lyrics Horizontal Offset X Slider -->
+              <div class="sp-slider-card">
+                <div class="sp-slider-header">
+                  <span class="sp-slider-title">Lyrics Horizontal Offset (X)</span>
+                  <span class="sp-slider-badge" id="badge-cust-offset-x">0px</span>
+                </div>
+                <input type="range" class="sp-range-slider" id="slider-cust-offset-x" min="-500" max="500" step="5" value="0"
+                       oninput="onCustomizationSliderInput('layout.lyrics_offset_x', this.value, 'badge-cust-offset-x', 'px', (v) => (parseInt(v, 10) > 0 ? '+' : '') + parseInt(v, 10) + 'px')"
+                       aria-label="Lyrics Horizontal Offset">
+                <div class="sp-slider-labels">
+                  <span>-500px (Left)</span>
+                  <span>0px</span>
+                  <span>+500px (Right)</span>
+                </div>
+              </div>
+
+              <!-- Lyrics Vertical Offset Y Slider -->
+              <div class="sp-slider-card">
+                <div class="sp-slider-header">
+                  <span class="sp-slider-title">Lyrics Vertical Offset (Y)</span>
+                  <span class="sp-slider-badge" id="badge-cust-offset-y">0px</span>
+                </div>
+                <input type="range" class="sp-range-slider" id="slider-cust-offset-y" min="-500" max="500" step="5" value="0"
+                       oninput="onCustomizationSliderInput('layout.lyrics_offset_y', this.value, 'badge-cust-offset-y', 'px', (v) => (parseInt(v, 10) > 0 ? '+' : '') + parseInt(v, 10) + 'px')"
+                       aria-label="Lyrics Vertical Offset">
+                <div class="sp-slider-labels">
+                  <span>-500px (Up)</span>
+                  <span>0px</span>
+                  <span>+500px (Down)</span>
+                </div>
+              </div>
+
+              <!-- Reset Offsets Action Row -->
+              <div class="qp-row qp-static">
+                <div class="qp-text-wrap">
+                  <span class="qp-label">Stage Offset Position</span>
+                  <span class="qp-sub">Reset horizontal and vertical lyric offsets to 0px</span>
+                </div>
+                <div class="qp-val">
+                  <button type="button" class="sp-action-btn" id="cust-btn-reset-offsets" onclick="resetCustomizationOffsets()">Reset Offsets</button>
+                </div>
+              </div>
+
+              <!-- Split Column Duet Mode Toggle -->
+              <button class="qp-row qp-action" id="cust-toggle-split-duet" onclick="toggleCustomizationSplitDuet()">
+                <span class="qp-label">Split Column Duet Mode</span>
+                <span class="qp-state" id="cust-split-duet-state">Off</span>
+              </button>
+
+              <!-- Mini Ticker Mode Toggle -->
+              <button class="qp-row qp-action" id="cust-toggle-mini-ticker" onclick="toggleCustomizationMiniTicker()">
+                <span class="qp-label">Mini Ticker Mode</span>
+                <span class="qp-state" id="cust-mini-ticker-state">Off</span>
+              </button>
+            </section>
+
+            <!-- Group 6: Color & Theme Palette -->
+            <section class="sp-group">
+              <h2 class="sp-group-title">Color &amp; Theme Palette</h2>
+
+              <!-- Theme Color Mode Selector -->
+              <div class="qp-row qp-static">
+                <span class="qp-label">Color Generation Mode</span>
+                <select class="cust-select cust-select-sm" id="cust-color-mode-select" onchange="onCustomizationSelectChange('themes.color_mode', this.value)" aria-label="Theme Color Mode">
+                  <option value="artwork_adaptive">Artwork Adaptive</option>
+                  <option value="custom">Custom Palette</option>
+                  <option value="monochrome">Monochrome</option>
+                  <option value="vibrant">Vibrant</option>
+                </select>
+              </div>
+
+              <!-- Primary Accent Color Row -->
+              <div class="qp-row qp-static cust-color-row">
+                <div class="qp-text-wrap">
+                  <span class="qp-label">Primary Accent Color</span>
+                  <span class="qp-sub">Highlights, badges &amp; active accent elements</span>
+                </div>
+                <div class="qp-val cust-color-ctrl">
+                  <input type="color" id="cust-accent-color" class="cust-color-picker cust-color-picker-lg" value="#ff3366"
+                         onchange="onCustomizationColorChange('themes.accent_color', this.value)" aria-label="Primary Accent Color">
+                </div>
+              </div>
+
+              <!-- Ambient Halo Glow Tint Row -->
+              <div class="qp-row qp-static cust-color-row">
+                <div class="qp-text-wrap">
+                  <span class="qp-label">Ambient Halo Glow Tint</span>
+                  <span class="qp-sub">Artwork halo &amp; beat-reactive bloom tint</span>
+                </div>
+                <div class="qp-val cust-color-ctrl">
+                  <input type="color" id="cust-glow-tint" class="cust-color-picker cust-color-picker-lg" value="#ff3366"
+                         onchange="onCustomizationColorChange('themes.glow_tint', this.value)" aria-label="Ambient Halo Glow Tint">
+                </div>
+              </div>
+
+              <!-- Atmospheric Background Hue Tint Row -->
+              <div class="qp-row qp-static cust-color-row">
+                <div class="qp-text-wrap">
+                  <span class="qp-label">Atmospheric Background Hue Tint</span>
+                  <span class="qp-sub">Ambient screen-blend room veil color</span>
+                </div>
+                <div class="qp-val cust-color-ctrl">
+                  <input type="color" id="cust-theme-bg-tint" class="cust-color-picker cust-color-picker-lg" value="#8c64ff"
+                         onchange="onCustomizationColorChange('themes.theme_bg_tint', this.value)" aria-label="Atmospheric Background Hue Tint">
+                </div>
+              </div>
+
+              <p class="sp-hint">Customize your color palette or let Paprika adapt dynamically from the active album artwork.</p>
             </section>
           </div>
 

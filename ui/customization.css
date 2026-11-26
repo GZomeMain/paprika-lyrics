@@ -68,6 +68,9 @@
   --cust-reactive-action: scale;
   --cust-spring-damping: 0.7;
   --cust-sync-motion-mode: synchronized;
+  --cust-beat-scale: 1;
+  --cust-beat-tilt-x: 0deg;
+  --cust-beat-tilt-y: 0deg;
 
   /* =========================================================================
      4. Layout & Geometry Overrides (Canonical Schema)
@@ -113,34 +116,44 @@
 }
 
 /* Center alignment override */
-:root[style*="--cust-lyrics-align: center"] #lyrics-container .line,
+[data-lyrics-align="center"] #lyrics-container .line,
 body.align-center #lyrics-container .line {
   text-align: center;
   transform-origin: center center;
 }
 
+[data-lyrics-align="center"] #lyrics-container .word-group {
+  justify-content: center;
+}
+
 /* Right alignment override */
-:root[style*="--cust-lyrics-align: right"] #lyrics-container .line,
+[data-lyrics-align="right"] #lyrics-container .line,
 body.align-right #lyrics-container .line {
   text-align: right;
   transform-origin: right center;
 }
 
-/* Active Line Styling with Dynamic Glow and Scale */
+[data-lyrics-align="right"] #lyrics-container .word-group {
+  justify-content: flex-end;
+}
+
+/* Active Line Styling with Dynamic Glow, Scale, and Beat Composition */
 #lyrics-container .line.is-active {
   color: var(--cust-lyric-active-color, #ffffff);
-  transform: scale(var(--cust-lyrics-active-scale, 1.045));
+  transform:
+    scale(calc(var(--cust-lyrics-active-scale, 1.045) * var(--cust-beat-scale, 1)))
+    perspective(800px)
+    rotateX(var(--cust-beat-tilt-x, 0deg))
+    rotateY(var(--cust-beat-tilt-y, 0deg));
   text-shadow:
     0 0 var(--cust-lyrics-active-glow, 10px) var(--cust-lyrics-active-glow-color, rgba(255, 255, 255, 0.6)),
     0 1px 3px rgba(0, 0, 0, 0.8),
     0 2px 10px rgba(0, 0, 0, 0.5);
-  filter: none !important;
   opacity: 1 !important;
 }
 
 /* Bevel effect on active line */
-:root[style*="--cust-lyrics-bevel: 1"] #lyrics-container .line.is-active,
-:root[style*="--cust-lyrics-bevel: true"] #lyrics-container .line.is-active {
+[data-lyrics-bevel="true"] #lyrics-container .line.is-active {
   -webkit-text-stroke: 1px rgba(255, 255, 255, 0.4);
   text-shadow:
     0 0 var(--cust-lyrics-active-glow, 10px) var(--cust-lyrics-active-glow-color, rgba(255, 255, 255, 0.6)),
@@ -180,7 +193,11 @@ body.align-right #lyrics-container .line {
 .line.is-active.backing-vocal,
 .line.is-active.secondary-vocal {
   font-size: calc(var(--lyric-font-size, var(--lyric-zoom, 30px)) * var(--cust-lyrics-secondary-scale, 0.75) * var(--line-fit, 1)) !important;
-  transform: scale(calc(var(--cust-lyrics-active-scale, 1.08) * 0.95));
+  transform:
+    scale(calc(var(--cust-lyrics-active-scale, 1.08) * 0.95 * var(--cust-beat-scale, 1)))
+    perspective(800px)
+    rotateX(var(--cust-beat-tilt-x, 0deg))
+    rotateY(var(--cust-beat-tilt-y, 0deg));
 }
 
 #lyrics-container .line.is-active.is-adlib,
@@ -188,7 +205,11 @@ body.align-right #lyrics-container .line {
 .line.is-active.is-adlib,
 .line.is-active.ad-lib {
   font-size: calc(var(--lyric-font-size, var(--lyric-zoom, 30px)) * var(--cust-lyrics-adlib-scale, 0.70) * var(--line-fit, 1)) !important;
-  transform: scale(calc(var(--cust-lyrics-active-scale, 1.08) * 0.92));
+  transform:
+    scale(calc(var(--cust-lyrics-active-scale, 1.08) * 0.92 * var(--cust-beat-scale, 1)))
+    perspective(800px)
+    rotateX(var(--cust-beat-tilt-x, 0deg))
+    rotateY(var(--cust-beat-tilt-y, 0deg));
 }
 
 /* ===========================================================================
@@ -238,17 +259,87 @@ body.beat-live .cover-art-wrap {
 #lyrics-container {
   padding-left: var(--cust-container-padding, 24px);
   padding-right: var(--cust-container-padding, 24px);
+  left: var(--cust-lyrics-offset-x, 0px);
+  top: var(--cust-lyrics-offset-y, 0px);
 }
 
 /* Show/Hide Album Art */
-:root[style*="--cust-show-album-art: 0"] .cover-art-wrap,
-:root[style*="--cust-show-album-art: false"] .cover-art-wrap {
+[data-show-album-art="false"] .cover-art-wrap,
+[data-show-album-art="false"] .float-art-wrap,
+[data-show-album-art="false"] .side-art-wrap {
   display: none !important;
 }
 
 /* Show/Hide Progress Bar */
-:root[style*="--cust-show-progress-bar: 0"] #track-progress,
-:root[style*="--cust-show-progress-bar: false"] #track-progress {
+[data-show-progress-bar="false"] #track-progress,
+[data-show-progress-bar="false"] .float-progress-row,
+[data-show-progress-bar="false"] .side-progress-row {
+  display: none !important;
+}
+
+/* Split Column Duet Mode */
+[data-split-duet="true"] #lyrics-container .line:not(.backing-vocal):not(.secondary-vocal):not(.is-adlib):not(.ad-lib) {
+  text-align: left;
+  padding-right: 18%;
+  transform-origin: left center;
+}
+
+[data-split-duet="true"] #lyrics-container .line:not(.backing-vocal):not(.secondary-vocal):not(.is-adlib):not(.ad-lib) .word-group {
+  justify-content: flex-start;
+}
+
+[data-split-duet="true"] #lyrics-container .line.backing-vocal,
+[data-split-duet="true"] #lyrics-container .line.secondary-vocal,
+[data-split-duet="true"] #lyrics-container .line.is-adlib,
+[data-split-duet="true"] #lyrics-container .line.ad-lib {
+  text-align: right;
+  padding-left: 18%;
+  transform-origin: right center;
+}
+
+[data-split-duet="true"] #lyrics-container .line.backing-vocal .word-group,
+[data-split-duet="true"] #lyrics-container .line.secondary-vocal .word-group,
+[data-split-duet="true"] #lyrics-container .line.is-adlib .word-group,
+[data-split-duet="true"] #lyrics-container .line.ad-lib .word-group {
+  justify-content: flex-end;
+}
+
+/* Theme Color Modes */
+[data-color-mode="custom"] .cover-art-wrap,
+[data-color-mode="custom"] .float-art-wrap,
+[data-color-mode="custom"] .side-art-wrap {
+  --art-accent: var(--cust-accent-color, #ff3366);
+}
+
+[data-color-mode="monochrome"] .ambient-backdrop .cover-art-blur {
+  filter: blur(var(--cust-bg-blur, 20px)) grayscale(1) brightness(0.65) contrast(1.25);
+}
+
+[data-color-mode="monochrome"] .theme-ambient-tint {
+  opacity: 0.12;
+  filter: grayscale(1);
+}
+
+[data-color-mode="monochrome"] .float-art-wrap .track-art,
+[data-color-mode="monochrome"] .side-art-wrap .side-art {
+  filter: grayscale(0.85) contrast(1.08);
+}
+
+[data-color-mode="vibrant"] .theme-ambient-tint {
+  opacity: 1;
+  filter: saturate(1.35);
+}
+
+/* Aurora Mesh Toggle */
+[data-aurora-mesh="false"] .theme-ambient-tint,
+[data-aurora-mesh="false"] .aurora-mesh {
+  opacity: 0 !important;
+  visibility: hidden;
+}
+
+/* Visualizer Ribbon Visibility */
+[data-visualizer-ribbon="false"] .visualizer-ribbon,
+[data-visualizer-ribbon="false"] #visualizer-ribbon {
   display: none !important;
 }
 
@@ -345,6 +436,197 @@ body.beat-live .cover-art-wrap {
   color: #67e8f9;
   background: rgba(6, 182, 212, 0.15);
   border-color: rgba(6, 182, 212, 0.35);
+}
+
+.cust-preset-badge.is-modified {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.18);
+}
+
+/* Visual Preset Swatch Cards Grid */
+.cust-preset-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.cust-preset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(18, 13, 26, 0.72);
+  border: 1px solid rgba(87, 56, 120, 0.36);
+  color: rgba(255, 255, 255, 0.88);
+  font-family: var(--ui-font);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.28);
+  transition: transform 0.15s cubic-bezier(0.2, 0.9, 0.35, 1), border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.cust-preset-card:hover {
+  transform: translateY(-1px);
+  background: rgba(30, 22, 42, 0.85);
+  border-color: rgba(192, 132, 252, 0.5);
+  color: #ffffff;
+}
+
+.cust-preset-card.is-active {
+  background: rgba(192, 132, 252, 0.14);
+  border-color: #c084fc;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(192, 132, 252, 0.3), 0 4px 12px rgba(192, 132, 252, 0.18);
+}
+
+.cust-preset-card-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.cust-preset-swatch-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  flex: none;
+}
+
+.cust-preset-card-name {
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.cust-preset-card-kind {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(209, 188, 255, 0.55);
+}
+
+.cust-preset-card.is-custom .cust-preset-card-kind {
+  color: rgba(103, 232, 249, 0.78);
+}
+
+/* Compact Live Lyric Stage Preview */
+.cust-live-preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 12px 10px;
+  padding: 12px 14px 14px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: linear-gradient(145deg, rgba(16, 12, 24, 0.88), rgba(10, 8, 15, 0.94));
+  border: 1px solid rgba(87, 56, 120, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 16px rgba(0, 0, 0, 0.38);
+}
+
+.cust-preview-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 80% 25%,
+    var(--preview-bg-tint, var(--cust-theme-bg-tint, rgba(140, 100, 255, 0.20))) 0%,
+    transparent 72%
+  );
+  opacity: 0.95;
+  z-index: 0;
+}
+
+.cust-preview-header {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cust-preview-accent-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--preview-accent, var(--cust-accent-color, #ff3366));
+  box-shadow: 0 0 8px var(--preview-glow-color, var(--cust-lyrics-active-glow-color, rgba(255, 255, 255, 0.6)));
+}
+
+.cust-preview-stage {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 2px 2px;
+}
+
+.cust-preview-line {
+  font-family: var(--cust-lyrics-font-family);
+  line-height: 1.3;
+  transition: all 0.2s ease;
+}
+
+.cust-preview-line.is-active {
+  font-size: calc(15px * min(1.22, var(--preview-scale, var(--cust-lyrics-active-scale, 1.08))));
+  font-weight: var(--preview-weight, var(--cust-lyrics-font-weight, 700));
+  letter-spacing: var(--preview-letter-spacing, var(--cust-lyrics-letter-spacing, 0px));
+  color: #ffffff;
+  text-shadow:
+    0 0 calc(var(--preview-glow, var(--cust-lyrics-active-glow, 10px)) * 0.7) var(--preview-glow-color, var(--cust-lyrics-active-glow-color, rgba(255, 255, 255, 0.6))),
+    0 1px 3px rgba(0, 0, 0, 0.8);
+  transform-origin: left center;
+}
+
+.cust-live-preview[data-bevel="true"] .cust-preview-line.is-active {
+  -webkit-text-stroke: 0.6px rgba(255, 255, 255, 0.42);
+}
+
+.cust-preview-line.is-secondary {
+  font-size: calc(13px * var(--preview-secondary-scale, var(--cust-lyrics-secondary-scale, 0.75)));
+  opacity: var(--preview-secondary-opacity, var(--cust-lyrics-secondary-opacity, 0.5));
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.cust-preview-line.is-adlib {
+  font-size: calc(13px * var(--preview-adlib-scale, var(--cust-lyrics-adlib-scale, 0.70)));
+  font-style: var(--preview-adlib-style, var(--cust-lyrics-adlib-style, italic));
+  opacity: 0.62;
+  color: var(--preview-accent, var(--cust-accent-color, #d1bcff));
+}
+
+/* Color Picker Rows */
+.cust-color-row {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.cust-color-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cust-color-picker-lg {
+  width: 24px;
+  height: 24px;
 }
 
 /* Export / Import Button Group */
@@ -576,11 +858,7 @@ body.beat-live .cover-art-wrap {
   justify-content: flex-start !important;
 }
 
-/* Dynamic Coordinate Offsets */
-#lyrics-container > .gap-indicator,
-#lyrics-container .intro-dots {
-  transform: translate(var(--cust-lyrics-offset-x, 0px), var(--cust-lyrics-offset-y, 0px));
-}
+/* Gap Indicator & Intro Dots inherit #lyrics-container position offsets cleanly */
 
 /* ===========================================================================
    Phase 3 & 4: Artwork Geometric Silhouettes & Inertial Spin
@@ -841,15 +1119,12 @@ body.beat-live .cover-art-wrap {
   transition: background var(--dur-5, 600ms) var(--ease-fluid, ease), opacity var(--dur-5, 600ms) var(--ease-fluid, ease);
 }
 
-/* Artwork Spin Keyframes & Rotation */
-@keyframes spin-artwork-rot {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
-}
-
-[data-artwork-spin="true"] .cover-art,
-body.artwork-spin .cover-art {
-  animation: spin-artwork-rot 18s linear infinite;
+/* Artwork Spin Ownership: ArtworkPhysicsController handles 33 RPM spin + 0° upright homing */
+[data-artwork-spin="true"] .track-art,
+[data-artwork-spin="true"] .side-art,
+body.artwork-spin .track-art,
+body.artwork-spin .side-art {
+  animation: none;
 }
 
 /* ===========================================================================
@@ -951,11 +1226,13 @@ body.in-breakdown-stasis .cover-art-wrap {
    Phase 3: Mini Ticker Mode
    =========================================================================== */
 
-body.mini-ticker-mode .app-root {
+body.mini-ticker-mode .app-root,
+[data-mini-ticker="true"] .app-root {
   padding: 6px 14px;
 }
 
-body.mini-ticker-mode #lyrics-container {
+body.mini-ticker-mode #lyrics-container,
+[data-mini-ticker="true"] #lyrics-container {
   height: 44px;
   min-height: 44px;
   overflow: hidden;
@@ -963,14 +1240,23 @@ body.mini-ticker-mode #lyrics-container {
   line-height: 44px;
 }
 
-body.mini-ticker-mode #lyrics-container .line:not(.is-active) {
+body.mini-ticker-mode #lyrics-container .line:not(.is-active),
+[data-mini-ticker="true"] #lyrics-container .line:not(.is-active) {
   display: none !important;
 }
 
-body.mini-ticker-mode .cover-art-wrap {
+body.mini-ticker-mode .cover-art-wrap,
+body.mini-ticker-mode .float-art-wrap,
+[data-mini-ticker="true"] .cover-art-wrap,
+[data-mini-ticker="true"] .float-art-wrap {
   width: 36px;
   height: 36px;
   min-width: 36px;
+}
+
+body.mini-ticker-mode .track-float .track-text,
+[data-mini-ticker="true"] .track-float .track-text {
+  display: none;
 }
 
 /* ===========================================================================

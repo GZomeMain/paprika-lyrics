@@ -4698,6 +4698,20 @@ const SP_GROUP_SUMMARY = {
     return entries ? entries + (entries === 1 ? ' file' : ' files') : '';
   },
   motion: () => `${EFFECT_LEVEL_LABELS[beatLevel] || 'Subtle'} \u00b7 ${settingsGroupStateText('qp-motion-style-state')}`,
+  'dynamic-typography-lyrics': () => settingsGroupStateText('badge-cust-active-scale'),
+  'visuals-particle-systems': () => {
+    const sel = document.getElementById('cust-particle-type');
+    return sel && sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+  },
+  'audio-reactive-beat-sync-targets': () => settingsGroupStateText('cust-beatsync-state'),
+  'spatial-layout-artwork': () => {
+    const sel = document.getElementById('cust-orientation-select');
+    return sel && sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+  },
+  'color-theme-palette': () => {
+    const sel = document.getElementById('cust-color-mode-select');
+    return sel && sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+  },
 };
 
 function settingsGroupStateText(id) {
@@ -4837,6 +4851,26 @@ function openSettingsTab(id) {
   }
 }
 
+function custColorToHex(colorStr) {
+  if (!colorStr || typeof colorStr !== 'string') return '#ffffff';
+  const trimmed = colorStr.trim();
+  if (trimmed.startsWith('#')) {
+    if (trimmed.length === 7) return trimmed;
+    if (trimmed.length === 4) {
+      return '#' + trimmed[1] + trimmed[1] + trimmed[2] + trimmed[2] + trimmed[3] + trimmed[3];
+    }
+    if (trimmed.length > 7) return trimmed.slice(0, 7);
+  }
+  const match = trimmed.match(/rgba?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (match) {
+    const r = parseInt(match[1], 10).toString(16).padStart(2, '0');
+    const g = parseInt(match[2], 10).toString(16).padStart(2, '0');
+    const b = parseInt(match[3], 10).toString(16).padStart(2, '0');
+    return `#${r}${g}${b}`;
+  }
+  return '#ffffff';
+}
+
 function syncCustomizationSettingsUI() {
   if (typeof window.renderCustomizationPanel === 'function') {
     window.renderCustomizationPanel();
@@ -4845,7 +4879,7 @@ function syncCustomizationSettingsUI() {
   const cust = window.customization;
   if (!cust || typeof document === 'undefined') return;
 
-  // 1. Spatial Orientation
+  // 1. Spatial Orientation & Layout
   const oriSelect = document.getElementById('cust-orientation-select') || document.getElementById('cust-orientation');
   if (oriSelect) {
     const ori = cust.get('layout.orientation') || 'horizontal';
@@ -4871,11 +4905,36 @@ function syncCustomizationSettingsUI() {
     artSpinBadge.textContent = spin ? 'On' : 'Off';
   }
 
-  // 3. Breakdown Stasis
+  // 3. Visuals & Particle Systems
+  const partSizeSlider = document.getElementById('slider-cust-particle-size');
+  const partSizeBadge = document.getElementById('badge-cust-particle-size');
+  if (partSizeSlider) {
+    const pSize = Number(cust.get('visuals.particle_size') !== undefined ? cust.get('visuals.particle_size') : 4.0);
+    partSizeSlider.value = pSize;
+    if (partSizeBadge) partSizeBadge.textContent = `${pSize.toFixed(1)}px`;
+  }
+
+  const partColorInput = document.getElementById('cust-particle-color');
+  if (partColorInput) {
+    partColorInput.value = custColorToHex(cust.get('visuals.particle_color') || '#ffffff');
+  }
+
   const stasisBadge = document.getElementById('cust-breakdown-stasis-state') || document.getElementById('cust-stasis-state');
   if (stasisBadge) {
     const stasis = cust.get('visuals.breakdown_stasis_enabled') !== false;
     stasisBadge.textContent = stasis ? 'On' : 'Off';
+  }
+
+  const auroraBadge = document.getElementById('cust-aurora-mesh-state');
+  if (auroraBadge) {
+    const aurora = cust.get('visuals.aurora_mesh_enabled') !== false;
+    auroraBadge.textContent = aurora ? 'On' : 'Off';
+  }
+
+  const ribbonBadge = document.getElementById('cust-visualizer-ribbon-state');
+  if (ribbonBadge) {
+    const ribbon = Boolean(cust.get('visuals.visualizer_ribbon_enabled'));
+    ribbonBadge.textContent = ribbon ? 'On' : 'Off';
   }
 
   // 4. Kinetic Syllables & Shaders
@@ -4897,13 +4956,7 @@ function syncCustomizationSettingsUI() {
     wipeBadge.textContent = wipe ? 'On' : 'Off';
   }
 
-  const auroraBadge = document.getElementById('cust-aurora-mesh-state');
-  if (auroraBadge) {
-    const aurora = cust.get('visuals.aurora_mesh_enabled') !== false;
-    auroraBadge.textContent = aurora ? 'On' : 'Off';
-  }
-
-  // 5. Lyrics Dock & Offsets
+  // 5. Lyrics Dock, Offsets, Duet & Mini Ticker
   const dockSelect = document.getElementById('cust-lyrics-dock-select') || document.getElementById('cust-lyrics-dock');
   if (dockSelect) {
     const dock = cust.get('layout.lyrics_dock') || 'center';
@@ -4911,6 +4964,34 @@ function syncCustomizationSettingsUI() {
     if (window.customizationModules && window.customizationModules.typography) {
       window.customizationModules.typography.applyLyricsDock(dock);
     }
+  }
+
+  const offXSlider = document.getElementById('slider-cust-offset-x');
+  const offXBadge = document.getElementById('badge-cust-offset-x');
+  if (offXSlider) {
+    const offX = Math.round(Number(cust.get('layout.lyrics_offset_x') || 0));
+    offXSlider.value = offX;
+    if (offXBadge) offXBadge.textContent = `${offX > 0 ? '+' : ''}${offX}px`;
+  }
+
+  const offYSlider = document.getElementById('slider-cust-offset-y');
+  const offYBadge = document.getElementById('badge-cust-offset-y');
+  if (offYSlider) {
+    const offY = Math.round(Number(cust.get('layout.lyrics_offset_y') || 0));
+    offYSlider.value = offY;
+    if (offYBadge) offYBadge.textContent = `${offY > 0 ? '+' : ''}${offY}px`;
+  }
+
+  const splitDuetBadge = document.getElementById('cust-split-duet-state');
+  if (splitDuetBadge) {
+    const duet = Boolean(cust.get('layout.split_column_duet'));
+    splitDuetBadge.textContent = duet ? 'On' : 'Off';
+  }
+
+  const miniTickerBadge = document.getElementById('cust-mini-ticker-state');
+  if (miniTickerBadge) {
+    const mini = Boolean(cust.get('layout.mini_ticker_mode'));
+    miniTickerBadge.textContent = mini ? 'On' : 'Off';
   }
 
   // 6. Secondary & Ad-lib Scales (Phase 5)
@@ -4938,6 +5019,29 @@ function syncCustomizationSettingsUI() {
     const mode = cust.get('lyrics.scroll_inertia_mode') || 'springy';
     inertiaSelect.value = mode;
   }
+
+  // 8. Color & Theme Palette
+  const colorModeSelect = document.getElementById('cust-color-mode-select');
+  if (colorModeSelect) {
+    colorModeSelect.value = cust.get('themes.color_mode') || 'artwork_adaptive';
+  }
+
+  const accentColorInput = document.getElementById('cust-accent-color');
+  if (accentColorInput) {
+    accentColorInput.value = custColorToHex(cust.get('themes.accent_color') || '#ff3366');
+  }
+
+  const glowTintInput = document.getElementById('cust-glow-tint');
+  if (glowTintInput) {
+    glowTintInput.value = custColorToHex(cust.get('themes.glow_tint') || '#ff3366');
+  }
+
+  const themeBgTintInput = document.getElementById('cust-theme-bg-tint');
+  if (themeBgTintInput) {
+    themeBgTintInput.value = custColorToHex(cust.get('themes.theme_bg_tint') || 'rgba(140, 100, 255, 0.20)');
+  }
+
+  syncSettingsGroupSummaries();
 }
 window.syncCustomizationSettingsUI = syncCustomizationSettingsUI;
 
@@ -4994,7 +5098,9 @@ function settingsSearchableRows() {
         el.classList.contains('sp-slider-card') || el.classList.contains('spicy-key-card') ||
         el.classList.contains('font-bar') || el.classList.contains('font-list') ||
         el.classList.contains('profile-select-row') || el.classList.contains('profile-settings-card') ||
-        el.classList.contains('source-mapping-list') || el.classList.contains('sp-credits-card'));
+        el.classList.contains('source-mapping-list') || el.classList.contains('sp-credits-card') ||
+        el.classList.contains('cust-preset-bar') || el.classList.contains('cust-live-preview') ||
+        el.classList.contains('cust-target-section'));
       // The heading is named by the group itself, not by reading the title's
       // text: the title now carries a toggle whose summary the heading must not
       // pick up ("Sync+600ms").
