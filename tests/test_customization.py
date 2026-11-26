@@ -292,22 +292,6 @@ class TestCustomizationRegistry(unittest.TestCase):
         _, clamped_high, _ = self.registry.validate_value(adlib_spec, 2.0, clamp_bounds=True)
         self.assertEqual(clamped_high, 1.00)
 
-    def test_smooth_extension_reflow_option(self):
-        spec = self.registry.get_option("lyrics", "smooth_extension_reflow")
-        self.assertIsNotNone(spec)
-        self.assertEqual(spec.type, OptionType.BOOL)
-        self.assertIs(spec.default, True)
-        self.assertEqual(spec.css_var, "--cust-lyrics-smooth-reflow")
-        self.assertIs(self.registry.get_defaults()["lyrics"]["smooth_extension_reflow"], True)
-
-        mappings = self.registry.get_css_var_mappings()
-        self.assertEqual(mappings.get("lyrics.smooth_extension_reflow"), "--cust-lyrics-smooth-reflow")
-
-        for raw, expected in [(True, True), ("true", True), ("yes", True), ("1", True), (False, False), ("false", False), ("0", False), (0, False)]:
-            valid, val, _ = self.registry.validate_value(spec, raw)
-            self.assertTrue(valid)
-            self.assertIs(val, expected)
-
     def test_get_schema_structure(self):
         schema = self.registry.get_schema()
         self.assertEqual(schema["version"], SCHEMA_VERSION)

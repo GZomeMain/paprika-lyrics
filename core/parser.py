@@ -31,8 +31,31 @@ COMMON_SPLIT_WORDS = {
 }
 
 
+_STRAY_TRAILING_CAP_RE = re.compile(r"^[A-Za-z][a-z]+[A-Z]$")
+
+
 def clean_syllable_text(txt: str) -> str:
     return (txt or "").strip().rstrip("-")
+
+
+def _align_word_case_to_target(curr_sylls: list[dict], target_token: str) -> None:
+    """Aligns syllable text casing to target_token when alpha characters match case-insensitively."""
+    syll_alphas = [c for syl in curr_sylls for c in syl["text"] if c.isalpha()]
+    target_alphas = [c for c in target_token if c.isalpha()]
+    if not syll_alphas or len(syll_alphas) != len(target_alphas):
+        return
+    if "".join(syll_alphas).lower() != "".join(target_alphas).lower():
+        return
+    idx = 0
+    for syl in curr_sylls:
+        out_chars = []
+        for c in syl["text"]:
+            if c.isalpha():
+                out_chars.append(target_alphas[idx])
+                idx += 1
+            else:
+                out_chars.append(c)
+        syl["text"] = "".join(out_chars)
 
 
 def build_word(sylls: list[dict]) -> dict:
@@ -52,11 +75,18 @@ def build_word(sylls: list[dict]) -> dict:
             t = t + "-"
             syl["text"] = t
         parts.append(t)
+    word_text = "".join(parts)
+    if _STRAY_TRAILING_CAP_RE.match(word_text):
+        word_text = word_text[:-1] + word_text[-1].lower()
+        for syl in reversed(sylls):
+            if syl["text"]:
+                syl["text"] = syl["text"][:-1] + syl["text"][-1].lower()
+                break
     return {
         "syllables": sylls,
         "startTimeMs": sylls[0]["startTimeMs"],
         "endTimeMs": sylls[-1]["endTimeMs"],
-        "text": "".join(parts),
+        "text": word_text,
     }
 
 
@@ -219,12 +249,29 @@ def align_syllables_to_reference(syllables: list[dict], ref_text: str, offset_ms
         else:
             is_word_end = True
 
+        nxt = None
+        for j in range(i + 1, len(syllables)):
+            if clean_syllable_text(syllables[j]["rawText"]):
+                nxt = syllables[j]
+                break
+
         # The API's explicit word-boundary flag outranks every heuristic below:
         # a syllable marked IsPartOfWord continues the current word, and one
         # marked false ends it — even when the reference text disagrees (a
         # length-only match once glued 'Mayo and went' into a single word).
+        # However, if the API mistakenly sets IsPartOfWord=True across separate
+        # words in ref_text, split when accum_str completes norm_target and the
+        # next syllable starts tokens[w_idx + 1].
         if s.get("isPartOfWord") is not None:
-            is_word_end = not s["isPartOfWord"]
+            if not s["isPartOfWord"]:
+                is_word_end = True
+            else:
+                is_word_end = False
+                if norm_target and accum_str == norm_target and w_idx + 1 < len(tokens) and nxt is not None:
+                    norm_nxt = re.sub(r"[^\w']", "", clean_syllable_text(nxt["rawText"])).lower()
+                    norm_next_target = re.sub(r"[^\w']", "", tokens[w_idx + 1]).lower()
+                    if norm_nxt and norm_next_target.startswith(norm_nxt):
+                        is_word_end = True
 
         if s["rawText"].endswith(" ") or s["rawText"].endswith("\t"):
             is_word_end = True
@@ -234,17 +281,14 @@ def align_syllables_to_reference(syllables: list[dict], ref_text: str, offset_ms
             # starts (within reason). The raw syllable end often stops a
             # few hundred ms short of the next onset, which would make the
             # word's fill finish early and sit idle mid-line.
-            nxt = None
-            for j in range(i + 1, len(syllables)):
-                if clean_syllable_text(syllables[j]["rawText"]):
-                    nxt = syllables[j]
-                    break
             if nxt is not None:
                 nxt_start = shifted(nxt["startTimeMs"])
                 last_end = shifted(s["endTimeMs"])
                 if nxt_start > last_end:
                     s_obj["endTimeMs"] = min(nxt_start, last_end + MAX_WORD_END_BORROW_MS)
                     s_obj["isExtended"] = (s_obj["endTimeMs"] - s_obj["startTimeMs"]) >= 550.0
+            if norm_target and accum_str == norm_target:
+                _align_word_case_to_target(curr_sylls, target_token)
             words.append(build_word(curr_sylls))
             curr_sylls = []
             accum_str = ""

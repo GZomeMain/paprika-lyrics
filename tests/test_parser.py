@@ -214,6 +214,54 @@ class WordBoundaryTest(unittest.TestCase):
         words = [w["text"] for w in lines[0]["words"]]
         self.assertEqual(words, ["hello", "world"])
 
+    def test_is_part_of_word_true_splits_separate_words_from_ref_text(self):
+        # Regression: API sometimes sets IsPartOfWord=True across separate words
+        # (chinese + rubber + plant -> chineserubberplant); ref_text must split
+        # them and restore proper casing ('Chinese').
+        body = {"Content": [{"Type": "Vocal", "Lead": {
+            "Text": "For a fake Chinese rubber plant",
+            "Syllables": [
+                {"Text": "For", "IsPartOfWord": False, "StartTime": 1.0, "EndTime": 1.2},
+                {"Text": "a", "IsPartOfWord": False, "StartTime": 1.2, "EndTime": 1.3},
+                {"Text": "fake", "IsPartOfWord": False, "StartTime": 1.3, "EndTime": 1.6},
+                {"Text": "chinese", "IsPartOfWord": True, "StartTime": 1.6, "EndTime": 2.0},
+                {"Text": "rubber", "IsPartOfWord": True, "StartTime": 2.0, "EndTime": 2.4},
+                {"Text": "plant", "IsPartOfWord": False, "StartTime": 2.4, "EndTime": 2.9},
+            ],
+        }}]}
+        lines, _ = parse_spicy_body(body)
+        words = [w["text"] for w in lines[0]["words"]]
+        self.assertEqual(words, ["For", "a", "fake", "Chinese", "rubber", "plant"])
+
+    def test_stray_trailing_capital_normalized_without_breaking_acronyms(self):
+        # Stray trailing-cap typo without ref_text -> 'Plans'
+        body_no_ref = self._body([
+            {"Text": "PlanS", "IsPartOfWord": False, "StartTime": 1.0, "EndTime": 1.4},
+            {"Text": "OK", "IsPartOfWord": False, "StartTime": 1.4, "EndTime": 1.7},
+            {"Text": "USA", "IsPartOfWord": False, "StartTime": 1.7, "EndTime": 2.0},
+            {"Text": "iPhone", "IsPartOfWord": False, "StartTime": 2.0, "EndTime": 2.4},
+        ])
+        lines, _ = parse_spicy_body(body_no_ref)
+        self.assertEqual(
+            [w["text"] for w in lines[0]["words"]],
+            ["Plans", "OK", "USA", "iPhone"],
+        )
+
+        # With ref_text, casing aligns to ref_text ('plans')
+        body_with_ref = {"Content": [{"Type": "Vocal", "Lead": {
+            "Text": "making plans today",
+            "Syllables": [
+                {"Text": "making", "IsPartOfWord": False, "StartTime": 1.0, "EndTime": 1.3},
+                {"Text": "PlanS", "IsPartOfWord": False, "StartTime": 1.3, "EndTime": 1.7},
+                {"Text": "today", "IsPartOfWord": False, "StartTime": 1.7, "EndTime": 2.1},
+            ],
+        }}]}
+        lines_ref, _ = parse_spicy_body(body_with_ref)
+        self.assertEqual(
+            [w["text"] for w in lines_ref[0]["words"]],
+            ["making", "plans", "today"],
+        )
+
 
 class ParseLrcTest(unittest.TestCase):
     def test_basic_lrc(self):
