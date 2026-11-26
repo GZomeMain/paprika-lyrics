@@ -106,7 +106,62 @@ assert.strictEqual(lines[4].dofTier, 'mid', 'Line 4 must be tier "mid"');
 assert(lines[2].element.classList.contains('is-active'), 'Line 2 must have "is-active" class');
 assert(!lines[1].element.classList.contains('is-active'), 'Line 1 must not have "is-active" class');
 assert(lines[2].element.style.transform.includes('scale('), 'Active line must have scale transform');
+assert(lines[2].element.style.transform.includes('--cust-beat-scale'), 'Active line transform must compose --cust-beat-scale');
 assert.strictEqual(lines[2].element.style.opacity, '1', 'Active line must have opacity 1');
+
+// Task 1: Schema cleanup (no duplicate camelCase keys) & camelCase lookup compat + unified CSS vars
+const lyricsPropKeys = customizationCore.registry.getProperties('lyrics').map(p => p.key);
+for (const legacyCamel of ['activeOffsetX', 'activeOffsetY', 'activeWeight', 'fontStretch', 'bevelStroke', 'textShadow', 'backingVocalStyle', 'backingVocalScale', 'adlibStyle', 'adlibScale', 'chorusWeight', 'chorusGlow']) {
+  assert(!lyricsPropKeys.includes(legacyCamel), `Duplicate camelCase property "${legacyCamel}" must NOT be registered`);
+}
+for (const canonicalSnake of ['active_offset_x', 'active_offset_y', 'active_weight', 'font_stretch', 'backing_vocal_style', 'chorus_weight', 'chorus_glow']) {
+  assert(lyricsPropKeys.includes(canonicalSnake), `Canonical snake_case property "${canonicalSnake}" must be registered`);
+}
+
+// camelCase lookup compatibility in _syncFromCustomization & unified CSS vars
+const camelMockCust = {
+  get(domain) {
+    if (domain === 'lyrics') {
+      return {
+        activeOffsetX: 6,
+        activeOffsetY: -2,
+        activeGlow: 18,
+        activeGlowColor: '#00e5ff',
+        letterSpacing: 2,
+        backingVocalStyle: 'normal',
+        fontFamilySecondary: 'Georgia, serif',
+        variableFontWeightActive: 820
+      };
+    }
+    return {};
+  }
+};
+const camelTypo = new DynamicTypographyModule();
+camelTypo.customization = camelMockCust;
+camelTypo._syncFromCustomization();
+assert.strictEqual(camelTypo.options.activeOffsetX, 6, 'camelCase activeOffsetX must sync');
+assert.strictEqual(camelTypo.options.activeOffsetY, -2, 'camelCase activeOffsetY must sync');
+assert.strictEqual(camelTypo.options.activeGlow, 18, 'camelCase activeGlow must sync');
+assert.strictEqual(camelTypo.options.letterSpacing, '2px', 'numeric letterSpacing must unify to px');
+assert.strictEqual(camelTypo.options.backingVocalStyle, 'normal', 'camelCase backingVocalStyle must sync');
+
+const cssTargetMock = {
+  style: {
+    _props: {},
+    setProperty(k, v) { this._props[k] = v; }
+  }
+};
+camelTypo.applyCssVariables(cssTargetMock);
+assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-font-family-secondary'], 'Georgia, serif');
+assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-active-glow'], '18px');
+assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-vf-weight-active'], '820');
+assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-active-offset-x'], '6px');
+assert.strictEqual(cssTargetMock.style._props['--cust-lyric-active-offset-x'], '6px');
+
+// Task 2: Glow bug fix (activeGlow is already in px, no * 12 multiplier)
+const glowLine = createMockLine(0);
+camelTypo.applyDepthOfField([glowLine], [0]);
+assert.strictEqual(glowLine.element.style.filter, 'drop-shadow(0 0 18px #00e5ff)', 'applyDepthOfField must use opts.activeGlow directly in px without * 12 multiplier');
 
 // Test Idle DoF (empty active indices)
 typo.applyDepthOfField(lines, []);
@@ -184,7 +239,34 @@ reactive.triggerBeat(1.0, false);
 const regularVel = artTarget.scaleVel;
 assert(dropVel > regularVel, 'Drop downbeats must have higher transient velocity than regular beats');
 
-console.log('PASS: AudioReactiveSyncModule target registry, beat triggers, and spring physics verified.');
+// Task 3: Transform/filter non-collision on lyrics-active via --cust-beat-scale / --cust-beat-tilt-x / --cust-beat-tilt-y
+const activeLineObj = createMockLine(10);
+typo.applyDepthOfField([activeLineObj], [0]);
+const expectedDofTransform = activeLineObj.element.style.transform;
+const expectedDofFilter = activeLineObj.element.style.filter;
+reactive.setActiveLyricElement(activeLineObj.element);
+reactive.triggerBeat(1.2, true);
+reactive.update(16.6);
+assert.strictEqual(activeLineObj.element.style.transform, expectedDofTransform, 'AudioReactiveSyncModule.update must NOT overwrite el.style.transform on lyrics-active');
+assert.strictEqual(activeLineObj.element.style.filter, expectedDofFilter, 'AudioReactiveSyncModule.update must NOT overwrite el.style.filter on lyrics-active');
+const beatScaleMid = parseFloat(activeLineObj.element.style.getPropertyValue('--cust-beat-scale'));
+assert(beatScaleMid > 1.0, `Expected --cust-beat-scale > 1.0 on beat pulse, got ${beatScaleMid}`);
+assert.strictEqual(activeLineObj.element.style.getPropertyValue('--cust-beat-tilt-x'), '0deg');
+assert.strictEqual(activeLineObj.element.style.getPropertyValue('--cust-beat-tilt-y'), '0deg');
+
+// Settle lyrics-active and verify beat vars reset cleanly without wiping DoF transform/filter
+const lyricsActiveTarget = reactive.getTarget('lyrics-active');
+let settleFrames = 0;
+while (!lyricsActiveTarget.settled && settleFrames < 200) {
+  reactive.update(16.6);
+  settleFrames++;
+}
+assert.strictEqual(lyricsActiveTarget.settled, true);
+assert.strictEqual(activeLineObj.element.style.getPropertyValue('--cust-beat-scale'), '1', 'Settled lyrics-active must reset --cust-beat-scale to 1');
+assert.strictEqual(activeLineObj.element.style.transform, expectedDofTransform, 'Settled lyrics-active must preserve DoF transform');
+assert.strictEqual(activeLineObj.element.style.filter, expectedDofFilter, 'Settled lyrics-active must preserve DoF filter');
+
+console.log('PASS: AudioReactiveSyncModule target registry, beat triggers, non-collision CSS vars, and spring physics verified.');
 
 
 // ---------------------------------------------------------------------------
@@ -196,6 +278,7 @@ const particles = new PluggableParticleEngine(customizationCore);
 assert.strictEqual(particles.domain, 'visuals', 'PluggableParticleEngine must manage domain "visuals"');
 
 const pool = particles.pool;
+assert.strictEqual(pool.capacity, 300, 'RecycledParticlePool capacity must be 300 to match UI slider max');
 assert.strictEqual(pool.count, 0, 'Pool initially empty');
 
 // Spawn particles
@@ -234,7 +317,34 @@ const rippleIdx = particles.emitAcousticRipple(150, 150, 80, 255, 200, 150);
 assert(rippleIdx >= 0, 'emitAcousticRipple must return valid particle index');
 assert.strictEqual(pool.typeId[rippleIdx], particles.particleTypes.get('ripples').id);
 
-console.log('PASS: PluggableParticleEngine zero-allocation recycling and pluggable architecture verified.');
+// Task 4: Configured particle color & theme color_mode parsing + sustained note ripple throttling
+const coloredParticles = new PluggableParticleEngine({
+  get(domain) {
+    if (domain === 'visuals') return { particle_type: 'motes', particle_color: '#10a0f0', particle_count: 10 };
+    if (domain === 'themes') return { color_mode: 'custom', accent_color: '#ff0055', glow_tint: '#00ffcc' };
+    return {};
+  }
+});
+assert.strictEqual(coloredParticles._useCustomColor, true);
+assert.strictEqual(coloredParticles._tintR, 16);
+assert.strictEqual(coloredParticles._tintG, 160);
+assert.strictEqual(coloredParticles._tintB, 240);
+const cpIdx = coloredParticles.spawnParticle(800, 600, false);
+assert(cpIdx >= 0);
+assert(Math.abs(coloredParticles.pool.r[cpIdx] - 16) <= 12, 'Spawned particle R must honor configured particle_color');
+assert(Math.abs(coloredParticles.pool.g[cpIdx] - 160) <= 12, 'Spawned particle G must honor configured particle_color');
+assert(Math.abs(coloredParticles.pool.b[cpIdx] - 240) <= 12, 'Spawned particle B must honor configured particle_color');
+
+// Sustained note ripple gating & throttling
+coloredParticles.options.particleType = 'motes';
+assert.strictEqual(coloredParticles.emitSustainedNoteRipple(100, 100, 600), -1, 'Sustained ripple must not emit unless particleType === "ripples"');
+coloredParticles.options.particleType = 'ripples';
+assert.strictEqual(coloredParticles.emitSustainedNoteRipple(100, 100, 250), -1, 'Sustained ripple must not emit for <400ms notes');
+const sr1 = coloredParticles.emitSustainedNoteRipple(100, 100, 500);
+assert(sr1 >= 0, 'Sustained ripple must emit for >=400ms notes when particleType === "ripples"');
+assert.strictEqual(coloredParticles.emitSustainedNoteRipple(100, 100, 500), -1, 'Rapid consecutive sustained note ripples must be throttled');
+
+console.log('PASS: PluggableParticleEngine zero-allocation recycling, color caching, sustained ripples, and pluggable architecture verified.');
 
 
 // ---------------------------------------------------------------------------

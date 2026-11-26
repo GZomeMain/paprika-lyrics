@@ -51,8 +51,11 @@ const mockElements = {
     id: 'track-art',
     style: {
       setProperty(k, v) { mockStyles[`track-art:${k}`] = v; },
+      removeProperty(k) { delete mockStyles[`track-art:${k}`]; },
       set transform(v) { mockStyles['track-art:transform'] = v; },
-      get transform() { return mockStyles['track-art:transform'] || ''; }
+      get transform() { return mockStyles['track-art:transform'] || ''; },
+      set animation(v) { mockStyles['track-art:animation'] = v; },
+      get animation() { return mockStyles['track-art:animation'] || ''; }
     }
   }
 };
@@ -779,11 +782,13 @@ artwork.spinEnabled = true;
 artwork.angularVel = 0;
 artwork.angle = 0;
 
-// Simulate playing acceleration (33 RPM target is ~207.3 deg/s)
+// Simulate playing acceleration (33 RPM target is ~198 deg/s)
 for (let i = 0; i < 60; i++) {
   artwork.update(16.6, true);
 }
 assert(artwork.angularVel > 100, 'Artwork must smoothly accelerate towards 33 RPM while playing');
+assert.strictEqual(mockStyles['track-art:animation'], 'none', 'ArtworkPhysicsController must suppress conflicting CSS animations while spinning');
+assert(mockStyles['track-art:transform'].startsWith('rotate('), 'ArtworkPhysicsController must apply rotation transform');
 const peakVel = artwork.angularVel;
 
 // Simulate pause deceleration: omega(t+dt) = omega(t) * exp(-lambda * dt)
@@ -798,7 +803,9 @@ for (let i = 0; i < 260; i++) {
 }
 assert.strictEqual(artwork.angularVel, 0, 'Artwork rotation must smoothly come to complete rest');
 assert.strictEqual(artwork.angle, 0, 'Artwork homing spring must bring angle cleanly back to 0° upright');
-pass('Rotational inertia physics: 33 RPM smooth acceleration, exponential deceleration, and homing spring verified');
+assert.strictEqual(mockStyles['track-art:transform'], '', 'Artwork inline transform must clear cleanly at 0° upright rest');
+assert.strictEqual(mockStyles['track-art:animation'], '', 'Artwork animation suppression must clear cleanly at 0° upright rest');
+pass('Rotational inertia physics: 33 RPM smooth acceleration, exponential deceleration, CSS animation ownership, and homing spring verified');
 
 
 // =============================================================================

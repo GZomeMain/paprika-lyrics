@@ -65,7 +65,7 @@
         fontFamilyAdlib: 'inherit',
         fontSize: 30,
         fontWeight: 700,
-        letterSpacing: '0.01em',
+        letterSpacing: '0px',
         lineHeight: 1.44,
         fontStretch: 'normal',
         bevelStroke: 'none',
@@ -77,7 +77,7 @@
         activeOffsetY: 0,
         activeWeight: 800,
         activeColor: '#ffffff',
-        activeGlow: 0.4,
+        activeGlow: 10,
         activeGlowColor: 'var(--art-accent, rgba(255, 255, 255, 0.5))',
 
         // Kinetic typography axes & effects
@@ -162,6 +162,7 @@
           def: {
             type: 'boolean',
             default: true,
+            cssVar: '--cust-lyrics-syllable-stretch',
             label: 'Elastic Vowel Stretch on Long Notes'
           }
         },
@@ -170,6 +171,7 @@
           def: {
             type: 'boolean',
             default: true,
+            cssVar: '--cust-lyrics-syllable-pop',
             label: 'Singing Impact Pop Animation'
           }
         },
@@ -178,7 +180,7 @@
           def: {
             type: 'string',
             default: 'inherit',
-            cssVar: '--cust-font-secondary',
+            cssVar: '--cust-lyrics-font-family-secondary',
             label: 'Secondary Vocals Font Family'
           }
         },
@@ -187,7 +189,7 @@
           def: {
             type: 'string',
             default: 'inherit',
-            cssVar: '--cust-font-adlib',
+            cssVar: '--cust-lyrics-font-family-adlib',
             label: 'Ad-lib / Harmony Font Family'
           }
         },
@@ -196,6 +198,7 @@
           def: {
             type: 'boolean',
             default: true,
+            cssVar: '--cust-lyrics-gradient-wipe',
             label: 'Dynamic Gradient Wipe'
           }
         },
@@ -207,6 +210,7 @@
             min: 100,
             max: 900,
             step: 10,
+            cssVar: '--cust-lyrics-vf-weight-active',
             label: 'Active Variable Font Weight'
           }
         },
@@ -218,11 +222,12 @@
             min: 50,
             max: 200,
             step: 5,
+            cssVar: '--cust-lyrics-vf-width-active',
             label: 'Active Variable Font Width'
           }
         },
         {
-          key: 'activeOffsetX',
+          key: 'active_offset_x',
           def: {
             type: 'number',
             default: 2,
@@ -230,12 +235,12 @@
             max: 30,
             step: 1,
             unit: 'px',
-            cssVar: '--cust-lyric-active-offset-x',
+            cssVar: '--cust-lyrics-active-offset-x',
             label: 'Active Line Offset X'
           }
         },
         {
-          key: 'activeOffsetY',
+          key: 'active_offset_y',
           def: {
             type: 'number',
             default: 0,
@@ -243,111 +248,60 @@
             max: 30,
             step: 1,
             unit: 'px',
-            cssVar: '--cust-lyric-active-offset-y',
+            cssVar: '--cust-lyrics-active-offset-y',
             label: 'Active Line Offset Y'
           }
         },
         {
-          key: 'activeWeight',
+          key: 'active_weight',
           def: {
             type: 'number',
             default: 800,
             min: 100,
             max: 900,
             step: 100,
-            cssVar: '--cust-lyric-active-weight',
+            cssVar: '--cust-lyrics-active-weight',
             label: 'Active Font Weight'
           }
         },
         {
-          key: 'fontStretch',
+          key: 'font_stretch',
           def: {
             type: 'select',
             options: ['ultra-condensed', 'condensed', 'semi-condensed', 'normal', 'semi-expanded', 'expanded', 'ultra-expanded'],
             default: 'normal',
-            cssVar: '--cust-lyric-font-stretch',
+            cssVar: '--cust-lyrics-font-stretch',
             label: 'Font Stretch / Width'
           }
         },
         {
-          key: 'bevelStroke',
-          def: {
-            type: 'string',
-            default: 'none',
-            cssVar: '--cust-lyric-bevel-stroke',
-            label: 'Bevel / Stroke Effect'
-          }
-        },
-        {
-          key: 'textShadow',
-          def: {
-            type: 'string',
-            default: 'none',
-            cssVar: '--cust-lyric-text-shadow',
-            label: 'Custom Text Shadow'
-          }
-        },
-        {
-          key: 'backingVocalStyle',
+          key: 'backing_vocal_style',
           def: {
             type: 'select',
             options: ['normal', 'italic'],
             default: 'italic',
-            cssVar: '--cust-lyric-backing-style',
+            cssVar: '--cust-lyrics-backing-style',
             label: 'Backing Vocal Style'
           }
         },
         {
-          key: 'backingVocalScale',
-          def: {
-            type: 'number',
-            default: 0.92,
-            min: 0.6,
-            max: 1.2,
-            step: 0.02,
-            cssVar: '--cust-lyric-backing-scale',
-            label: 'Backing Vocal Scale'
-          }
-        },
-        {
-          key: 'adlibStyle',
-          def: {
-            type: 'select',
-            options: ['normal', 'italic', 'oblique'],
-            default: 'italic',
-            cssVar: '--cust-lyric-adlib-style',
-            label: 'Ad-lib Style'
-          }
-        },
-        {
-          key: 'adlibScale',
-          def: {
-            type: 'number',
-            default: 0.90,
-            min: 0.6,
-            max: 1.2,
-            step: 0.02,
-            cssVar: '--cust-lyric-adlib-scale',
-            label: 'Ad-lib Scale'
-          }
-        },
-        {
-          key: 'chorusWeight',
+          key: 'chorus_weight',
           def: {
             type: 'number',
             default: 800,
             min: 100,
             max: 900,
             step: 100,
-            cssVar: '--cust-lyric-chorus-weight',
+            cssVar: '--cust-lyrics-chorus-weight',
             label: 'Chorus Font Weight'
           }
         },
         {
-          key: 'chorusGlow',
+          key: 'chorus_glow',
           def: {
             type: 'boolean',
             default: true,
+            cssVar: '--cust-lyrics-chorus-glow',
             label: 'Chorus Subtle Glow Accent'
           }
         },
@@ -422,19 +376,22 @@
 
       const rawLetterSpacing = getVal('letterSpacing', 'letter_spacing', this.options.letterSpacing);
       this.options.letterSpacing = typeof rawLetterSpacing === 'number'
-        ? `${rawLetterSpacing}em`
+        ? `${rawLetterSpacing}px`
         : String(rawLetterSpacing);
 
       this.options.fontStretch = getVal('fontStretch', 'font_stretch', this.options.fontStretch);
-      this.options.bevelStroke = getVal('bevelStroke', 'bevel_effect', this.options.bevelStroke);
-      this.options.textShadow = getVal('textShadow', 'text_shadow', this.options.textShadow);
+      const rawBevel = getVal('bevelStroke', 'bevel_effect', this.options.bevelStroke);
+      this.options.bevelStroke = typeof rawBevel === 'boolean'
+        ? (rawBevel ? '1px rgba(255, 255, 255, 0.4)' : 'none')
+        : (rawBevel || 'none');
+      this.options.textShadow = getVal('textShadow', 'text_shadow', this.options.textShadow) || 'none';
 
       this.options.activeScale = Number(getVal('activeScale', 'active_scale', this.options.activeScale));
       this.options.activeOffsetX = Number(getVal('activeOffsetX', 'active_offset_x', this.options.activeOffsetX));
       this.options.activeOffsetY = Number(getVal('activeOffsetY', 'active_offset_y', this.options.activeOffsetY));
       this.options.activeWeight = Number(getVal('activeWeight', 'active_weight', this.options.activeWeight));
-      this.options.activeGlow = Number(getVal('glowStrength', 'active_glow', this.options.activeGlow));
-      this.options.activeGlowColor = getVal('glowColor', 'active_glow_color', this.options.activeGlowColor);
+      this.options.activeGlow = Number(getVal('activeGlow', 'active_glow', getVal('glowStrength', 'active_glow', this.options.activeGlow)));
+      this.options.activeGlowColor = getVal('activeGlowColor', 'active_glow_color', getVal('glowColor', 'active_glow_color', this.options.activeGlowColor));
 
       // Kinetic typography
       this.options.syllableStretchEnabled = Boolean(getVal('syllableStretchEnabled', 'syllable_stretch_enabled', this.options.syllableStretchEnabled));
@@ -471,6 +428,8 @@
         this.options.passedOpacity = Number(inactiveOp);
       }
 
+      this._dofStyleSig = `${this.options.activeScale}|${this.options.activeOffsetX}|${this.options.activeOffsetY}|${this.options.activeWeight}|${this.options.activeGlow}|${this.options.activeGlowColor}|${this.options.bevelStroke}|${this.options.textShadow}|${this.options.variableFontWeightActive}|${this.options.variableFontWidthActive}`;
+
       this.applyCssVariables();
       this.applyOrientation(this.options.orientation);
       this.applyLyricsDock(this.options.lyricsDock);
@@ -481,34 +440,35 @@
       if (!el || !el.style) return;
 
       const style = el.style;
-      if (this.options.fontFamily) style.setProperty('--cust-lyric-font-family', this.options.fontFamily);
+      if (this.options.fontFamily) style.setProperty('--cust-lyrics-font-family', this.options.fontFamily);
       if (this.options.fontFamilySecondary && this.options.fontFamilySecondary !== 'inherit') {
-        style.setProperty('--cust-font-secondary', this.options.fontFamilySecondary);
+        style.setProperty('--cust-lyrics-font-family-secondary', this.options.fontFamilySecondary);
       }
       if (this.options.fontFamilyAdlib && this.options.fontFamilyAdlib !== 'inherit') {
-        style.setProperty('--cust-font-adlib', this.options.fontFamilyAdlib);
+        style.setProperty('--cust-lyrics-font-family-adlib', this.options.fontFamilyAdlib);
       }
-      style.setProperty('--cust-lyric-font-weight', String(this.options.fontWeight));
-      style.setProperty('--cust-lyric-letter-spacing', this.options.letterSpacing);
-      style.setProperty('--cust-lyric-font-stretch', this.options.fontStretch);
-      style.setProperty('--cust-lyric-active-scale', String(this.options.activeScale));
+      style.setProperty('--cust-lyrics-font-weight', String(this.options.fontWeight));
+      style.setProperty('--cust-lyrics-letter-spacing', this.options.letterSpacing);
+      style.setProperty('--cust-lyrics-font-stretch', this.options.fontStretch);
+      style.setProperty('--cust-lyrics-active-scale', String(this.options.activeScale));
+      style.setProperty('--cust-lyrics-active-offset-x', `${this.options.activeOffsetX}px`);
       style.setProperty('--cust-lyric-active-offset-x', `${this.options.activeOffsetX}px`);
-      style.setProperty('--cust-lyric-active-offset-y', `${this.options.activeOffsetY}px`);
-      style.setProperty('--cust-lyric-active-weight', String(this.options.activeWeight));
-      style.setProperty('--cust-lyric-glow-strength', String(this.options.activeGlow));
-      style.setProperty('--cust-lyric-glow-color', this.options.activeGlowColor);
-      style.setProperty('--cust-lyric-secondary-opacity', String(this.options.secondaryOpacity));
-      style.setProperty('--cust-lyric-backing-scale', String(this.options.secondaryScale));
+      style.setProperty('--cust-lyrics-active-offset-y', `${this.options.activeOffsetY}px`);
+      style.setProperty('--cust-lyrics-active-weight', String(this.options.activeWeight));
+      style.setProperty('--cust-lyrics-active-glow', `${this.options.activeGlow}px`);
+      style.setProperty('--cust-lyric-glow-strength', String((this.options.activeGlow || 0) / 25.0));
+      style.setProperty('--cust-lyrics-active-glow-color', this.options.activeGlowColor);
+      style.setProperty('--cust-lyrics-secondary-opacity', String(this.options.secondaryOpacity));
       style.setProperty('--cust-lyrics-secondary-scale', String(this.options.secondaryScale));
-      style.setProperty('--cust-lyric-adlib-scale', String(this.options.adlibScale));
       style.setProperty('--cust-lyrics-adlib-scale', String(this.options.adlibScale));
-      style.setProperty('--cust-lyric-adlib-style', this.options.adlibStyle);
-      style.setProperty('--cust-lyric-chorus-weight', String(this.options.chorusWeight));
+      style.setProperty('--cust-lyrics-adlib-style', this.options.adlibStyle);
+      style.setProperty('--cust-lyrics-backing-style', this.options.backingVocalStyle);
+      style.setProperty('--cust-lyrics-chorus-weight', String(this.options.chorusWeight));
       style.setProperty('--cust-scroll-inertia-mode', this.options.scrollInertiaMode);
 
       // Variable font settings
-      style.setProperty('--cust-variable-wght', String(this.options.variableFontWeightActive));
-      style.setProperty('--cust-variable-wdth', String(this.options.variableFontWidthActive));
+      style.setProperty('--cust-lyrics-vf-weight-active', String(this.options.variableFontWeightActive));
+      style.setProperty('--cust-lyrics-vf-width-active', String(this.options.variableFontWidthActive));
 
       // Lyrics offsets
       style.setProperty('--cust-lyrics-offset-x', `${this.options.lyricsOffsetX}px`);
@@ -611,6 +571,15 @@
         this.settleSyllable(sylDom);
       }
 
+      // 1.5 Optional throttled acoustic ripple on sustained notes (>=400ms) when particleType === 'ripples'
+      if (dur >= 400 && !sylDom._rippleEmitted && typeof window !== 'undefined' &&
+          window.customizationModules && window.customizationModules.visuals &&
+          window.customizationModules.visuals.options.particleType === 'ripples' &&
+          typeof window.customizationModules.visuals.emitSustainedNoteRipple === 'function') {
+        sylDom._rippleEmitted = true;
+        window.customizationModules.visuals.emitSustainedNoteRipple(null, null, dur);
+      }
+
       // 2. Singing Impact Pop (Subtle optical swell, kept low profile for standalone syllables)
       if (this.options.syllablePopEnabled && sylDom.state !== 'singing' && !sylDom._popped && !isMultiSyllableWord) {
         sylDom._popped = true;
@@ -632,6 +601,7 @@
     settleSyllable(sylDom) {
       if (!sylDom || !sylDom.element) return;
       const el = sylDom.element;
+      sylDom._rippleEmitted = false;
 
       if (el.classList && typeof el.classList.remove === 'function') {
         el.classList.remove('is-active-syl');
@@ -773,7 +743,8 @@
 
       const opts = this.options;
       const hasGlow = opts.activeGlow > 0.05;
-      const activeTransform = `scale(${opts.activeScale}) translate(${opts.activeOffsetX}px, ${opts.activeOffsetY}px)`;
+      const activeTransform = `scale(calc(${opts.activeScale} * var(--cust-beat-scale, 1))) translate(${opts.activeOffsetX}px, ${opts.activeOffsetY}px) perspective(800px) rotateX(var(--cust-beat-tilt-x, 0deg)) rotateY(var(--cust-beat-tilt-y, 0deg))`;
+      const dofSig = this._dofStyleSig || '';
 
       for (let i = 0; i < lyricDom.length; i++) {
         const lDom = lyricDom[i];
@@ -809,11 +780,20 @@
           tier = minDist === 1 ? 'near' : (minDist === 2 ? 'mid' : 'far');
         }
 
-        // Skip redundant restyling when tier did not change
-        if (lDom.dofTier === tier) continue;
+        // Skip redundant restyling when tier and active styling options did not change
+        const wasActive = lDom.dofTier === 'active';
+        if (lDom.dofTier === tier && (tier !== 'active' || lDom._dofSig === dofSig)) continue;
         lDom.dofTier = tier;
+        if (tier === 'active') lDom._dofSig = dofSig;
 
         const el = lDom.element;
+        if (wasActive && tier !== 'active') {
+          el.style.webkitTextStroke = '';
+          el.style.textShadow = '';
+          el.style.fontVariationSettings = '';
+          el.style.fontWeight = lDom.isChorus ? String(opts.chorusWeight) : '';
+        }
+
         if (tier === 'idle') {
           el.style.filter = 'none';
           el.style.opacity = String(opts.idleOpacity);
@@ -821,7 +801,7 @@
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.idleOpacity);
         } else if (tier === 'active') {
           if (hasGlow) {
-            el.style.filter = `drop-shadow(0 0 ${opts.activeGlow * 12}px ${opts.activeGlowColor})`;
+            el.style.filter = `drop-shadow(0 0 ${opts.activeGlow}px ${opts.activeGlowColor})`;
           } else {
             el.style.filter = 'none';
           }
@@ -830,9 +810,13 @@
 
           if (opts.bevelStroke && opts.bevelStroke !== 'none') {
             el.style.webkitTextStroke = opts.bevelStroke;
+          } else if (wasActive) {
+            el.style.webkitTextStroke = '';
           }
           if (opts.textShadow && opts.textShadow !== 'none') {
             el.style.textShadow = opts.textShadow;
+          } else if (wasActive) {
+            el.style.textShadow = '';
           }
           if (opts.activeWeight) {
             el.style.fontWeight = String(opts.activeWeight);
@@ -900,8 +884,9 @@
         targetParticleEmitter: true
       };
 
-      // Target Registry Map: targetId -> TargetRecord
+      // Target Registry Map: targetId -> TargetRecord (and cached array for zero-alloc tick iteration)
       this.targets = new Map();
+      this._targetList = [];
 
       // Synced motion coordinator state
       this._beatIndex = 0;
@@ -1053,11 +1038,21 @@
       };
 
       this.targets.set(id, targetRecord);
+      this._rebuildTargetList();
       return targetRecord;
     }
 
+    _rebuildTargetList() {
+      this._targetList.length = 0;
+      for (const target of this.targets.values()) {
+        this._targetList.push(target);
+      }
+    }
+
     unsubscribeTarget(id) {
-      return this.targets.delete(id);
+      const deleted = this.targets.delete(id);
+      if (deleted) this._rebuildTargetList();
+      return deleted;
     }
 
     getTarget(id) {
@@ -1069,6 +1064,12 @@
     }
 
     setActiveLyricElement(el) {
+      const prevEl = this._activeLyricEl;
+      if (prevEl && prevEl !== el && prevEl.style && typeof prevEl.style.setProperty === 'function') {
+        prevEl.style.setProperty('--cust-beat-scale', '1');
+        prevEl.style.setProperty('--cust-beat-tilt-x', '0deg');
+        prevEl.style.setProperty('--cust-beat-tilt-y', '0deg');
+      }
       this._activeLyricEl = el;
       const target = this.targets.get('lyrics-active');
       if (target) {
@@ -1151,8 +1152,10 @@
       if (dtSec <= 0) return;
 
       let anyActive = false;
+      const targets = this._targetList;
 
-      for (const target of this.targets.values()) {
+      for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+        const target = targets[tIdx];
         if (target.settled) continue;
 
         let el = target.element;
@@ -1195,6 +1198,8 @@
                               Math.abs(target.tiltDispY) < 0.02 && Math.abs(target.tiltVelY) < 0.05;
         const isBloomSettled = Math.abs(target.bloomDisp) < 0.02 && Math.abs(target.bloomVel) < 0.05;
 
+        const isLyricsActive = target.id === 'lyrics-active';
+
         if (isScaleSettled && isTiltSettled && isBloomSettled) {
           target.scaleDisp = 0;
           target.scaleVel = 0;
@@ -1207,8 +1212,17 @@
           target.settled = true;
 
           if (el && el.style) {
-            el.style.transform = '';
-            el.style.filter = '';
+            if (isLyricsActive) {
+              // Preserve applyDepthOfField() inline transform & filter; reset only beat CSS vars
+              if (typeof el.style.setProperty === 'function') {
+                el.style.setProperty('--cust-beat-scale', '1');
+                el.style.setProperty('--cust-beat-tilt-x', '0deg');
+                el.style.setProperty('--cust-beat-tilt-y', '0deg');
+              }
+            } else {
+              el.style.transform = '';
+              el.style.filter = '';
+            }
           }
         } else {
           anyActive = true;
@@ -1217,18 +1231,36 @@
             const hasScale = target.actions.includes('scale-pulse');
             const hasTilt = target.actions.includes('tilt-pulse');
 
-            let tf = '';
-            if (hasScale && Math.abs(target.scaleDisp) > 0.0001) {
-              tf += `scale(${(1 + target.scaleDisp).toFixed(4)}) `;
-            }
-            if (hasTilt && (Math.abs(target.tiltDispX) > 0.02 || Math.abs(target.tiltDispY) > 0.02)) {
-              tf += `perspective(800px) rotateX(${(-target.tiltDispY).toFixed(2)}deg) rotateY(${target.tiltDispX.toFixed(2)}deg) `;
-            }
+            if (isLyricsActive) {
+              // Compose beat impulses via CSS custom properties without clobbering DoF transform/filter
+              if (typeof el.style.setProperty === 'function') {
+                el.style.setProperty(
+                  '--cust-beat-scale',
+                  (hasScale && Math.abs(target.scaleDisp) > 0.0001) ? (1 + target.scaleDisp).toFixed(4) : '1'
+                );
+                el.style.setProperty(
+                  '--cust-beat-tilt-x',
+                  (hasTilt && Math.abs(target.tiltDispY) > 0.02) ? `${(-target.tiltDispY).toFixed(2)}deg` : '0deg'
+                );
+                el.style.setProperty(
+                  '--cust-beat-tilt-y',
+                  (hasTilt && Math.abs(target.tiltDispX) > 0.02) ? `${target.tiltDispX.toFixed(2)}deg` : '0deg'
+                );
+              }
+            } else {
+              let tf = '';
+              if (hasScale && Math.abs(target.scaleDisp) > 0.0001) {
+                tf += `scale(${(1 + target.scaleDisp).toFixed(4)}) `;
+              }
+              if (hasTilt && (Math.abs(target.tiltDispX) > 0.02 || Math.abs(target.tiltDispY) > 0.02)) {
+                tf += `perspective(800px) rotateX(${(-target.tiltDispY).toFixed(2)}deg) rotateY(${target.tiltDispX.toFixed(2)}deg) `;
+              }
 
-            if (tf) el.style.transform = tf.trim();
+              if (tf) el.style.transform = tf.trim();
 
-            if (target.actions.includes('glow-bloom') && target.bloomDisp > 0.05) {
-              el.style.filter = `brightness(${(1 + target.bloomDisp * 0.25).toFixed(3)})`;
+              if (target.actions.includes('glow-bloom') && target.bloomDisp > 0.05) {
+                el.style.filter = `brightness(${(1 + target.bloomDisp * 0.25).toFixed(3)})`;
+              }
             }
           }
         }
@@ -1246,7 +1278,7 @@
   // ===========================================================================
 
   class RecycledParticlePool {
-    constructor(capacity = 250) {
+    constructor(capacity = 300) {
       this.capacity = capacity;
       this.count = 0;
 
@@ -1360,6 +1392,87 @@
     }
   }
 
+  const NAMED_RGB_MAP = {
+    white: [255, 255, 255],
+    black: [0, 0, 0],
+    red: [255, 0, 0],
+    green: [0, 255, 0],
+    blue: [0, 0, 255],
+    cyan: [0, 255, 255],
+    magenta: [255, 0, 255],
+    yellow: [255, 255, 0],
+    orange: [255, 165, 0],
+    purple: [128, 0, 128],
+    pink: [255, 192, 203],
+    violet: [238, 130, 238]
+  };
+
+  function parseColorToRgbScratch(colorStr, out) {
+    out.valid = false;
+    if (typeof colorStr !== 'string') return false;
+    const s = colorStr.trim().toLowerCase();
+    if (!s) return false;
+
+    const named = NAMED_RGB_MAP[s];
+    if (named) {
+      out.r = named[0];
+      out.g = named[1];
+      out.b = named[2];
+      out.valid = true;
+      return true;
+    }
+
+    if (s.charCodeAt(0) === 35) { // '#'
+      const hex = s.slice(1);
+      if (hex.length === 3 || hex.length === 4) {
+        const r = parseInt(hex[0] + hex[0], 16);
+        const g = parseInt(hex[1] + hex[1], 16);
+        const b = parseInt(hex[2] + hex[2], 16);
+        if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+          out.r = r;
+          out.g = g;
+          out.b = b;
+          out.valid = true;
+          return true;
+        }
+      } else if (hex.length === 6 || hex.length === 8) {
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+          out.r = r;
+          out.g = g;
+          out.b = b;
+          out.valid = true;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (s.startsWith('rgb')) {
+      const open = s.indexOf('(');
+      const close = s.indexOf(')', open + 1);
+      if (open !== -1 && close !== -1) {
+        const inner = s.slice(open + 1, close);
+        const parts = inner.split(',');
+        if (parts.length >= 3) {
+          const r = clamp(Math.round(parseFloat(parts[0])), 0, 255);
+          const g = clamp(Math.round(parseFloat(parts[1])), 0, 255);
+          const b = clamp(Math.round(parseFloat(parts[2])), 0, 255);
+          if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+            out.r = r;
+            out.g = g;
+            out.b = b;
+            out.valid = true;
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   class PluggableParticleEngine {
     constructor(customization) {
       this.domain = 'visuals';
@@ -1371,18 +1484,42 @@
         particleSpeed: 1.0,
         particleSize: 6.0,
         particleOpacity: 0.8,
-        colorMode: 'ambient-sample'
+        particleColor: 'rgba(255, 255, 255, 0.4)',
+        colorMode: 'artwork_adaptive',
+        accentColor: '#ff3366',
+        glowTint: '#ff3366'
       };
 
-      this.pool = new RecycledParticlePool(250);
+      // Pre-allocated cached RGB state (updated only on config change; zero per-frame allocations)
+      this._rgbScratch = { r: 255, g: 255, b: 255, valid: false };
+      this._particleR = 255;
+      this._particleG = 255;
+      this._particleB = 255;
+      this._particleColorValid = true;
+      this._accentR = 255;
+      this._accentG = 51;
+      this._accentB = 102;
+      this._glowR = 255;
+      this._glowG = 51;
+      this._glowB = 102;
+      this._tintR = 255;
+      this._tintG = 255;
+      this._tintB = 255;
+      this._useCustomColor = false;
+
+      this.pool = new RecycledParticlePool(300);
       this.particleTypes = new Map();
+      this._particleTypesById = [];
       this.attachedAirPipeline = null;
       this.activeLyricPos = { x: 0, y: 0, active: false };
       this._currentParticleType = null;
+      this._lastSustainedRippleAt = -Infinity;
+      this._sustainedRippleCooldownMs = 400;
 
       this._boundOnChange = this._handleCustomizationChange.bind(this);
 
       this._registerBuiltInTypes();
+      this._updateCachedColors();
 
       if (this.customization) {
         this.init(this.customization);
@@ -1397,6 +1534,7 @@
 
       if (typeof this.customization.on === 'function') {
         this.customization.on('change:visuals', this._boundOnChange);
+        this.customization.on('change:themes', this._boundOnChange);
         this.customization.on('change', this._boundOnChange);
         this.customization.on('preset:applied', this._boundOnChange);
         this.customization.on('reset', this._boundOnChange);
@@ -1407,27 +1545,116 @@
       this._syncFromCustomization(true);
     }
 
+    _updateCachedColors() {
+      const scratch = this._rgbScratch;
+      if (parseColorToRgbScratch(this.options.particleColor, scratch)) {
+        this._particleR = scratch.r;
+        this._particleG = scratch.g;
+        this._particleB = scratch.b;
+        this._particleColorValid = true;
+      } else {
+        this._particleR = 255;
+        this._particleG = 255;
+        this._particleB = 255;
+        this._particleColorValid = false;
+      }
+
+      if (parseColorToRgbScratch(this.options.accentColor, scratch)) {
+        this._accentR = scratch.r;
+        this._accentG = scratch.g;
+        this._accentB = scratch.b;
+      } else {
+        this._accentR = 255;
+        this._accentG = 51;
+        this._accentB = 102;
+      }
+
+      if (parseColorToRgbScratch(this.options.glowTint, scratch)) {
+        this._glowR = scratch.r;
+        this._glowG = scratch.g;
+        this._glowB = scratch.b;
+      } else {
+        this._glowR = this._accentR;
+        this._glowG = this._accentG;
+        this._glowB = this._accentB;
+      }
+
+      const mode = this.options.colorMode || 'artwork_adaptive';
+      const isDefaultWhite = this._particleR === 255 && this._particleG === 255 && this._particleB === 255;
+
+      if (mode === 'monochrome') {
+        if (this._particleColorValid && !isDefaultWhite) {
+          const lum = clamp(Math.round(0.299 * this._particleR + 0.587 * this._particleG + 0.114 * this._particleB), 160, 245);
+          this._tintR = lum;
+          this._tintG = lum;
+          this._tintB = lum;
+        } else {
+          this._tintR = 235;
+          this._tintG = 235;
+          this._tintB = 240;
+        }
+        this._useCustomColor = true;
+      } else if (this._particleColorValid && !isDefaultWhite) {
+        this._tintR = this._particleR;
+        this._tintG = this._particleG;
+        this._tintB = this._particleB;
+        this._useCustomColor = true;
+      } else if (mode === 'custom' || mode === 'vibrant') {
+        this._tintR = Math.round(this._accentR * 0.6 + this._glowR * 0.4);
+        this._tintG = Math.round(this._accentG * 0.6 + this._glowG * 0.4);
+        this._tintB = Math.round(this._accentB * 0.6 + this._glowB * 0.4);
+        this._useCustomColor = true;
+      } else {
+        this._tintR = 255;
+        this._tintG = 255;
+        this._tintB = 255;
+        this._useCustomColor = false;
+      }
+    }
+
     _syncFromCustomization(fromEvent = false) {
       if (!this.customization) return;
 
       const vState = (typeof this.customization.get === 'function')
         ? (this.customization.get('visuals') || {})
         : {};
+      const tState = (typeof this.customization.get === 'function')
+        ? (this.customization.get('themes') || {})
+        : {};
 
-      const getVal = (camelKey, snakeKey, defVal) => {
-        if (vState[camelKey] !== undefined) return vState[camelKey];
-        if (vState[snakeKey] !== undefined) return vState[snakeKey];
+      const getVal = (camelKey, snakeKey, defVal, source = vState) => {
+        if (source[camelKey] !== undefined) return source[camelKey];
+        if (source[snakeKey] !== undefined) return source[snakeKey];
         return defVal;
       };
 
-      const oldType = this.options.particleType;
+      const prevType = this.options.particleType;
+      const prevCount = this.options.particleCount;
+      const prevColor = this.options.particleColor;
+      const prevMode = this.options.colorMode;
+      const prevAccent = this.options.accentColor;
+      const prevGlow = this.options.glowTint;
+
       this.options.particleType = getVal('particleType', 'particle_type', this.options.particleType);
       this.options.particleCount = Number(getVal('particleCount', 'particle_count', this.options.particleCount));
       this.options.particleSpeed = Number(getVal('particleSpeed', 'particle_speed', this.options.particleSpeed));
       this.options.particleSize = Number(getVal('particleSize', 'particle_size', this.options.particleSize));
       this.options.particleOpacity = Number(getVal('particleOpacity', 'particle_opacity', this.options.particleOpacity));
+      this.options.particleColor = String(getVal('particleColor', 'particle_color', this.options.particleColor));
+      this.options.colorMode = String(getVal('colorMode', 'color_mode', this.options.colorMode, tState));
+      this.options.accentColor = String(getVal('accentColor', 'accent_color', this.options.accentColor, tState));
+      this.options.glowTint = String(getVal('glowTint', 'glow_tint', this.options.glowTint, tState));
 
-      if (fromEvent || (this._currentParticleType !== null && this._currentParticleType !== this.options.particleType)) {
+      this._updateCachedColors();
+
+      const changed = prevType !== this.options.particleType ||
+        prevCount !== this.options.particleCount ||
+        prevColor !== this.options.particleColor ||
+        prevMode !== this.options.colorMode ||
+        prevAccent !== this.options.accentColor ||
+        prevGlow !== this.options.glowTint;
+
+      if ((fromEvent && changed) || (this._currentParticleType !== null && this._currentParticleType !== this.options.particleType)) {
         this.reseed();
       }
       this._currentParticleType = this.options.particleType;
@@ -1435,14 +1662,18 @@
 
     registerParticleType(name, typeDef) {
       if (!name || !typeDef) return;
-      this.particleTypes.set(name, {
-        id: this.particleTypes.size,
+      const existing = this.particleTypes.get(name);
+      const id = existing ? existing.id : this.particleTypes.size;
+      const record = {
+        id,
         name,
         init: typeDef.init || (() => {}),
         update: typeDef.update || (() => {}),
         draw: typeDef.draw || (() => {}),
         onBeat: typeDef.onBeat || (() => {})
-      });
+      };
+      this.particleTypes.set(name, record);
+      this._particleTypesById[id] = record;
 
       if (this.customization && this.customization.registry) {
         const prop = this.customization.registry.getProperty('visuals', 'particle_type');
@@ -1614,9 +1845,9 @@
           if (alpha <= 0.005 || r <= 0.2) return;
 
           const grad = ctx.createRadialGradient(x, y, 0, x, y, r * 2.2);
-          grad.addColorStop(0, `rgba(255, 250, 180, ${(alpha * 0.95).toFixed(3)})`);
-          grad.addColorStop(0.35, `rgba(${p.r[i]}, ${p.g[i]}, 100, ${(alpha * 0.55).toFixed(3)})`);
-          grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, 100, 0)`);
+          grad.addColorStop(0, `rgba(255, 250, 210, ${(alpha * 0.95).toFixed(3)})`);
+          grad.addColorStop(0.35, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.55).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
 
           ctx.fillStyle = grad;
           ctx.beginPath();
@@ -1643,7 +1874,7 @@
           ctx.translate(x, y);
           ctx.rotate(p.rot[i]);
 
-          ctx.fillStyle = `rgba(240, 240, 245, ${alpha.toFixed(3)})`;
+          ctx.fillStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
           // Thin streak resembling micro-groove dust
           ctx.fillRect(-p.size[i] * 0.5, -0.5, p.size[i], 1.0);
           ctx.restore();
@@ -1747,6 +1978,13 @@
           break;
       }
 
+      if (this._useCustomColor) {
+        const jitter = this.options.colorMode === 'monochrome' ? 0 : Math.floor((Math.random() - 0.5) * 24);
+        r = clamp(this._tintR + jitter, 0, 255);
+        g = clamp(this._tintG + jitter, 0, 255);
+        b = clamp(this._tintB + jitter, 0, 255);
+      }
+
       const idx = this.pool.spawn(typeDef.id, x, y, vx, vy, size, maxLife, r, g, b, param1, param2);
       if (idx !== -1 && randomizeLife) {
         this.pool.life[idx] = Math.random() * maxLife * 0.85;
@@ -1763,20 +2001,52 @@
       }
     }
 
-    emitAcousticRipple(x, y, size = 60, r = 255, g = 255, b = 255) {
+    emitAcousticRipple(x, y, size = 60, r, g, b) {
       const type = this.particleTypes.get('ripples');
       if (!type) return -1;
-      return this.pool.spawn(type.id, x, y, 0, 0, size, 1400, r, g, b);
+      const rr = r !== undefined ? r : (this._useCustomColor ? this._tintR : 255);
+      const gg = g !== undefined ? g : (this._useCustomColor ? this._tintG : 255);
+      const bb = b !== undefined ? b : (this._useCustomColor ? this._tintB : 255);
+      return this.pool.spawn(type.id, x, y, 0, 0, size, 1400, rr, gg, bb);
+    }
+
+    emitSustainedNoteRipple(x, y, durationMs = 400) {
+      if (this.options.particleType !== 'ripples' || durationMs < 400) return -1;
+      const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+      if (now - this._lastSustainedRippleAt < this._sustainedRippleCooldownMs) return -1;
+      this._lastSustainedRippleAt = now;
+
+      let rx = x;
+      let ry = y;
+      if (typeof rx !== 'number' || typeof ry !== 'number') {
+        if (this.activeLyricPos.active) {
+          rx = this.activeLyricPos.x + (Math.random() - 0.5) * 40;
+          ry = this.activeLyricPos.y + (Math.random() - 0.5) * 20;
+        } else {
+          const w = this.attachedAirPipeline ? this.attachedAirPipeline.width : 800;
+          const h = this.attachedAirPipeline ? this.attachedAirPipeline.height : 600;
+          rx = w * 0.5;
+          ry = h * 0.5;
+        }
+      }
+      const sizeScale = Math.max(0.4, (this.options.particleSize || 6.0) / 6.0);
+      const durScale = clamp(0.85 + (durationMs - 400) / 1600, 0.85, 1.5);
+      const rr = this._useCustomColor ? this._tintR : 210;
+      const gg = this._useCustomColor ? this._tintG : 230;
+      const bb = this._useCustomColor ? this._tintB : 255;
+      return this.emitAcousticRipple(rx, ry, 55 * sizeScale * durScale, rr, gg, bb);
     }
 
     onBeatImpulse(surge) {
       if (this.options.particleType === 'none' || this.options.particleCount <= 0) return;
 
       const p = this.pool;
+      const byId = this._particleTypesById;
       for (let i = 0; i < p.capacity; i++) {
         if (p.active[i] === 0) continue;
-        const typeName = this._getTypeNameById(p.typeId[i]);
-        const typeDef = this.particleTypes.get(typeName);
+        const typeDef = byId[p.typeId[i]];
         if (typeDef && typeof typeDef.onBeat === 'function') {
           typeDef.onBeat(p, i, surge);
         }
@@ -1784,10 +2054,8 @@
     }
 
     _getTypeNameById(typeId) {
-      for (const [name, def] of this.particleTypes.entries()) {
-        if (def.id === typeId) return name;
-      }
-      return 'motes';
+      const rec = this._particleTypesById[typeId];
+      return rec ? rec.name : 'motes';
     }
 
     render(ctx, width, height, dt) {
@@ -1881,8 +2149,7 @@
         else if (progress > 0.8) alpha = Math.sin(((1.0 - progress) / 0.2) * (Math.PI / 2));
         p.alpha[i] = alpha * this.options.particleOpacity;
 
-        const typeName = this._getTypeNameById(typeId);
-        const typeDef = this.particleTypes.get(typeName);
+        const typeDef = this._particleTypesById[typeId];
         if (typeDef && typeof typeDef.draw === 'function') {
           typeDef.draw(ctx, p, i);
         }
@@ -2048,6 +2315,46 @@
       }
     }
 
+    _applyRotation(angleStr, suppressAnimation) {
+      if (typeof document === 'undefined') return;
+      const trackArt = typeof document.getElementById === 'function' ? document.getElementById('track-art') : null;
+      const sideArt = typeof document.getElementById === 'function' ? document.getElementById('side-art') : null;
+
+      let appliedAny = false;
+      if (trackArt && trackArt.style) {
+        this._applyRotationToEl(trackArt, angleStr, suppressAnimation);
+        appliedAny = true;
+      }
+      if (sideArt && sideArt !== trackArt && sideArt.style) {
+        this._applyRotationToEl(sideArt, angleStr, suppressAnimation);
+        appliedAny = true;
+      }
+      if (!appliedAny && typeof document.querySelector === 'function') {
+        const art = document.querySelector('#track-art, #side-art, .track-art, .side-art, .float-art-wrap img');
+        if (art && art.style) {
+          this._applyRotationToEl(art, angleStr, suppressAnimation);
+        }
+      }
+    }
+
+    _applyRotationToEl(art, angleStr, suppressAnimation) {
+      if (angleStr === null) {
+        if (typeof art.style.removeProperty === 'function') {
+          art.style.removeProperty('--art-spin-angle');
+        }
+        art.style.transform = '';
+        art.style.animation = '';
+      } else {
+        if (typeof art.style.setProperty === 'function') {
+          art.style.setProperty('--art-spin-angle', angleStr);
+        }
+        art.style.transform = `rotate(${angleStr})`;
+        if (suppressAnimation) {
+          art.style.animation = 'none';
+        }
+      }
+    }
+
     /**
      * Updates rotational inertia on each frame.
      * When playing and spinEnabled: accelerates smoothly to ~33 RPM.
@@ -2057,8 +2364,8 @@
     update(dt, isPlaying = true) {
       const shouldSpin = Boolean(this.spinEnabled);
 
-      // If spin is disabled, we are not homing, and at 0° rest: early return with zero DOM writes
-      if (!shouldSpin && !this._homing && this.angle === 0 && this.angularVel === 0) return;
+      // If spin is disabled (or paused at 0° rest), we are not homing, and at 0° rest: early return with zero DOM writes
+      if ((!shouldSpin || !isPlaying) && !this._homing && this.angle === 0 && this.angularVel === 0) return;
 
       const dtSec = Math.min(0.045, (dt || 16.6) / 1000);
 
@@ -2085,20 +2392,11 @@
           if (diff < -180) diff += 360;
 
           if (Math.abs(diff) <= 0.2 && Math.abs(this.angularVel) <= 0.8) {
-            // Arrived at 0° upright rest: cleanly reset style.transform and remove --art-spin-angle
+            // Arrived at 0° upright rest: cleanly reset style.transform, animation, and remove --art-spin-angle
             this.angle = 0;
             this.angularVel = 0;
             this._homing = false;
-
-            if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-              const art = document.querySelector('#track-art, .track-art, .float-art-wrap img');
-              if (art && art.style) {
-                if (typeof art.style.removeProperty === 'function') {
-                  art.style.removeProperty('--art-spin-angle');
-                }
-                art.style.transform = '';
-              }
-            }
+            this._applyRotation(null, false);
             return;
           }
 
@@ -2112,16 +2410,8 @@
         }
       }
 
-      // Apply rotation to artwork element
-      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-        const art = document.querySelector('#track-art, .track-art, .float-art-wrap img');
-        if (art && art.style) {
-          if (typeof art.style.setProperty === 'function') {
-            art.style.setProperty('--art-spin-angle', `${this.angle.toFixed(2)}deg`);
-          }
-          art.style.transform = `rotate(${this.angle.toFixed(2)}deg)`;
-        }
-      }
+      // Apply rotation to artwork elements (and suppress conflicting CSS keyframe animations)
+      this._applyRotation(`${this.angle.toFixed(2)}deg`, true);
     }
   }
 
