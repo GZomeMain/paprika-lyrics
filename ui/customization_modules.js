@@ -83,7 +83,6 @@
         // Kinetic typography axes & effects
         syllableStretchEnabled: true,
         syllablePopEnabled: true,
-        smoothExtensionReflow: true,
         gradientWipeEnabled: true,
         variableFontWeightActive: 780,
         variableFontWidthActive: 115,
@@ -127,7 +126,6 @@
       };
 
       this._initialized = false;
-      this._lastLyricDom = null;
       this._boundOnChange = this._handleCustomizationChange.bind(this);
 
       if (this.customization) {
@@ -175,16 +173,6 @@
             default: true,
             cssVar: '--cust-lyrics-syllable-pop',
             label: 'Singing Impact Pop Animation'
-          }
-        },
-        {
-          key: 'smooth_extension_reflow',
-          def: {
-            type: 'boolean',
-            default: true,
-            cssVar: '--cust-lyrics-smooth-reflow',
-            label: 'Smooth Full-Line Reflow',
-            tags: ['typography', 'animation', 'layout']
           }
         },
         {
@@ -408,7 +396,6 @@
       // Kinetic typography
       this.options.syllableStretchEnabled = Boolean(getVal('syllableStretchEnabled', 'syllable_stretch_enabled', this.options.syllableStretchEnabled));
       this.options.syllablePopEnabled = Boolean(getVal('syllablePopEnabled', 'syllable_pop_enabled', this.options.syllablePopEnabled));
-      this.options.smoothExtensionReflow = Boolean(getVal('smoothExtensionReflow', 'smooth_extension_reflow', this.options.smoothExtensionReflow));
       this.options.gradientWipeEnabled = Boolean(getVal('gradientWipeEnabled', 'gradient_wipe_enabled', this.options.gradientWipeEnabled));
       this.options.variableFontWeightActive = Number(getVal('variableFontWeightActive', 'variable_font_weight_active', this.options.variableFontWeightActive));
       this.options.variableFontWidthActive = Number(getVal('variableFontWidthActive', 'variable_font_width_active', this.options.variableFontWidthActive));
@@ -491,10 +478,6 @@
       // Lyrics offsets
       style.setProperty('--cust-lyrics-offset-x', `${this.options.lyricsOffsetX}px`);
       style.setProperty('--cust-lyrics-offset-y', `${this.options.lyricsOffsetY}px`);
-      style.setProperty('--cust-lyrics-smooth-reflow', this.options.smoothExtensionReflow ? '1' : '0');
-      if (typeof el.setAttribute === 'function') {
-        el.setAttribute('data-smooth-reflow', this.options.smoothExtensionReflow ? 'true' : 'false');
-      }
     }
 
     applyOrientation(orientation) {
@@ -588,17 +571,11 @@
               el.style.setProperty('--syllable-stretch', scaleVal);
             }
           }
-
-          if (this.options.smoothExtensionReflow) {
-            this._applyExtensionReflow(sylDom, lDom, s);
-          } else if (sylDom._reflowActive) {
-            this._clearExtensionReflow(sylDom, lDom);
-          }
         } else {
           // Reached end of note: settle smoothly
           this.settleSyllable(sylDom, lDom);
         }
-      } else if ((dur < 400 || !this.options.syllableStretchEnabled) && (sylDom._isStretching || sylDom._reflowActive)) {
+      } else if ((dur < 400 || !this.options.syllableStretchEnabled) && sylDom._isStretching) {
         this.settleSyllable(sylDom, lDom);
       }
 
@@ -632,193 +609,6 @@
     }
 
     /**
-     * Smoothly pushes/parts neighboring words, spaces, sibling syllables, and adjacent
-     * lines using GPU transforms and --cust-reflow-y without triggering layout reflow.
-     */
-    _applyExtensionReflow(sylDom, lDom, s) {
-      if (!sylDom || !sylDom.element) return;
-      const el = sylDom.element;
-      const fontSize = this.options.fontSize || 30;
-      const baseW = (typeof sylDom.motionW === 'number' && sylDom.motionW > 0)
-        ? sylDom.motionW
-        : ((sylDom.text ? sylDom.text.length : 4) * (fontSize * 0.52));
-      const extraPx = clamp(baseW * s, 0, 26);
-
-      const align = this.options.alignment || 'left';
-      let precedingDx = 0;
-      let followingDx = 0;
-      if (align === 'left') {
-        followingDx = extraPx;
-      } else if (align === 'right') {
-        precedingDx = -extraPx;
-      } else {
-        precedingDx = -(extraPx * 0.5);
-        followingDx = extraPx * 0.5;
-      }
-
-      if (!sylDom._reflowTargets) sylDom._reflowTargets = [];
-      if (!sylDom._reflowNeighborLines) sylDom._reflowNeighborLines = [];
-      sylDom._reflowTargets.length = 0;
-      sylDom._reflowNeighborLines.length = 0;
-
-      const applyHorizOffset = (targetEl, dx) => {
-        if (!targetEl || !targetEl.style) return;
-        if (Math.abs(dx) > 0.01) {
-          targetEl.style.transform = `translate3d(${dx.toFixed(2)}px, 0, 0)`;
-          targetEl._reflowOwner = sylDom;
-          sylDom._reflowTargets.push(targetEl);
-        } else if (targetEl._reflowOwner === sylDom) {
-          targetEl.style.transform = '';
-          targetEl._reflowOwner = null;
-        }
-      };
-
-      const wordEl = el.parentElement || null;
-      let activeWordEl = wordEl;
-      if (!activeWordEl && lDom && Array.isArray(lDom.words)) {
-        for (let w = 0; w < lDom.words.length; w++) {
-          const wDom = lDom.words[w];
-          if (wDom && Array.isArray(wDom.syllables) && wDom.syllables.indexOf(sylDom) !== -1) {
-            activeWordEl = wDom.element || null;
-            break;
-          }
-        }
-      }
-
-      // 1. Sibling syllables inside the same .word-group
-      if (wordEl && wordEl.children && wordEl.children.length > 1) {
-        const siblings = wordEl.children;
-        let activeChildIdx = -1;
-        for (let i = 0; i < siblings.length; i++) {
-          if (siblings[i] === el) {
-            activeChildIdx = i;
-            break;
-          }
-        }
-        if (activeChildIdx !== -1) {
-          for (let i = 0; i < siblings.length; i++) {
-            if (i === activeChildIdx) continue;
-            applyHorizOffset(siblings[i], i < activeChildIdx ? precedingDx : followingDx);
-          }
-        }
-      } else if (lDom && Array.isArray(lDom.words)) {
-        for (let w = 0; w < lDom.words.length; w++) {
-          const wDom = lDom.words[w];
-          if (!wDom || !Array.isArray(wDom.syllables) || wDom.syllables.length <= 1) continue;
-          const activeSylIdx = wDom.syllables.indexOf(sylDom);
-          if (activeSylIdx === -1) continue;
-          for (let i = 0; i < wDom.syllables.length; i++) {
-            if (i === activeSylIdx) continue;
-            const sibEl = wDom.syllables[i] && wDom.syllables[i].element;
-            applyHorizOffset(sibEl, i < activeSylIdx ? precedingDx : followingDx);
-          }
-          break;
-        }
-      }
-
-      // 2. Neighboring .word-group and .word-space on the same line
-      const lineEl = (lDom && lDom.element) || (wordEl && wordEl.parentElement) || null;
-      if (lineEl && lineEl.children && lineEl.children.length > 0 && activeWordEl) {
-        const lineChildren = lineEl.children;
-        let seenActiveWord = false;
-        for (let i = 0; i < lineChildren.length; i++) {
-          const child = lineChildren[i];
-          if (child === activeWordEl) {
-            seenActiveWord = true;
-            continue;
-          }
-          const isWordOrSpace = child && child.classList && typeof child.classList.contains === 'function'
-            ? (child.classList.contains('word-group') || child.classList.contains('word-space'))
-            : false;
-          if (!isWordOrSpace) continue;
-          applyHorizOffset(child, seenActiveWord ? followingDx : precedingDx);
-        }
-      } else if (lDom && Array.isArray(lDom.words) && lDom.words.length > 1) {
-        let activeWordIdx = -1;
-        for (let w = 0; w < lDom.words.length; w++) {
-          const wDom = lDom.words[w];
-          if (!wDom) continue;
-          if ((activeWordEl && wDom.element === activeWordEl) ||
-              (Array.isArray(wDom.syllables) && wDom.syllables.indexOf(sylDom) !== -1)) {
-            activeWordIdx = w;
-            break;
-          }
-        }
-        if (activeWordIdx !== -1) {
-          for (let w = 0; w < lDom.words.length; w++) {
-            if (w === activeWordIdx) continue;
-            applyHorizOffset(lDom.words[w] && lDom.words[w].element, w > activeWordIdx ? followingDx : precedingDx);
-          }
-        }
-      }
-
-      // 3. Gentle vertical breathing nudge on immediate neighbor lines via --cust-reflow-y
-      const lyricDom = this._lastLyricDom;
-      if (Array.isArray(lyricDom) && lyricDom.length > 0) {
-        let lineIdx = -1;
-        if (lDom && typeof lDom.index === 'number' && lyricDom[lDom.index] === lDom) {
-          lineIdx = lDom.index;
-        } else if (lDom) {
-          lineIdx = lyricDom.indexOf(lDom);
-        } else if (lineEl) {
-          for (let i = 0; i < lyricDom.length; i++) {
-            if (lyricDom[i] && lyricDom[i].element === lineEl) {
-              lineIdx = i;
-              break;
-            }
-          }
-        }
-        if (lineIdx >= 0) {
-          const yOffset = clamp(extraPx * 0.14, 0, 3.5);
-          const prevLine = lineIdx > 0 ? lyricDom[lineIdx - 1] : null;
-          const nextLine = lineIdx + 1 < lyricDom.length ? lyricDom[lineIdx + 1] : null;
-          if (prevLine && prevLine.element && prevLine.element.style && typeof prevLine.element.style.setProperty === 'function') {
-            prevLine.element.style.setProperty('--cust-reflow-y', `-${yOffset.toFixed(2)}px`);
-            prevLine.element._reflowYOwner = sylDom;
-            sylDom._reflowNeighborLines.push(prevLine.element);
-          }
-          if (nextLine && nextLine.element && nextLine.element.style && typeof nextLine.element.style.setProperty === 'function') {
-            nextLine.element.style.setProperty('--cust-reflow-y', `${yOffset.toFixed(2)}px`);
-            nextLine.element._reflowYOwner = sylDom;
-            sylDom._reflowNeighborLines.push(nextLine.element);
-          }
-        }
-      }
-
-      sylDom._reflowActive = true;
-    }
-
-    /**
-     * Resets horizontal extension reflow transforms and neighbor-line --cust-reflow-y offsets.
-     */
-    _clearExtensionReflow(sylDom, lDom) {
-      if (!sylDom) return;
-      if (Array.isArray(sylDom._reflowTargets)) {
-        for (let i = 0; i < sylDom._reflowTargets.length; i++) {
-          const target = sylDom._reflowTargets[i];
-          if (target && target.style && target._reflowOwner === sylDom) {
-            target.style.transform = '';
-            target._reflowOwner = null;
-          }
-        }
-        sylDom._reflowTargets.length = 0;
-      }
-      if (Array.isArray(sylDom._reflowNeighborLines)) {
-        for (let i = 0; i < sylDom._reflowNeighborLines.length; i++) {
-          const lineEl = sylDom._reflowNeighborLines[i];
-          if (lineEl && lineEl.style && lineEl._reflowYOwner === sylDom) {
-            if (typeof lineEl.style.setProperty === 'function') {
-              lineEl.style.setProperty('--cust-reflow-y', '0px');
-            }
-            lineEl._reflowYOwner = null;
-          }
-        }
-        sylDom._reflowNeighborLines.length = 0;
-      }
-      sylDom._reflowActive = false;
-    }
-
-    /**
      * Smoothly settles a syllable back to baseline via critically damped spring ease.
      */
     settleSyllable(sylDom, lDom) {
@@ -839,8 +629,6 @@
       if (el.classList && typeof el.classList.remove === 'function') {
         el.classList.remove('is-active-syl', 'syllable-pop');
       }
-
-      this._clearExtensionReflow(sylDom, lDom);
 
       if (!sylDom._isStretching) return;
       sylDom._isStretching = false;
@@ -885,7 +673,6 @@
      */
     triggerScrollCascade(activeIdx, lyricDom) {
       if (!lyricDom || lyricDom.length === 0 || typeof activeIdx !== 'number' || activeIdx < 0) return;
-      this._lastLyricDom = lyricDom;
       if (this.options.scrollInertiaMode === 'off') return;
 
       const intensity = this.options.scrollInertiaMode === 'subtle' ? 0.5 : (this.options.scrollInertiaMode === 'smooth' ? 0.75 : 1.0);
@@ -954,7 +741,6 @@
      */
     applyDepthOfField(lyricDom, activeIndices) {
       if (!lyricDom || lyricDom.length === 0) return false;
-      this._lastLyricDom = lyricDom;
 
       const indices = Array.isArray(activeIndices)
         ? activeIndices

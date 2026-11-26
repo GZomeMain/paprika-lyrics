@@ -178,7 +178,6 @@ pass('Canonical domains registered: lyrics, visuals, reactive, layout, themes');
 const lyricsProps = customization.registry.getProperties('lyrics').map(p => p.key);
 assert(lyricsProps.includes('syllable_stretch_enabled'), 'syllable_stretch_enabled option missing');
 assert(lyricsProps.includes('syllable_pop_enabled'), 'syllable_pop_enabled option missing');
-assert(lyricsProps.includes('smooth_extension_reflow'), 'smooth_extension_reflow option missing');
 assert(lyricsProps.includes('font_family_secondary'), 'font_family_secondary option missing');
 assert(lyricsProps.includes('font_family_adlib'), 'font_family_adlib option missing');
 assert(lyricsProps.includes('gradient_wipe_enabled'), 'gradient_wipe_enabled option missing');

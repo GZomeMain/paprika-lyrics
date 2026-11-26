@@ -185,11 +185,9 @@ chorusLine.isChorus = true;
 typo.onLineCreated(chorusLine);
 assert.strictEqual(chorusLine.element.getAttribute('data-tier'), 'chorus', 'Chorus data-tier attribute set');
 
-// Follow-up Bugfix Verification: Timer safety, non-flickering settle, and smooth_extension_reflow
-assert(lyricsPropKeys.includes('smooth_extension_reflow'), 'Canonical snake_case property "smooth_extension_reflow" must be registered');
-assert.strictEqual(typo.options.smoothExtensionReflow, true, 'smoothExtensionReflow must default to true');
+// Follow-up Bugfix Verification: Timer safety and non-flickering settle
 
-// Helper to create rich mock line/word/syllable DOM tree for reflow & timer tests
+// Helper to create rich mock line/word/syllable DOM tree for timer & settle tests
 function createMockElem(classNames = []) {
   const styles = {};
   const classes = new Set(classNames);
@@ -294,28 +292,11 @@ try {
   };
   const reflowLines = [prevLineObj, activeReflowLineObj, nextLineObj];
 
-  // Register _lastLyricDom via applyDepthOfField
-  typo.applyDepthOfField(reflowLines, [1]);
-
-  // 1) Left alignment reflow: pushes following items right, leaves preceding untouched
+  // 1) Settle preserves display/transformOrigin and tracks _settleTimer
   typo.options.alignment = 'left';
-  typo.options.smoothExtensionReflow = true;
   typo.onSyllableActive(syl1Dom, 1200, 1600, activeReflowLineObj);
-  assert.strictEqual(w0El.style.transform, '', 'Left alignment must not shift preceding word-group');
-  assert.strictEqual(syl0El.style.transform, '', 'Left alignment must not shift preceding sibling syllable');
-  assert(w2El.style.transform.startsWith('translate3d(') && !w2El.style.transform.includes('translate3d(-'), 'Left alignment must push following word-group right');
-  assert(space1El.style.transform.startsWith('translate3d('), 'Left alignment must push following word-space right');
-  assert(syl2El.style.transform.startsWith('translate3d('), 'Left alignment must push following sibling syllable right');
-  assert(prevLineObj.element.style.getPropertyValue('--cust-reflow-y').startsWith('-'), 'Prev line must receive negative --cust-reflow-y');
-  assert(parseFloat(nextLineObj.element.style.getPropertyValue('--cust-reflow-y')) > 0, 'Next line must receive positive --cust-reflow-y');
 
-  // Settle resets reflow transforms & --cust-reflow-y and preserves display/transformOrigin
   typo.settleSyllable(syl1Dom, activeReflowLineObj);
-  assert.strictEqual(w2El.style.transform, '', 'settleSyllable must clear following word-group reflow transform');
-  assert.strictEqual(space1El.style.transform, '', 'settleSyllable must clear following word-space reflow transform');
-  assert.strictEqual(syl2El.style.transform, '', 'settleSyllable must clear sibling syllable reflow transform');
-  assert.strictEqual(prevLineObj.element.style.getPropertyValue('--cust-reflow-y'), '0px', 'settleSyllable must reset prev line --cust-reflow-y to 0px');
-  assert.strictEqual(nextLineObj.element.style.getPropertyValue('--cust-reflow-y'), '0px', 'settleSyllable must reset next line --cust-reflow-y to 0px');
   assert(syl1Dom._settleTimer !== null && syl1Dom._settleTimer !== undefined, '_settleTimer must be tracked on sylDom');
   const firstSettleTimerId = syl1Dom._settleTimer;
 
@@ -333,26 +314,7 @@ try {
   assert(clearedTimerIds.includes(pendingSettleId), 'Re-entering onSyllableActive must clear pending _settleTimer');
   assert.strictEqual(syl1Dom._settleTimer, null, '_settleTimer reference must be cleared on re-entry');
 
-  // 3) Center & right alignments
-  typo.options.alignment = 'center';
-  typo.onSyllableActive(syl1Dom, 1200, 1600, activeReflowLineObj);
-  assert(w0El.style.transform.includes('translate3d(-'), 'Center alignment must shift preceding word-group left');
-  assert(w2El.style.transform.startsWith('translate3d(') && !w2El.style.transform.includes('translate3d(-'), 'Center alignment must shift following word-group right');
-
-  typo.options.alignment = 'right';
-  typo.onSyllableActive(syl1Dom, 1200, 1600, activeReflowLineObj);
-  assert(w0El.style.transform.includes('translate3d(-'), 'Right alignment must shift preceding word-group left');
-  assert.strictEqual(w2El.style.transform, '', 'Right alignment must not shift following word-group');
-
-  // Disabled smoothExtensionReflow clears and skips neighbor offsets
-  typo.options.smoothExtensionReflow = false;
-  typo.onSyllableActive(syl1Dom, 1200, 1650, activeReflowLineObj);
-  assert.strictEqual(w0El.style.transform, '', 'Disabling smoothExtensionReflow must clear neighbor transforms');
-  assert.strictEqual(prevLineObj.element.style.getPropertyValue('--cust-reflow-y'), '0px', 'Disabling smoothExtensionReflow must reset --cust-reflow-y');
-  typo.settleSyllable(syl1Dom, activeReflowLineObj);
-  typo.options.smoothExtensionReflow = true;
-
-  // 4) _popTimer cancellation on rapid re-entry/settle
+  // 3) _popTimer cancellation on rapid re-entry/settle
   const popSylEl = createMockElem(['syllable', 'future']);
   const popSylDom = { element: popSylEl, startTimeMs: 0, endTimeMs: 250, durationMs: 250, state: 'idle' };
   typo.onSyllableActive(popSylDom, 250, 50);
@@ -362,7 +324,7 @@ try {
   assert(clearedTimerIds.includes(firstPopTimer), 'settleSyllable must clear pending _popTimer');
   assert.strictEqual(popSylDom._popTimer, null);
 
-  // 5) triggerScrollCascade cancels prior _scrollCascadeTimer on rapid line changes
+  // 4) triggerScrollCascade cancels prior _scrollCascadeTimer on rapid line changes
   typo.triggerScrollCascade(1, reflowLines);
   const firstCascadeTimer = activeReflowLineEl._scrollCascadeTimer;
   assert(firstCascadeTimer !== null && firstCascadeTimer !== undefined, '_scrollCascadeTimer must be tracked on line element');
@@ -373,7 +335,7 @@ try {
   global.clearTimeout = origClearTimeout;
 }
 
-console.log('PASS: DynamicTypographyModule DoF tiering, active scaling, timer safety, smooth_extension_reflow, and line decoration verified.');
+console.log('PASS: DynamicTypographyModule DoF tiering, active scaling, timer safety, and line decoration verified.');
 
 
 // ---------------------------------------------------------------------------
