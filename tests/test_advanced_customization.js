@@ -178,6 +178,7 @@ pass('Canonical domains registered: lyrics, visuals, reactive, layout, themes');
 const lyricsProps = customization.registry.getProperties('lyrics').map(p => p.key);
 assert(lyricsProps.includes('syllable_stretch_enabled'), 'syllable_stretch_enabled option missing');
 assert(lyricsProps.includes('syllable_pop_enabled'), 'syllable_pop_enabled option missing');
+assert(lyricsProps.includes('smooth_extension_reflow'), 'smooth_extension_reflow option missing');
 assert(lyricsProps.includes('font_family_secondary'), 'font_family_secondary option missing');
 assert(lyricsProps.includes('font_family_adlib'), 'font_family_adlib option missing');
 assert(lyricsProps.includes('gradient_wipe_enabled'), 'gradient_wipe_enabled option missing');
@@ -581,7 +582,7 @@ assert.strictEqual(mockLines[3].element.style.getPropertyValue('--scroll-cascade
 assert.strictEqual(mockLines[4].element.style.getPropertyValue('--scroll-cascade-scale'), '0.2', 'Line +2 cascade scale must be ~20%');
 
 const modulesSource = fs.readFileSync(path.join(__dirname, '../ui/customization_modules.js'), 'utf8');
-assert(!modulesSource.includes('offsetWidth'), 'triggerScrollCascade must eliminate all synchronous offsetWidth layout thrashing');
+assert(!modulesSource.includes('offsetWidth'), 'triggerScrollCascade and extension reflow must eliminate all synchronous layout thrashing');
 pass('Fancy spring scroll animation with cascading inertia & zero synchronous reflow verified');
 
 // 4.6 Small Window / PiP Line Fitting & Wrap Containment Verification
