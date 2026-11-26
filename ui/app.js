@@ -4960,12 +4960,6 @@ function syncCustomizationSettingsUI() {
     wipeBadge.textContent = wipe ? 'On' : 'Off';
   }
 
-  const smoothReflowBadge = document.getElementById('cust-smooth-reflow-state');
-  if (smoothReflowBadge) {
-    const reflow = cust.get('lyrics.smooth_extension_reflow') !== false;
-    smoothReflowBadge.textContent = reflow ? 'On' : 'Off';
-  }
-
   // 5. Lyrics Dock, Offsets, Duet & Mini Ticker
   const dockSelect = document.getElementById('cust-lyrics-dock-select') || document.getElementById('cust-lyrics-dock');
   if (dockSelect) {
