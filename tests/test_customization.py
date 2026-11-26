@@ -224,6 +224,14 @@ class TestCustomizationRegistry(unittest.TestCase):
 
         # Visuals extensions
         vis_opts = self.registry.get_domain_options("visuals")
+        self.assertEqual(
+            vis_opts["particle_type"].enum_values,
+            ["motes", "stars", "ripples", "bokeh", "fireflies", "vinyl", "none"],
+        )
+        for ptype in ("fireflies", "vinyl"):
+            valid, coerced, _ = self.registry.validate_value(vis_opts["particle_type"], ptype)
+            self.assertTrue(valid)
+            self.assertEqual(coerced, ptype)
         self.assertIn("breakdown_stasis_enabled", vis_opts)
         self.assertEqual(vis_opts["breakdown_stasis_enabled"].default, True)
         self.assertIn("aurora_mesh_enabled", vis_opts)
@@ -432,15 +440,16 @@ class TestPresetsLifecycle(unittest.TestCase):
 
     def test_pulse_strength_calibrated_across_all_presets(self):
         expected_pulse = {
-            "default": 0.38,
-            "minimalist": 0.15,
-            "cyberpunk": 0.48,
-            "ambient_neon": 0.45,
-            "kinetic_karaoke": 0.52,
-            "studio_oled": 0.0,
-            "apple_classical": 0.20,
-            "retro_arcade": 0.48,
+            "default": 1.0,
+            "minimalist": 0.2,
+            "cyberpunk": 1.8,
+            "ambient_neon": 1.2,
+            "kinetic_karaoke": 2.2,
+            "studio_oled": 0.4,
+            "apple_classical": 0.6,
+            "retro_arcade": 1.9,
         }
+        self.assertEqual(self.registry.get_option("reactive", "pulse_strength").default, 1.0)
         for pid, expected_val in expected_pulse.items():
             preset = self.registry.get_builtin_preset(pid)
             self.assertIsNotNone(preset)
@@ -736,7 +745,7 @@ class TestWindowApiCustomization(unittest.TestCase):
         self.assertFalse(res["state"]["layout"]["artwork_spin_enabled"])
         self.assertTrue(res["state"]["visuals"]["visualizer_ribbon_enabled"])
         self.assertEqual(res["state"]["themes"]["theme_bg_tint"], "rgba(30, 80, 240, 0.28)")
-        self.assertEqual(res["state"]["reactive"]["pulse_strength"], 0.48)
+        self.assertEqual(res["state"]["reactive"]["pulse_strength"], 1.9)
 
     def test_customization_apply_preset_invalid(self):
         res = self.api.customization_apply_preset("non_existent_preset_xyz")

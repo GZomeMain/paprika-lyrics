@@ -847,7 +847,7 @@ class CustomizationRegistry:
                 name="particle_type",
                 type=OptionType.ENUM,
                 default="motes",
-                enum_values=["motes", "stars", "ripples", "bokeh", "none"],
+                enum_values=["motes", "stars", "ripples", "bokeh", "fireflies", "vinyl", "none"],
                 description="Pluggable atmospheric particle rendering style",
                 css_var="--cust-particle-type",
                 tags=["particles"],
@@ -971,7 +971,7 @@ class CustomizationRegistry:
                 domain="reactive",
                 name="pulse_strength",
                 type=OptionType.FLOAT,
-                default=0.38,
+                default=1.0,
                 bounds=(0.0, 3.0),
                 description="Impulse amplitude multiplier on detected beats",
                 css_var="--cust-pulse-strength",
@@ -1297,7 +1297,7 @@ class CustomizationRegistry:
             "background_dim": 0.6,
         })
         min_state["reactive"].update({
-            "pulse_strength": 0.15,
+            "pulse_strength": 0.2,
             "response_action": "scale",
             "spring_damping": 0.9,
         })
@@ -1341,7 +1341,7 @@ class CustomizationRegistry:
             "particle_opacity": 0.85,
         })
         cyber_state["reactive"].update({
-            "pulse_strength": 0.48,
+            "pulse_strength": 1.8,
             "response_action": "chromatic",
             "target_controls": True,
             "spring_damping": 0.5,
@@ -1386,7 +1386,7 @@ class CustomizationRegistry:
             "background_blur": 35.0,
         })
         ambient_state["reactive"].update({
-            "pulse_strength": 0.45,
+            "pulse_strength": 1.2,
             "response_action": "glow",
             "spring_damping": 0.8,
         })
@@ -1427,7 +1427,7 @@ class CustomizationRegistry:
             "particle_color": "#ffbb00",
         })
         karaoke_state["reactive"].update({
-            "pulse_strength": 0.52,
+            "pulse_strength": 2.2,
             "response_action": "scale",
             "target_album_art": True,
             "target_lyrics_active": True,
@@ -1475,7 +1475,7 @@ class CustomizationRegistry:
             "aurora_mesh_enabled": False,
         })
         oled_state["reactive"].update({
-            "pulse_strength": 0.0,
+            "pulse_strength": 0.4,
             "response_action": "scale",
             "spring_damping": 0.85,
         })
@@ -1525,7 +1525,7 @@ class CustomizationRegistry:
             "aurora_mesh_enabled": True,
         })
         classical_state["reactive"].update({
-            "pulse_strength": 0.20,
+            "pulse_strength": 0.6,
             "response_action": "glow",
             "spring_damping": 0.85,
             "sync_motion_mode": "subtle",
@@ -1577,7 +1577,7 @@ class CustomizationRegistry:
             "visualizer_ribbon_enabled": True,
         })
         arcade_state["reactive"].update({
-            "pulse_strength": 0.48,
+            "pulse_strength": 1.9,
             "response_action": "all",
             "target_controls": True,
             "spring_damping": 0.55,
