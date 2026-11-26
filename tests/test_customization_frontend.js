@@ -55,22 +55,39 @@ cust.set('lyrics.font_size_scale', 1.5);
 assert.strictEqual(receivedChange, null, 'Unsubscribe failed to detach listener');
 console.log('[PASS] EventBus reactive subscriptions, event cascading, and cleanup verified');
 
-// Test 6: CSS Bridge batching & flush
+// Test 6: CSS Bridge batching, flush & explicit data-* attributes
+const docAttrs = {};
 const fakeDocument = {
   documentElement: {
     style: {
       _styles: {},
       setProperty(k, v) { this._styles[k] = v; },
       removeProperty(k) { delete this._styles[k]; }
-    }
+    },
+    setAttribute(k, v) { docAttrs[k] = String(v); },
+    getAttribute(k) { return docAttrs[k]; }
   }
 };
 global.document = fakeDocument;
 cust.cssBridge.setProperty('lyrics', 'font_size_scale', 1.2);
+cust.cssBridge.setProperty('lyrics', 'bevel_effect', true);
+cust.cssBridge.setProperty('layout', 'show_album_art', false);
+cust.cssBridge.setProperty('layout', 'show_progress_bar', false);
+cust.cssBridge.setProperty('themes', 'color_mode', 'vibrant');
+cust.cssBridge.setProperty('visuals', 'aurora_mesh_enabled', false);
+cust.cssBridge.setProperty('visuals', 'visualizer_ribbon_enabled', true);
+cust.cssBridge.setProperty('layout', 'split_column_duet', true);
 cust.cssBridge.flushNow();
 assert.strictEqual(fakeDocument.documentElement.style._styles['--cust-lyrics-font-size-scale'], '1.2');
 assert.strictEqual(fakeDocument.documentElement.style._styles['--cust-lyric-font-size'], '36px');
-console.log('[PASS] CSS Bridge reflection to style.setProperty verified');
+assert.strictEqual(docAttrs['data-lyrics-bevel'], 'true');
+assert.strictEqual(docAttrs['data-show-album-art'], 'false');
+assert.strictEqual(docAttrs['data-show-progress-bar'], 'false');
+assert.strictEqual(docAttrs['data-color-mode'], 'vibrant');
+assert.strictEqual(docAttrs['data-aurora-mesh'], 'false');
+assert.strictEqual(docAttrs['data-visualizer-ribbon'], 'true');
+assert.strictEqual(docAttrs['data-split-duet'], 'true');
+console.log('[PASS] CSS Bridge reflection to style.setProperty and data-* attributes verified');
 
 // Test 7: Presets & Diffing
 const presets = cust.listPresets();
@@ -108,4 +125,68 @@ assert.strictEqual(cust.get('lyrics.font_size_scale'), 1.4);
 assert.strictEqual(cust.get('lyrics.fontSizeScale'), 1.4);
 console.log('[PASS] camelCase to snake_case property alias resolution verified');
 
-console.log('\n>>> ALL 10 FRONTEND CORE CUSTOMIZATION ENGINE ASSERTIONS PASSED! <<<');
+// Test 11: Schema parity (particle_type & pulse_strength)
+const particleTypeSpec = cust.registry.getProperty('visuals', 'particle_type');
+assert(particleTypeSpec.options.includes('fireflies'), 'particle_type must include fireflies');
+assert(particleTypeSpec.options.includes('vinyl'), 'particle_type must include vinyl');
+assert.strictEqual(cust.registry.getProperty('reactive', 'pulse_strength').default, 1.0);
+const expectedPulseStrength = {
+  default: 1.0,
+  minimalist: 0.2,
+  cyberpunk: 1.8,
+  ambient_neon: 1.2,
+  kinetic_karaoke: 2.2,
+  studio_oled: 0.4,
+  apple_classical: 0.6,
+  retro_arcade: 1.9
+};
+for (const [pid, expectedVal] of Object.entries(expectedPulseStrength)) {
+  cust.applyPreset(pid);
+  assert.strictEqual(cust.get('reactive.pulse_strength'), expectedVal, `Preset ${pid} pulse_strength mismatch`);
+}
+console.log('[PASS] Schema parity for particle_type (fireflies/vinyl) and pulse_strength verified');
+
+// Test 12: Preset dirty-state tracking & custom preset updating
+cust.applyPreset('cyberpunk');
+assert.strictEqual(cust.isPresetDirty(), false, 'Freshly applied preset should not be dirty');
+cust.set('lyrics.active_scale', 1.33);
+assert.strictEqual(cust.isPresetDirty(), true, 'Tweaked preset should report dirty');
+assert.strictEqual(cust.updatePreset('cyberpunk'), null, 'Built-in preset cannot be updated');
+
+const customP = cust.savePreset('DirtyTestPreset');
+cust.applyPreset(customP.id);
+assert.strictEqual(cust.isPresetDirty(), false);
+cust.set('lyrics.active_scale', 1.42);
+assert.strictEqual(cust.isPresetDirty(), true);
+const updatedP = cust.updatePreset(customP.id);
+assert(updatedP && updatedP.state.lyrics.active_scale === 1.42, 'updatePreset should persist modified state');
+assert.strictEqual(cust.isPresetDirty(), false, 'Updated custom preset should no longer be dirty');
+cust.deletePreset(customP.id);
+console.log('[PASS] Preset dirty-state tracking and updatePreset verified');
+
+// Test 13: BridgeAdapter.saveNow() payload includes active_preset_id
+(async () => {
+  let savedPayload = null;
+  const prevWindow = global.window;
+  global.window = {
+    pywebview: {
+      api: {
+        async customization_save_state(payload) {
+          savedPayload = payload;
+          return true;
+        }
+      }
+    }
+  };
+  try {
+    cust.applyPreset('ambient_neon');
+    await cust.bridge.saveNow();
+    assert(savedPayload !== null, 'customization_save_state should have been called');
+    assert.strictEqual(savedPayload.active_preset_id, 'ambient_neon', 'saveNow payload must include active_preset_id');
+    assert(savedPayload.themes && savedPayload.themes.accent_color === '#bd00ff', 'saveNow payload must include domain state');
+    console.log('[PASS] BridgeAdapter.saveNow() sends state with active_preset_id');
+    console.log('\n>>> ALL 13 FRONTEND CORE CUSTOMIZATION ENGINE ASSERTIONS PASSED! <<<');
+  } finally {
+    global.window = prevWindow;
+  }
+})();

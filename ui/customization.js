@@ -1175,13 +1175,17 @@
 
         // Synchronize DOM attributes and helper classes
         if (typeof document !== 'undefined' && document.documentElement) {
+          const rootEl = document.documentElement;
+          const canSetAttr = typeof rootEl.setAttribute === 'function';
+          const toBoolStr = (v) => (v === 'true' || v === '1' || v === true) ? 'true' : 'false';
+
           if (varName === '--cust-layout-orientation') {
-            if (typeof document.documentElement.setAttribute === 'function') {
-              document.documentElement.setAttribute('data-orientation', val || 'horizontal');
+            if (canSetAttr) {
+              rootEl.setAttribute('data-orientation', val || 'horizontal');
             }
           } else if (varName === '--cust-lyrics-dock') {
-            if (typeof document.documentElement.setAttribute === 'function') {
-              document.documentElement.setAttribute('data-lyrics-dock', val || 'center');
+            if (canSetAttr) {
+              rootEl.setAttribute('data-lyrics-dock', val || 'center');
             }
             if (typeof document.getElementById === 'function') {
               const lyricsContainer = document.getElementById('lyrics-container');
@@ -1189,9 +1193,41 @@
                 lyricsContainer.setAttribute('data-lyrics-dock', val || 'center');
               }
             }
+          } else if (varName === '--cust-lyrics-align') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-lyrics-align', val || 'left');
+            }
+          } else if (varName === '--cust-lyrics-bevel') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-lyrics-bevel', toBoolStr(val));
+            }
+          } else if (varName === '--cust-show-album-art') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-show-album-art', toBoolStr(val));
+            }
+          } else if (varName === '--cust-show-progress-bar') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-show-progress-bar', toBoolStr(val));
+            }
+          } else if (varName === '--cust-color-mode') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-color-mode', val || 'artwork_adaptive');
+            }
+          } else if (varName === '--cust-visuals-aurora-mesh') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-aurora-mesh', toBoolStr(val));
+            }
+          } else if (varName === '--cust-visuals-visualizer-ribbon') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-visualizer-ribbon', toBoolStr(val));
+            }
+          } else if (varName === '--cust-split-column-duet') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-split-duet', toBoolStr(val));
+            }
           } else if (varName === '--cust-artwork-shape') {
-            if (typeof document.documentElement.setAttribute === 'function') {
-              document.documentElement.setAttribute('data-artwork-shape', val || 'rounded');
+            if (canSetAttr) {
+              rootEl.setAttribute('data-artwork-shape', val || 'rounded');
             }
             if (typeof document.querySelectorAll === 'function') {
               const artWraps = document.querySelectorAll('.cover-art-wrap, .cover-art, .float-art-wrap, .side-art-wrap');
@@ -1205,14 +1241,17 @@
             }
           } else if (varName === '--cust-artwork-spin') {
             const spin = val === 'true' || val === '1' || val === true;
-            if (typeof document.documentElement.setAttribute === 'function') {
-              document.documentElement.setAttribute('data-artwork-spin', spin ? 'true' : 'false');
+            if (canSetAttr) {
+              rootEl.setAttribute('data-artwork-spin', spin ? 'true' : 'false');
             }
             if (document.body && document.body.classList) {
               document.body.classList.toggle('artwork-spin', spin);
             }
           } else if (varName === '--cust-mini-ticker-mode') {
             const mini = val === 'true' || val === '1' || val === true;
+            if (canSetAttr) {
+              rootEl.setAttribute('data-mini-ticker', mini ? 'true' : 'false');
+            }
             if (document.body && document.body.classList) {
               document.body.classList.toggle('mini-ticker-mode', mini);
             }
@@ -1710,6 +1749,21 @@
       return diff;
     }
 
+    getPresetBaselineState(presetId = null) {
+      const pid = presetId || this._currentPresetId || 'default';
+      const preset = this.getPreset(pid);
+      const defaults = this._registry.getDefaults();
+      if (!preset) return defaults;
+      const merged = deepMerge(defaults, preset.state || {});
+      return this._registry.validateState(merged).cleanState;
+    }
+
+    isPresetDirty(presetId = null) {
+      const baseline = this.getPresetBaselineState(presetId);
+      const diff = this.getDiff(baseline);
+      return Object.keys(diff).length > 0;
+    }
+
     // --- Preset Lifecycle ---
 
     listPresets() {
@@ -1819,6 +1873,31 @@
       }
 
       return preset;
+    }
+
+    updatePreset(presetId, optionalState = null) {
+      if (!presetId || BUILTIN_PRESETS[presetId] || !this._userPresets.has(presetId)) {
+        return null;
+      }
+
+      const existing = this._userPresets.get(presetId);
+      const nextState = optionalState
+        ? this._registry.validateState(deepMerge(this._registry.getDefaults(), optionalState)).cleanState
+        : this.get();
+
+      const updated = {
+        ...existing,
+        state: nextState,
+        updatedAt: new Date().toISOString()
+      };
+
+      this._userPresets.set(presetId, updated);
+
+      if (this._events) {
+        this._events.emit('preset:updated', { presetId, preset: deepClone(updated) });
+      }
+
+      return deepClone(updated);
     }
 
     deletePreset(presetId) {
@@ -2013,7 +2092,11 @@
         const rawState = localStorage.getItem(STORAGE_KEY_STATE);
         if (rawState) {
           const parsed = JSON.parse(rawState);
-          this._store.importState(parsed);
+          const targetState = parsed && isObject(parsed.state) ? parsed.state : parsed;
+          this._store.importState(targetState);
+          if (parsed && typeof parsed.active_preset_id === 'string' && parsed.active_preset_id) {
+            this._store._currentPresetId = parsed.active_preset_id;
+          }
         } else {
           this._migrateLegacySettings();
         }
@@ -2060,10 +2143,12 @@
       }
 
       const state = this._store.get();
+      const activePresetId = this._store.getCurrentPresetId();
+      const payload = { ...state, active_preset_id: activePresetId };
 
       if (typeof localStorage !== 'undefined') {
         try {
-          localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(state));
+          localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(payload));
           const userPresets = Array.from(this._store._userPresets.values());
           localStorage.setItem(STORAGE_KEY_PRESETS, JSON.stringify(userPresets));
         } catch (e) {
@@ -2074,7 +2159,7 @@
       const api = this._getApi();
       if (api && typeof api.customization_save_state === 'function') {
         try {
-          await api.customization_save_state(state);
+          await api.customization_save_state(payload);
         } catch (err) {
           console.error('[BridgeAdapter] Backend save_state error:', err);
         }
@@ -2176,6 +2261,18 @@
       return preset;
     }
 
+    updatePreset(presetId, optionalState = null) {
+      const updated = this.store.updatePreset(presetId, optionalState);
+      if (updated && this.bridge) {
+        this.bridge.saveNow();
+      }
+      return updated;
+    }
+
+    isPresetDirty(presetId = null) {
+      return this.store.isPresetDirty(presetId);
+    }
+
     deletePreset(presetId) {
       const deleted = this.store.deletePreset(presetId);
       if (deleted && this.bridge) {
@@ -2239,17 +2336,191 @@
     return '#ffffff';
   }
 
+  function hexToRgba(colorStr, alpha = 0.24) {
+    if (!colorStr || typeof colorStr !== 'string') return colorStr;
+    const trimmed = colorStr.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+      const r = parseInt(trimmed.slice(1, 3), 16);
+      const g = parseInt(trimmed.slice(3, 5), 16);
+      const b = parseInt(trimmed.slice(5, 7), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+      const r = parseInt(trimmed[1] + trimmed[1], 16);
+      const g = parseInt(trimmed[2] + trimmed[2], 16);
+      const b = parseInt(trimmed[3] + trimmed[3], 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    return colorStr;
+  }
+
+  function getNum(path, fallback) {
+    const raw = engine.get(path);
+    if (raw === null || raw === undefined || raw === '') return fallback;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : fallback;
+  }
+
+  function setElemValue(id, val) {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  }
+
+  function setElemText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  function updatePresetStatusUI() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const currentId = engine.store.getCurrentPresetId();
+    const activePreset = engine.store.getPreset(currentId);
+    const isBuiltIn = activePreset ? Boolean(activePreset.builtIn) : true;
+    const isDirty = engine.store.isPresetDirty(currentId);
+
+    const badge = document.getElementById('cust-preset-active-badge');
+    if (badge) {
+      badge.textContent = (isBuiltIn ? 'Built-in' : 'Custom') + (isDirty ? ' · Modified' : '');
+      if (badge.classList) {
+        badge.classList.toggle('is-custom', !isBuiltIn);
+        badge.classList.toggle('is-modified', isDirty);
+      }
+    }
+
+    const delBtn = document.getElementById('cust-btn-delete-preset');
+    if (delBtn) delBtn.disabled = isBuiltIn;
+
+    const revertBtn = document.getElementById('cust-btn-revert-preset');
+    if (revertBtn) revertBtn.disabled = !isDirty;
+
+    const updateBtn = document.getElementById('cust-btn-update-preset');
+    if (updateBtn) updateBtn.disabled = isBuiltIn || !isDirty;
+
+    const cardsContainer = document.getElementById('cust-preset-cards');
+    if (cardsContainer && cardsContainer.children) {
+      for (const card of Array.from(cardsContainer.children)) {
+        const pid = (card.dataset && card.dataset.presetId) ||
+          (typeof card.getAttribute === 'function' ? card.getAttribute('data-preset-id') : null);
+        if (!pid) continue;
+        const active = pid === currentId;
+        if (card.classList) card.classList.toggle('is-active', active);
+        if (typeof card.setAttribute === 'function') {
+          card.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+      }
+    }
+  }
+
+  function renderPresetCards(presets, currentId) {
+    const cardsContainer = document.getElementById('cust-preset-cards');
+    if (!cardsContainer) return;
+
+    cardsContainer.innerHTML = '';
+    if (Array.isArray(cardsContainer.children)) {
+      cardsContainer.children.length = 0;
+    }
+
+    for (const p of presets) {
+      const full = engine.store.getPreset(p.id);
+      const themes = (full && full.state && full.state.themes) || {};
+      const accent = themes.accent_color || '#ff3366';
+      const glow = themes.glow_tint || accent;
+      const bg = themes.background_tint || '#0a0a0c';
+      const bgTint = themes.theme_bg_tint || 'rgba(140, 100, 255, 0.20)';
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'cust-preset-card';
+      if (card.classList) {
+        card.classList.add('cust-preset-card');
+        card.classList.toggle('is-active', p.id === currentId);
+        card.classList.toggle('is-custom', !p.builtIn);
+      }
+      if (card.dataset) card.dataset.presetId = p.id;
+      if (typeof card.setAttribute === 'function') {
+        card.setAttribute('data-preset-id', p.id);
+        card.setAttribute('aria-pressed', p.id === currentId ? 'true' : 'false');
+      }
+      card.title = p.description || p.name;
+      if (card.style && typeof card.style.setProperty === 'function') {
+        card.style.setProperty('--swatch-accent', accent);
+        card.style.setProperty('--swatch-glow', glow);
+        card.style.setProperty('--swatch-bg', bg);
+        card.style.setProperty('--swatch-tint', bgTint);
+      }
+      card.onclick = () => onCustomizationPresetChange(p.id);
+
+      const swatch = document.createElement('span');
+      swatch.className = 'cust-preset-swatch';
+      if (swatch.classList) swatch.classList.add('cust-preset-swatch');
+      if (swatch.style) {
+        swatch.style.background = `linear-gradient(135deg, ${bg} 0%, ${accent} 65%, ${glow} 100%)`;
+      }
+
+      const label = document.createElement('span');
+      label.className = 'cust-preset-card-name';
+      if (label.classList) label.classList.add('cust-preset-card-name');
+      label.textContent = p.name;
+
+      card.appendChild(swatch);
+      card.appendChild(label);
+      cardsContainer.appendChild(card);
+    }
+  }
+
+  function updateLivePreview() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const preview = document.getElementById('cust-live-preview');
+    if (!preview) return;
+
+    const activeScale = getNum('lyrics.active_scale', 1.08);
+    const activeGlow = getNum('lyrics.active_glow', 10);
+    const glowColor = engine.get('lyrics.active_glow_color') || 'rgba(255, 255, 255, 0.6)';
+    const fontWeight = getNum('lyrics.font_weight', 700);
+    const letterSpacing = getNum('lyrics.letter_spacing', 0.0);
+    const secOpacity = getNum('lyrics.secondary_opacity', 0.5);
+    const secScale = getNum('lyrics.secondary_scale', 0.75);
+    const adlibScale = getNum('lyrics.adlib_scale', 0.70);
+    const adlibStyle = engine.get('lyrics.adlib_font_style') || 'italic';
+    const bevelEffect = Boolean(engine.get('lyrics.bevel_effect'));
+    const accentColor = engine.get('themes.accent_color') || '#ff3366';
+    const themeBgTint = engine.get('themes.theme_bg_tint') || 'rgba(140, 100, 255, 0.20)';
+    const colorMode = engine.get('themes.color_mode') || 'artwork_adaptive';
+
+    if (preview.style && typeof preview.style.setProperty === 'function') {
+      preview.style.setProperty('--preview-scale', String(activeScale));
+      preview.style.setProperty('--preview-glow', `${Math.round(activeGlow)}px`);
+      preview.style.setProperty('--preview-glow-color', glowColor);
+      preview.style.setProperty('--preview-weight', String(fontWeight));
+      preview.style.setProperty('--preview-letter-spacing', `${letterSpacing.toFixed(1)}px`);
+      preview.style.setProperty('--preview-secondary-opacity', String(secOpacity));
+      preview.style.setProperty('--preview-secondary-scale', String(secScale));
+      preview.style.setProperty('--preview-adlib-scale', String(adlibScale));
+      preview.style.setProperty('--preview-adlib-style', adlibStyle);
+      preview.style.setProperty('--preview-accent', accentColor);
+      preview.style.setProperty('--preview-bg-tint', themeBgTint);
+    }
+
+    if (typeof preview.setAttribute === 'function') {
+      preview.setAttribute('data-bevel', bevelEffect ? 'true' : 'false');
+      preview.setAttribute('data-color-mode', colorMode);
+    }
+  }
+
   function renderCustomizationPanel() {
     if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
     const panel = document.getElementById('qp-panel-customization');
     if (!panel) return;
 
     // 1. Presets & Themes Hub
+    const presets = engine.listPresets();
+    const currentId = engine.store.getCurrentPresetId();
     const select = document.getElementById('cust-preset-select');
     if (select) {
-      const presets = engine.listPresets();
-      const currentId = engine.store.getCurrentPresetId();
       select.innerHTML = '';
+      if (Array.isArray(select.children)) {
+        select.children.length = 0;
+      }
       for (const p of presets) {
         const opt = document.createElement('option');
         opt.value = p.id;
@@ -2258,115 +2529,83 @@
         select.appendChild(opt);
       }
       select.value = currentId;
-
-      const badge = document.getElementById('cust-preset-active-badge');
-      if (badge) {
-        const activePreset = engine.store.getPreset(currentId);
-        const isBuiltIn = activePreset ? activePreset.builtIn : true;
-        badge.textContent = isBuiltIn ? 'Built-in' : 'Custom';
-        badge.classList.toggle('is-custom', !isBuiltIn);
-      }
-
-      const delBtn = document.getElementById('cust-btn-delete-preset');
-      if (delBtn) {
-        const activePreset = engine.store.getPreset(currentId);
-        const canDelete = activePreset ? !activePreset.builtIn : false;
-        delBtn.disabled = !canDelete;
-      }
     }
 
-    // 2. Dynamic Typography & Lyrics
-    const activeScale = Number(engine.get('lyrics.active_scale')) || 1.08;
-    const sliderScale = document.getElementById('slider-cust-active-scale');
-    if (sliderScale) sliderScale.value = activeScale;
-    const badgeScale = document.getElementById('badge-cust-active-scale');
-    if (badgeScale) badgeScale.textContent = activeScale.toFixed(2) + 'x';
+    renderPresetCards(presets, currentId);
+    updatePresetStatusUI();
 
-    const activeGlow = Number(engine.get('lyrics.active_glow')) || 10;
-    const sliderGlow = document.getElementById('slider-cust-active-glow');
-    if (sliderGlow) sliderGlow.value = activeGlow;
-    const badgeGlow = document.getElementById('badge-cust-active-glow');
-    if (badgeGlow) badgeGlow.textContent = Math.round(activeGlow) + 'px';
+    // 2. Dynamic Typography & Lyrics
+    const activeScale = getNum('lyrics.active_scale', 1.08);
+    setElemValue('slider-cust-active-scale', activeScale);
+    setElemText('badge-cust-active-scale', activeScale.toFixed(2) + 'x');
+
+    const activeGlow = getNum('lyrics.active_glow', 10);
+    setElemValue('slider-cust-active-glow', activeGlow);
+    setElemText('badge-cust-active-glow', Math.round(activeGlow) + 'px');
 
     const glowColor = engine.get('lyrics.active_glow_color') || '#ffffff';
-    const colorPicker = document.getElementById('cust-active-glow-color');
-    if (colorPicker) colorPicker.value = colorToHex(glowColor);
+    setElemValue('cust-active-glow-color', colorToHex(glowColor));
 
-    const letterSpacing = Number(engine.get('lyrics.letter_spacing')) || 0.0;
-    const sliderSpacing = document.getElementById('slider-cust-letter-spacing');
-    if (sliderSpacing) sliderSpacing.value = letterSpacing;
-    const badgeSpacing = document.getElementById('badge-cust-letter-spacing');
-    if (badgeSpacing) badgeSpacing.textContent = letterSpacing.toFixed(1) + 'px';
+    const letterSpacing = getNum('lyrics.letter_spacing', 0.0);
+    setElemValue('slider-cust-letter-spacing', letterSpacing);
+    setElemText('badge-cust-letter-spacing', letterSpacing.toFixed(1) + 'px');
 
-    const fontWeight = Number(engine.get('lyrics.font_weight')) || 700;
-    const sliderWeight = document.getElementById('slider-cust-font-weight');
-    if (sliderWeight) sliderWeight.value = fontWeight;
-    const badgeWeight = document.getElementById('badge-cust-font-weight');
-    if (badgeWeight) badgeWeight.textContent = String(fontWeight);
+    const fontWeight = getNum('lyrics.font_weight', 700);
+    setElemValue('slider-cust-font-weight', fontWeight);
+    setElemText('badge-cust-font-weight', String(fontWeight));
 
-    const secOpacity = Number(engine.get('lyrics.secondary_opacity')) || 0.5;
-    const sliderSec = document.getElementById('slider-cust-secondary-opacity');
-    if (sliderSec) sliderSec.value = secOpacity;
-    const badgeSec = document.getElementById('badge-cust-secondary-opacity');
-    if (badgeSec) badgeSec.textContent = Math.round(secOpacity * 100) + '%';
+    const secOpacity = getNum('lyrics.secondary_opacity', 0.5);
+    setElemValue('slider-cust-secondary-opacity', secOpacity);
+    setElemText('badge-cust-secondary-opacity', Math.round(secOpacity * 100) + '%');
 
-    const adlibStyle = engine.get('lyrics.adlib_font_style') || 'italic';
-    const selectAdlib = document.getElementById('cust-adlib-style');
-    if (selectAdlib) selectAdlib.value = adlibStyle;
+    setElemValue('cust-adlib-style', engine.get('lyrics.adlib_font_style') || 'italic');
 
-    const secScale = Number(engine.get('lyrics.secondary_scale')) || 0.75;
-    const sliderSecScale = document.getElementById('slider-cust-secondary-scale');
-    if (sliderSecScale) sliderSecScale.value = Math.round(secScale * 100);
-    const badgeSecScale = document.getElementById('badge-cust-secondary-scale');
-    if (badgeSecScale) badgeSecScale.textContent = Math.round(secScale * 100) + '%';
+    const secScale = getNum('lyrics.secondary_scale', 0.75);
+    setElemValue('slider-cust-secondary-scale', Math.round(secScale * 100));
+    setElemText('badge-cust-secondary-scale', Math.round(secScale * 100) + '%');
 
-    const adlibScale = Number(engine.get('lyrics.adlib_scale')) || 0.70;
-    const sliderAdlibScale = document.getElementById('slider-cust-adlib-scale');
-    if (sliderAdlibScale) sliderAdlibScale.value = Math.round(adlibScale * 100);
-    const badgeAdlibScale = document.getElementById('badge-cust-adlib-scale');
-    if (badgeAdlibScale) badgeAdlibScale.textContent = Math.round(adlibScale * 100) + '%';
+    const adlibScale = getNum('lyrics.adlib_scale', 0.70);
+    setElemValue('slider-cust-adlib-scale', Math.round(adlibScale * 100));
+    setElemText('badge-cust-adlib-scale', Math.round(adlibScale * 100) + '%');
 
-    const scrollInertia = engine.get('lyrics.scroll_inertia_mode') || 'springy';
-    const selectScrollInertia = document.getElementById('cust-scroll-inertia');
-    if (selectScrollInertia) selectScrollInertia.value = scrollInertia;
-
-    const bevelEffect = Boolean(engine.get('lyrics.bevel_effect'));
-    const badgeBevel = document.getElementById('cust-bevel-state');
-    if (badgeBevel) badgeBevel.textContent = bevelEffect ? 'On' : 'Off';
+    setElemValue('cust-scroll-inertia', engine.get('lyrics.scroll_inertia_mode') || 'springy');
+    setElemText('cust-bevel-state', Boolean(engine.get('lyrics.bevel_effect')) ? 'On' : 'Off');
+    setElemText('cust-syllable-stretch-state', engine.get('lyrics.syllable_stretch_enabled') !== false ? 'On' : 'Off');
+    setElemText('cust-syllable-pop-state', engine.get('lyrics.syllable_pop_enabled') !== false ? 'On' : 'Off');
+    setElemText('cust-gradient-wipe-state', engine.get('lyrics.gradient_wipe_enabled') !== false ? 'On' : 'Off');
 
     // 3. Visuals & Particle Systems
-    const particleType = engine.get('visuals.particle_type') || 'motes';
-    const selectPartType = document.getElementById('cust-particle-type');
-    if (selectPartType) selectPartType.value = particleType;
+    setElemValue('cust-particle-type', engine.get('visuals.particle_type') || 'motes');
 
-    const particleCount = Number(engine.get('visuals.particle_count')) || 60;
-    const sliderPartDensity = document.getElementById('slider-cust-particle-density');
-    if (sliderPartDensity) sliderPartDensity.value = particleCount;
-    const badgePartDensity = document.getElementById('badge-cust-particle-density');
-    if (badgePartDensity) badgePartDensity.textContent = String(particleCount);
+    const particleCount = getNum('visuals.particle_count', 60);
+    setElemValue('slider-cust-particle-density', particleCount);
+    setElemText('badge-cust-particle-density', String(particleCount));
 
-    const particleSpeed = Number(engine.get('visuals.particle_speed')) || 1.0;
-    const sliderPartSpeed = document.getElementById('slider-cust-particle-speed');
-    if (sliderPartSpeed) sliderPartSpeed.value = particleSpeed;
-    const badgePartSpeed = document.getElementById('badge-cust-particle-speed');
-    if (badgePartSpeed) badgePartSpeed.textContent = particleSpeed.toFixed(1) + 'x';
+    const particleSpeed = getNum('visuals.particle_speed', 1.0);
+    setElemValue('slider-cust-particle-speed', particleSpeed);
+    setElemText('badge-cust-particle-speed', particleSpeed.toFixed(1) + 'x');
 
-    const particleOpacity = Number(engine.get('visuals.particle_opacity')) || 0.6;
-    const sliderPartOpacity = document.getElementById('slider-cust-particle-opacity');
-    if (sliderPartOpacity) sliderPartOpacity.value = particleOpacity;
-    const badgePartOpacity = document.getElementById('badge-cust-particle-opacity');
-    if (badgePartOpacity) badgePartOpacity.textContent = Math.round(particleOpacity * 100) + '%';
+    const particleSize = getNum('visuals.particle_size', 4.0);
+    setElemValue('slider-cust-particle-size', particleSize);
+    setElemText('badge-cust-particle-size', particleSize.toFixed(1) + 'px');
+
+    const particleColor = engine.get('visuals.particle_color') || 'rgba(255, 255, 255, 0.4)';
+    setElemValue('cust-particle-color', colorToHex(particleColor));
+
+    const particleOpacity = getNum('visuals.particle_opacity', 0.6);
+    setElemValue('slider-cust-particle-opacity', particleOpacity);
+    setElemText('badge-cust-particle-opacity', Math.round(particleOpacity * 100) + '%');
+
+    setElemText('cust-breakdown-stasis-state', engine.get('visuals.breakdown_stasis_enabled') !== false ? 'On' : 'Off');
+    setElemText('cust-aurora-mesh-state', engine.get('visuals.aurora_mesh_enabled') !== false ? 'On' : 'Off');
+    setElemText('cust-visualizer-ribbon-state', Boolean(engine.get('visuals.visualizer_ribbon_enabled')) ? 'On' : 'Off');
 
     // 4. Audio-Reactive & Beat-Sync Targets
-    const beatSync = engine.get('reactive.beat_sync_enabled') !== false;
-    const badgeBeatSync = document.getElementById('cust-beatsync-state');
-    if (badgeBeatSync) badgeBeatSync.textContent = beatSync ? 'On' : 'Off';
+    setElemText('cust-beatsync-state', engine.get('reactive.beat_sync_enabled') !== false ? 'On' : 'Off');
 
-    const pulseStrength = Number(engine.get('reactive.pulse_strength')) || 1.0;
-    const sliderPulse = document.getElementById('slider-cust-pulse-strength');
-    if (sliderPulse) sliderPulse.value = pulseStrength;
-    const badgePulse = document.getElementById('badge-cust-pulse-strength');
-    if (badgePulse) badgePulse.textContent = pulseStrength.toFixed(1) + 'x';
+    const pulseStrength = getNum('reactive.pulse_strength', 1.0);
+    setElemValue('slider-cust-pulse-strength', pulseStrength);
+    setElemText('badge-cust-pulse-strength', pulseStrength.toFixed(1) + 'x');
 
     const chkArt = document.getElementById('cust-target-art');
     if (chkArt) chkArt.checked = engine.get('reactive.target_album_art') !== false;
@@ -2383,46 +2622,32 @@
     const chkParticles = document.getElementById('cust-target-particles');
     if (chkParticles) chkParticles.checked = engine.get('reactive.target_particles') !== false;
 
-    const syncMode = engine.get('reactive.sync_motion_mode') || 'synchronized';
-    const selectSyncMode = document.getElementById('cust-sync-motion-mode');
-    if (selectSyncMode) selectSyncMode.value = syncMode;
+    setElemValue('cust-sync-motion-mode', engine.get('reactive.sync_motion_mode') || 'synchronized');
 
-    // 5. Extended Spatial Orientation & Artwork Layout
-    const orientation = engine.get('layout.orientation') || 'horizontal';
-    const selectOrient = document.getElementById('cust-orientation-select');
-    if (selectOrient) selectOrient.value = orientation;
+    // 5. Spatial Orientation, Offsets & Artwork Layout
+    setElemValue('cust-orientation-select', engine.get('layout.orientation') || 'horizontal');
+    setElemValue('cust-artwork-shape-select', engine.get('layout.artwork_shape') || 'rounded');
+    setElemValue('cust-lyrics-dock-select', engine.get('layout.lyrics_dock') || 'center');
+    setElemText('cust-artwork-spin-state', Boolean(engine.get('layout.artwork_spin_enabled')) ? 'On' : 'Off');
 
-    const artShape = engine.get('layout.artwork_shape') || 'rounded';
-    const selectShape = document.getElementById('cust-artwork-shape-select');
-    if (selectShape) selectShape.value = artShape;
+    const offsetX = getNum('layout.lyrics_offset_x', 0);
+    setElemValue('slider-cust-offset-x', offsetX);
+    setElemText('badge-cust-offset-x', Math.round(offsetX) + 'px');
 
-    const lyricsDock = engine.get('layout.lyrics_dock') || 'center';
-    const selectDock = document.getElementById('cust-lyrics-dock-select');
-    if (selectDock) selectDock.value = lyricsDock;
+    const offsetY = getNum('layout.lyrics_offset_y', 0);
+    setElemValue('slider-cust-offset-y', offsetY);
+    setElemText('badge-cust-offset-y', Math.round(offsetY) + 'px');
 
-    const artSpin = Boolean(engine.get('layout.artwork_spin_enabled'));
-    const badgeArtSpin = document.getElementById('cust-artwork-spin-state');
-    if (badgeArtSpin) badgeArtSpin.textContent = artSpin ? 'On' : 'Off';
+    setElemText('cust-split-duet-state', Boolean(engine.get('layout.split_column_duet')) ? 'On' : 'Off');
+    setElemText('cust-mini-ticker-state', Boolean(engine.get('layout.mini_ticker_mode')) ? 'On' : 'Off');
 
-    const stretch = engine.get('lyrics.syllable_stretch_enabled') !== false;
-    const badgeStretch = document.getElementById('cust-syllable-stretch-state');
-    if (badgeStretch) badgeStretch.textContent = stretch ? 'On' : 'Off';
+    // 6. Color & Theme Palette
+    setElemValue('cust-color-mode-select', engine.get('themes.color_mode') || 'artwork_adaptive');
+    setElemValue('cust-accent-color', colorToHex(engine.get('themes.accent_color') || '#ff3366'));
+    setElemValue('cust-glow-tint', colorToHex(engine.get('themes.glow_tint') || '#ff3366'));
+    setElemValue('cust-theme-bg-tint', colorToHex(engine.get('themes.theme_bg_tint') || 'rgba(140, 100, 255, 0.20)'));
 
-    const pop = engine.get('lyrics.syllable_pop_enabled') !== false;
-    const badgePop = document.getElementById('cust-syllable-pop-state');
-    if (badgePop) badgePop.textContent = pop ? 'On' : 'Off';
-
-    const wipe = engine.get('lyrics.gradient_wipe_enabled') !== false;
-    const badgeWipe = document.getElementById('cust-gradient-wipe-state');
-    if (badgeWipe) badgeWipe.textContent = wipe ? 'On' : 'Off';
-
-    const stasis = engine.get('visuals.breakdown_stasis_enabled') !== false;
-    const badgeStasis = document.getElementById('cust-breakdown-stasis-state');
-    if (badgeStasis) badgeStasis.textContent = stasis ? 'On' : 'Off';
-
-    const aurora = engine.get('visuals.aurora_mesh_enabled') !== false;
-    const badgeAurora = document.getElementById('cust-aurora-mesh-state');
-    if (badgeAurora) badgeAurora.textContent = aurora ? 'On' : 'Off';
+    updateLivePreview();
   }
 
   function onCustomizationPresetChange(presetId) {
@@ -2480,6 +2705,34 @@
     engine.deletePreset(currentId);
     engine.applyPreset('default');
     renderCustomizationPanel();
+  }
+
+  function revertPresetChanges() {
+    const currentId = engine.store.getCurrentPresetId() || 'default';
+    engine.applyPreset(currentId);
+    renderCustomizationPanel();
+  }
+
+  function updateCurrentCustomPreset() {
+    const currentId = engine.store.getCurrentPresetId();
+    const preset = engine.store.getPreset(currentId);
+    if (!preset || preset.builtIn) return false;
+    const updated = engine.updatePreset(currentId);
+    renderCustomizationPanel();
+    return Boolean(updated);
+  }
+
+  function resetCustomizationOffsets() {
+    engine.setBatch({
+      layout: {
+        lyrics_offset_x: 0,
+        lyrics_offset_y: 0
+      }
+    });
+    setElemValue('slider-cust-offset-x', 0);
+    setElemText('badge-cust-offset-x', '0px');
+    setElemValue('slider-cust-offset-y', 0);
+    setElemText('badge-cust-offset-y', '0px');
   }
 
   function resetCustomizationToDefault() {
@@ -2542,79 +2795,81 @@
   }
 
   function onCustomizationColorChange(path, color) {
-    engine.set(path, color);
+    const nextColor = path === 'themes.theme_bg_tint' ? hexToRgba(color, 0.24) : color;
+    engine.set(path, nextColor);
   }
 
   function onCustomizationCheckboxChange(path, checked) {
     engine.set(path, Boolean(checked));
   }
 
-  function toggleCustomizationBevel() {
-    const curr = Boolean(engine.get('lyrics.bevel_effect'));
+  function toggleBooleanSetting(path, badgeId, defaultTrue = false) {
+    const curr = defaultTrue ? (engine.get(path) !== false) : Boolean(engine.get(path));
     const next = !curr;
-    engine.set('lyrics.bevel_effect', next);
-    const badge = document.getElementById('cust-bevel-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    engine.set(path, next);
+    setElemText(badgeId, next ? 'On' : 'Off');
+    return next;
+  }
+
+  function toggleCustomizationBevel() {
+    return toggleBooleanSetting('lyrics.bevel_effect', 'cust-bevel-state', false);
   }
 
   function toggleCustomizationBeatSync() {
-    const curr = engine.get('reactive.beat_sync_enabled') !== false;
-    const next = !curr;
-    engine.set('reactive.beat_sync_enabled', next);
-    const badge = document.getElementById('cust-beatsync-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('reactive.beat_sync_enabled', 'cust-beatsync-state', true);
   }
 
   function toggleCustomizationSyllableStretch() {
-    const curr = engine.get('lyrics.syllable_stretch_enabled') !== false;
-    const next = !curr;
-    engine.set('lyrics.syllable_stretch_enabled', next);
-    const badge = document.getElementById('cust-syllable-stretch-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('lyrics.syllable_stretch_enabled', 'cust-syllable-stretch-state', true);
   }
 
   function toggleCustomizationSyllablePop() {
-    const curr = engine.get('lyrics.syllable_pop_enabled') !== false;
-    const next = !curr;
-    engine.set('lyrics.syllable_pop_enabled', next);
-    const badge = document.getElementById('cust-syllable-pop-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('lyrics.syllable_pop_enabled', 'cust-syllable-pop-state', true);
   }
 
   function toggleCustomizationGradientWipe() {
-    const curr = engine.get('lyrics.gradient_wipe_enabled') !== false;
-    const next = !curr;
-    engine.set('lyrics.gradient_wipe_enabled', next);
-    const badge = document.getElementById('cust-gradient-wipe-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('lyrics.gradient_wipe_enabled', 'cust-gradient-wipe-state', true);
   }
 
   function toggleCustomizationBreakdownStasis() {
-    const curr = engine.get('visuals.breakdown_stasis_enabled') !== false;
-    const next = !curr;
-    engine.set('visuals.breakdown_stasis_enabled', next);
-    const badge = document.getElementById('cust-breakdown-stasis-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('visuals.breakdown_stasis_enabled', 'cust-breakdown-stasis-state', true);
   }
 
   function toggleCustomizationAuroraMesh() {
-    const curr = engine.get('visuals.aurora_mesh_enabled') !== false;
-    const next = !curr;
-    engine.set('visuals.aurora_mesh_enabled', next);
-    const badge = document.getElementById('cust-aurora-mesh-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('visuals.aurora_mesh_enabled', 'cust-aurora-mesh-state', true);
+  }
+
+  function toggleCustomizationVisualizerRibbon() {
+    return toggleBooleanSetting('visuals.visualizer_ribbon_enabled', 'cust-visualizer-ribbon-state', false);
   }
 
   function toggleCustomizationArtworkSpin() {
-    const curr = Boolean(engine.get('layout.artwork_spin_enabled'));
-    const next = !curr;
-    engine.set('layout.artwork_spin_enabled', next);
-    const badge = document.getElementById('cust-artwork-spin-state');
-    if (badge) badge.textContent = next ? 'On' : 'Off';
+    return toggleBooleanSetting('layout.artwork_spin_enabled', 'cust-artwork-spin-state', false);
+  }
+
+  function toggleCustomizationSplitDuet() {
+    return toggleBooleanSetting('layout.split_column_duet', 'cust-split-duet-state', false);
+  }
+
+  function toggleCustomizationMiniTicker() {
+    return toggleBooleanSetting('layout.mini_ticker_mode', 'cust-mini-ticker-state', false);
   }
 
   engine.events.on('preset:applied', () => {
     if (typeof renderCustomizationPanel === 'function') renderCustomizationPanel();
+  });
+
+  engine.events.on('preset:updated', () => {
+    if (typeof renderCustomizationPanel === 'function') renderCustomizationPanel();
+  });
+
+  engine.events.on('sync', () => {
+    if (typeof renderCustomizationPanel === 'function') renderCustomizationPanel();
+  });
+
+  engine.events.on('change', () => {
+    updatePresetStatusUI();
+    updateLivePreview();
   });
 
   if (typeof window !== 'undefined') {
@@ -2625,6 +2880,9 @@
     window.onCustomPresetKeyDown = onCustomPresetKeyDown;
     window.submitSavePreset = submitSavePreset;
     window.deleteCurrentPreset = deleteCurrentPreset;
+    window.revertPresetChanges = revertPresetChanges;
+    window.updateCurrentCustomPreset = updateCurrentCustomPreset;
+    window.resetCustomizationOffsets = resetCustomizationOffsets;
     window.resetCustomizationToDefault = resetCustomizationToDefault;
     window.exportCustomizationPreset = exportCustomizationPreset;
     window.importCustomizationPresetFile = importCustomizationPresetFile;
@@ -2639,7 +2897,10 @@
     window.toggleCustomizationGradientWipe = toggleCustomizationGradientWipe;
     window.toggleCustomizationBreakdownStasis = toggleCustomizationBreakdownStasis;
     window.toggleCustomizationAuroraMesh = toggleCustomizationAuroraMesh;
+    window.toggleCustomizationVisualizerRibbon = toggleCustomizationVisualizerRibbon;
     window.toggleCustomizationArtworkSpin = toggleCustomizationArtworkSpin;
+    window.toggleCustomizationSplitDuet = toggleCustomizationSplitDuet;
+    window.toggleCustomizationMiniTicker = toggleCustomizationMiniTicker;
 
     window.customization = engine;
 

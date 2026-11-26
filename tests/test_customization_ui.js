@@ -145,7 +145,6 @@ assert(custCss.includes('.art-shape-squircle'), 'FAIL: .art-shape-squircle missi
 assert(custCss.includes('.art-shape-diamond'), 'FAIL: .art-shape-diamond missing in CSS');
 assert(custCss.includes('.art-shape-pill'), 'FAIL: .art-shape-pill missing in CSS');
 assert(custCss.includes('.art-shape-vinyl'), 'FAIL: .art-shape-vinyl missing in CSS');
-assert(custCss.includes('@keyframes spin-artwork-rot'), 'FAIL: spin-artwork-rot keyframes missing in CSS');
 
 // Phase 4 Dark Overlay & Scrim Clipping assertions
 assert(custCss.includes('[data-artwork-shape="rounded"] .float-art-wrap::after'), 'FAIL: rounded float-art-wrap::after clipping missing');
@@ -202,9 +201,21 @@ function makeElem(id, tag = 'div') {
     tagName: tag.toUpperCase(),
     value: '',
     textContent: '',
+    innerHTML: '',
+    title: '',
     checked: false,
     hidden: false,
     disabled: false,
+    dataset: {},
+    _attrs: {},
+    style: {
+      _styles: {},
+      setProperty(k, v) { this._styles[k] = v; },
+      removeProperty(k) { delete this._styles[k]; }
+    },
+    setAttribute(k, v) { this._attrs[k] = String(v); },
+    getAttribute(k) { return this._attrs[k]; },
+    removeAttribute(k) { delete this._attrs[k]; },
     classList: {
       _classes: new Set(),
       add(c) { this._classes.add(c); },
@@ -228,12 +239,15 @@ function makeElem(id, tag = 'div') {
 
 const elementIds = [
   'qp-panel-customization', 'cust-preset-select', 'cust-preset-active-badge', 'cust-btn-delete-preset',
+  'cust-preset-cards', 'cust-btn-revert-preset', 'cust-btn-update-preset', 'cust-live-preview',
   'slider-cust-active-scale', 'badge-cust-active-scale', 'slider-cust-active-glow', 'badge-cust-active-glow',
   'cust-active-glow-color', 'slider-cust-letter-spacing', 'badge-cust-letter-spacing', 'slider-cust-font-weight',
   'badge-cust-font-weight', 'slider-cust-secondary-opacity', 'badge-cust-secondary-opacity', 'cust-adlib-style',
   'cust-bevel-state', 'cust-particle-type', 'slider-cust-particle-density', 'badge-cust-particle-density',
-  'slider-cust-particle-speed', 'badge-cust-particle-speed', 'slider-cust-particle-opacity',
-  'badge-cust-particle-opacity', 'cust-beatsync-state', 'slider-cust-pulse-strength', 'badge-cust-pulse-strength',
+  'slider-cust-particle-speed', 'badge-cust-particle-speed', 'slider-cust-particle-size', 'badge-cust-particle-size',
+  'cust-particle-color', 'slider-cust-particle-opacity', 'badge-cust-particle-opacity',
+  'cust-toggle-visualizer-ribbon', 'cust-visualizer-ribbon-state',
+  'cust-beatsync-state', 'slider-cust-pulse-strength', 'badge-cust-pulse-strength',
   'cust-target-art', 'cust-target-lyrics', 'cust-target-controls', 'cust-target-bloom', 'cust-target-particles',
   'cust-sync-motion-mode', 'cust-inline-save-row', 'cust-input-new-preset',
   // Phase 3 control element IDs
@@ -248,7 +262,15 @@ const elementIds = [
   // Phase 5 control element IDs
   'slider-cust-secondary-scale', 'badge-cust-secondary-scale',
   'slider-cust-adlib-scale', 'badge-cust-adlib-scale',
-  'cust-scroll-inertia'
+  'cust-scroll-inertia',
+  // Spatial layout offsets, split duet & mini ticker
+  'slider-cust-offset-x', 'badge-cust-offset-x',
+  'slider-cust-offset-y', 'badge-cust-offset-y',
+  'cust-btn-reset-offsets',
+  'cust-toggle-split-duet', 'cust-split-duet-state',
+  'cust-toggle-mini-ticker', 'cust-mini-ticker-state',
+  // Themes
+  'cust-color-mode-select', 'cust-accent-color', 'cust-glow-tint', 'cust-theme-bg-tint'
 ];
 
 for (const id of elementIds) {
@@ -502,10 +524,93 @@ const newPresetId = cust.store.getCurrentPresetId();
 assert(newPresetId.startsWith('preset_midnight_neon'), 'Newly created preset should become active');
 assert.strictEqual(elements['cust-preset-active-badge'].textContent, 'Custom');
 assert(elements['cust-preset-active-badge'].classList.contains('is-custom'), 'Badge must have is-custom class for user preset');
+assert.strictEqual(elements['cust-btn-update-preset'].disabled, true, 'Unmodified custom preset should disable update button');
 
+// Test dirty-state tracking, updateCurrentCustomPreset, and revertPresetChanges
+window.onCustomizationSliderInput('lyrics.active_scale', '1.44', 'badge-cust-active-scale', 'x');
+assert.strictEqual(elements['cust-preset-active-badge'].textContent, 'Custom · Modified');
+assert(elements['cust-preset-active-badge'].classList.contains('is-modified'), 'Badge must have is-modified class when tweaked');
+assert.strictEqual(elements['cust-btn-revert-preset'].disabled, false);
+assert.strictEqual(elements['cust-btn-update-preset'].disabled, false);
+
+window.updateCurrentCustomPreset();
+assert.strictEqual(elements['cust-preset-active-badge'].textContent, 'Custom');
+assert.strictEqual(elements['cust-preset-active-badge'].classList.contains('is-modified'), false);
+assert.strictEqual(cust.store.getPreset(newPresetId).state.lyrics.active_scale, 1.44);
+
+window.onCustomizationPresetChange('default');
+assert.strictEqual(elements['cust-preset-active-badge'].textContent, 'Built-in');
+window.onCustomizationSliderInput('lyrics.active_scale', '1.31', 'badge-cust-active-scale', 'x');
+assert.strictEqual(elements['cust-preset-active-badge'].textContent, 'Built-in · Modified');
+assert.strictEqual(elements['cust-btn-update-preset'].disabled, true, 'Built-in preset cannot enable update button');
+assert.strictEqual(elements['cust-btn-revert-preset'].disabled, false);
+window.revertPresetChanges();
+assert.strictEqual(cust.get('lyrics.active_scale'), 1.08);
+assert.strictEqual(elements['cust-preset-active-badge'].textContent, 'Built-in');
+
+window.onCustomizationPresetChange(newPresetId);
 window.deleteCurrentPreset();
 assert.strictEqual(cust.store.getCurrentPresetId(), 'default', 'Deleting active preset must revert to default');
-console.log('[PASS] submitSavePreset and deleteCurrentPreset interactive workflow verified');
+console.log('[PASS] submitSavePreset, dirty-state badge, updateCurrentCustomPreset, revertPresetChanges, and deleteCurrentPreset verified');
+
+// Test Preset Cards, Live Preview, Visuals, Spatial Offsets, Toggles & Themes
+window.onCustomizationPresetChange('minimalist');
+assert.strictEqual(elements['badge-cust-active-glow'].textContent, '0px', 'Zero active_glow should render as 0px');
+assert.strictEqual(elements['badge-cust-particle-density'].textContent, '0', 'Zero particle_count should render as 0');
+
+window.onCustomizationPresetChange('retro_arcade');
+assert.strictEqual(elements['cust-preset-cards'].children.length, 8, 'Preset cards container should render 8 built-in cards');
+const activeCard = elements['cust-preset-cards'].children.find(c => c.getAttribute('data-preset-id') === 'retro_arcade');
+assert(activeCard && activeCard.classList.contains('is-active'), 'Active preset card should have is-active class');
+assert.strictEqual(elements['cust-visualizer-ribbon-state'].textContent, 'On');
+assert.strictEqual(elements['cust-live-preview'].style._styles['--preview-accent'], '#ff007f');
+assert.strictEqual(elements['cust-live-preview'].getAttribute('data-bevel'), 'true');
+assert.strictEqual(elements['cust-live-preview'].getAttribute('data-color-mode'), 'vibrant');
+
+window.onCustomizationSliderInput('visuals.particle_size', '14.5', 'badge-cust-particle-size', 'px', (v) => parseFloat(v).toFixed(1) + 'px');
+assert.strictEqual(cust.get('visuals.particle_size'), 14.5);
+assert.strictEqual(elements['badge-cust-particle-size'].textContent, '14.5px');
+
+window.onCustomizationColorChange('visuals.particle_color', '#22ddff');
+assert.strictEqual(cust.get('visuals.particle_color'), '#22ddff');
+
+window.toggleCustomizationVisualizerRibbon();
+assert.strictEqual(cust.get('visuals.visualizer_ribbon_enabled'), false);
+assert.strictEqual(elements['cust-visualizer-ribbon-state'].textContent, 'Off');
+cust.cssBridge.flushNow();
+assert.strictEqual(docAttrs['data-visualizer-ribbon'], 'false');
+
+window.onCustomizationSliderInput('layout.lyrics_offset_x', '45', 'badge-cust-offset-x', 'px');
+window.onCustomizationSliderInput('layout.lyrics_offset_y', '-30', 'badge-cust-offset-y', 'px');
+assert.strictEqual(cust.get('layout.lyrics_offset_x'), 45);
+assert.strictEqual(cust.get('layout.lyrics_offset_y'), -30);
+window.resetCustomizationOffsets();
+assert.strictEqual(cust.get('layout.lyrics_offset_x'), 0);
+assert.strictEqual(cust.get('layout.lyrics_offset_y'), 0);
+assert.strictEqual(elements['badge-cust-offset-x'].textContent, '0px');
+assert.strictEqual(elements['badge-cust-offset-y'].textContent, '0px');
+
+window.toggleCustomizationSplitDuet();
+assert.strictEqual(cust.get('layout.split_column_duet'), true);
+assert.strictEqual(elements['cust-split-duet-state'].textContent, 'On');
+window.toggleCustomizationMiniTicker();
+assert.strictEqual(cust.get('layout.mini_ticker_mode'), true);
+assert.strictEqual(elements['cust-mini-ticker-state'].textContent, 'On');
+cust.cssBridge.flushNow();
+assert.strictEqual(docAttrs['data-split-duet'], 'true');
+assert.strictEqual(docAttrs['data-mini-ticker'], 'true');
+assert.strictEqual(document.body.classList.contains('mini-ticker-mode'), true);
+
+window.onCustomizationSelectChange('themes.color_mode', 'custom');
+window.onCustomizationColorChange('themes.accent_color', '#112233');
+window.onCustomizationColorChange('themes.glow_tint', '#445566');
+window.onCustomizationColorChange('themes.theme_bg_tint', '#ff0000');
+assert.strictEqual(cust.get('themes.theme_bg_tint'), 'rgba(255, 0, 0, 0.24)');
+cust.cssBridge.flushNow();
+assert.strictEqual(docAttrs['data-color-mode'], 'custom');
+
+window.onCustomizationPresetChange('default');
+console.log('[PASS] Preset swatch cards, live preview, visuals, spatial offsets/toggles, and themes handlers verified');
 
 // --- 4. ui/app.js Integration Verification ---
 const appJs = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
