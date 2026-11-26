@@ -1,6 +1,10 @@
 // Synchronized strictly with config.py DEFAULT_LATENCY_MS
 const DEFAULT_LATENCY_MS = 800;
 
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
 let isPlaying = false;
 let renderLoopActive = false;
 let playheadMs = 0;
@@ -4956,6 +4960,12 @@ function syncCustomizationSettingsUI() {
     wipeBadge.textContent = wipe ? 'On' : 'Off';
   }
 
+  const smoothReflowBadge = document.getElementById('cust-smooth-reflow-state');
+  if (smoothReflowBadge) {
+    const reflow = cust.get('lyrics.smooth_extension_reflow') !== false;
+    smoothReflowBadge.textContent = reflow ? 'On' : 'Off';
+  }
+
   // 5. Lyrics Dock, Offsets, Duet & Mini Ticker
   const dockSelect = document.getElementById('cust-lyrics-dock-select') || document.getElementById('cust-lyrics-dock');
   if (dockSelect) {
@@ -6823,8 +6833,10 @@ initSeekBars();
 
 function updateSpringScroll(deltaMs) {
   if (!container) return true;
+  const isVerticalCol = (typeof document !== 'undefined') &&
+    (document.documentElement.getAttribute('data-orientation') === 'vertical-column');
   if (userScrolledRecently) {
-    currentScrollY = container.scrollTop;
+    currentScrollY = isVerticalCol ? container.scrollLeft : container.scrollTop;
     scrollVelocity = 0;
     return false;   // manual scrolling: keep the loop alive until it ends
   }
@@ -6854,7 +6866,12 @@ function updateSpringScroll(deltaMs) {
     inertiaOffset = clamp(scrollVelocity * scale, -5.0, 5.0);
   }
 
-  container.scrollTop = currentScrollY + inertiaOffset;
+  const nextScroll = Math.max(0, currentScrollY + inertiaOffset);
+  if (isVerticalCol) {
+    container.scrollLeft = nextScroll;
+  } else {
+    container.scrollTop = nextScroll;
+  }
   return settled;
 }
 
@@ -7888,13 +7905,15 @@ function pickVariant(lDom, sylDom, sIdx) {
 // =========================================================
 // Traveling Sine Wave Vibrato Engine
 // =========================================================
-function setSyllableState(sylDom, state, fillPct, progress = null, ms = null) {
+function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null) {
   if (sylDom.state !== state) {
-    sylDom.element.className = `syllable ${state}${sylDom.hasLetters ? ' has-letters' : ''}`;
+    sylDom.element.classList.remove('future', 'singing', 'passed');
+    sylDom.element.classList.add(state);
+    sylDom.element.classList.toggle('has-letters', Boolean(sylDom.hasLetters));
     sylDom.state = state;
     if (state !== 'singing') {
       if (window.customizationModules && window.customizationModules.typography && typeof window.customizationModules.typography.settleSyllable === 'function') {
-        window.customizationModules.typography.settleSyllable(sylDom);
+        window.customizationModules.typography.settleSyllable(sylDom, lDom);
       }
       // Per-frame sway lives on the text layers; clear it on state change.
       sylDom.anticipation = '';
@@ -7933,7 +7952,7 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null) {
 
   if (state === 'singing') {
     if (window.customizationModules && window.customizationModules.typography) {
-      window.customizationModules.typography.onSyllableActive(sylDom, sylDom.durationMs, ms);
+      window.customizationModules.typography.onSyllableActive(sylDom, sylDom.durationMs, ms, lDom);
     }
   }
 
@@ -8279,7 +8298,7 @@ function resetLineToFuture(lDom) {
   for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
     const wDom = lDom.words[wIdx];
     for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-      setSyllableState(wDom.syllables[sIdx], 'future', 0);
+      setSyllableState(wDom.syllables[sIdx], 'future', 0, null, null, lDom);
     }
   }
 }
@@ -8776,8 +8795,13 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     // screen, unsynced — until the user clicks a line (which forces a hydrated
     // render at the click position). Seeding the active window before painting
     // keeps the paused render one-shot: this paints once, then sleeps again.
+    // Every line is fitted to the column before the first paint and before computing
+    // scroll anchors: a line whose widest word does not fit would otherwise clip
+    // and leave targetScrollY stale after font-size fitting.
+    fitLyricLines();
     if (isStaticTrack) {
       container.scrollTop = 0;
+      container.scrollLeft = 0;
       renderProgress(playheadMs + latencyOffsetMs);
     } else {
       updateLineDepthOfField([0]);
@@ -8789,9 +8813,6 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
         scrollToActiveCluster([0]);
       }
     }
-    // Every line is fitted to the column before the first paint: a line whose widest
-    // word does not fit would otherwise be clipped for the user who is looking at it.
-    fitLyricLines();
     fadeInView();
     // A fresh payload may change what the track's timing actually is;
     // re-resolve the line lighting under the (persisted) preference now
@@ -9118,7 +9139,7 @@ function renderProgress(ms) {
       for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
         const wDom = lDom.words[wIdx];
         for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-          setSyllableState(wDom.syllables[sIdx], 'passed', 100);
+          setSyllableState(wDom.syllables[sIdx], 'passed', 100, null, null, lDom);
         }
       }
       lDom.isPassed = true;
@@ -9157,11 +9178,11 @@ function renderProgress(ms) {
 
           if (ms < sStart) {
             // ms is what lets the word lean in just before it is sung.
-            setSyllableState(sDom, 'future', 0, null, ms);
+            setSyllableState(sDom, 'future', 0, null, ms, lDom);
           } else if (fill >= 100) {
-            setSyllableState(sDom, 'passed', 100);
+            setSyllableState(sDom, 'passed', 100, null, ms, lDom);
           } else {
-            setSyllableState(sDom, 'singing', fill, fill / 100, ms);
+            setSyllableState(sDom, 'singing', fill, fill / 100, ms, lDom);
           }
         }
       }
@@ -9170,7 +9191,7 @@ function renderProgress(ms) {
         for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
           const wDom = lDom.words[wIdx];
           for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-            setSyllableState(wDom.syllables[sIdx], 'passed', 100);
+            setSyllableState(wDom.syllables[sIdx], 'passed', 100, null, null, lDom);
           }
         }
         lDom.isPassed = true;
@@ -9180,7 +9201,7 @@ function renderProgress(ms) {
       for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
         const wDom = lDom.words[wIdx];
         for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-          setSyllableState(wDom.syllables[sIdx], 'future', 0);
+          setSyllableState(wDom.syllables[sIdx], 'future', 0, null, null, lDom);
         }
       }
     }

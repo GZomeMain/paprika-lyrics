@@ -1134,13 +1134,13 @@ body.artwork-spin .side-art {
 /* Syllable Scale Pop Impulse (Subtle, Graceful Optical Swell) */
 .syllable-pop {
   display: inline-block;
-  animation: syllable-pop-transient 0.36s cubic-bezier(0.25, 0.1, 0.25, 1);
+  animation: syllable-pop-transient 0.46s cubic-bezier(0.22, 1, 0.36, 1);
   transform-origin: left bottom;
 }
 
 @keyframes syllable-pop-transient {
   0%   { transform: scale(1.0); }
-  40%  { transform: scale(1.035); filter: brightness(1.10); }
+  40%  { transform: scale(1.025); filter: brightness(1.08); }
   100% { transform: scale(1.0); filter: brightness(1.0); }
 }
 
@@ -1148,12 +1148,33 @@ body.artwork-spin .side-art {
 .word-syllable-flow {
   display: inline-block;
   transform-origin: left center;
-  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), filter 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1), filter 0.44s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .word-syllable-flow.is-active-syl {
-  transform: scale(1.035);
-  filter: brightness(1.12);
+  transform: scale(1.028);
+  filter: brightness(1.10);
+}
+
+/* Smooth Full-Line Reflow during sustained syllable extensions */
+[data-smooth-reflow="true"] #lyrics-container .word-group,
+[data-smooth-reflow="true"] #lyrics-container .word-space {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+[data-smooth-reflow="true"] #lyrics-container .word-space {
+  display: inline-block;
+}
+
+#lyrics-container .line:not(.scroll-spring-active):not(.scroll-spring-near) {
+  translate: 0 var(--cust-reflow-y, 0px);
+  transition:
+    translate 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.25s ease-out;
 }
 
 /* Syllable Variable Font Stretch */
@@ -1265,36 +1286,36 @@ body.mini-ticker-mode .track-float .track-text,
 
 @keyframes line-spring-entry {
   0% {
-    transform: translate3d(0, 6px, 0);
+    translate: 0 calc(4px * var(--scroll-cascade-scale, 1));
   }
   65% {
-    transform: translate3d(0, -1.5px, 0);
+    translate: 0 calc(-0.8px * var(--scroll-cascade-scale, 1));
   }
   100% {
-    transform: translate3d(0, 0, 0);
+    translate: 0 0;
   }
 }
 
 @keyframes line-spring-near-entry {
   0% {
-    transform: translate3d(0, 2.7px, 0);
+    translate: 0 calc(2px * var(--scroll-cascade-scale, 1));
   }
   65% {
-    transform: translate3d(0, -0.65px, 0);
+    translate: 0 calc(-0.4px * var(--scroll-cascade-scale, 1));
   }
   100% {
-    transform: translate3d(0, 0, 0);
+    translate: 0 0;
   }
 }
 
 .line.scroll-spring-active {
-  animation: line-spring-entry 0.42s cubic-bezier(0.18, 0.89, 0.32, 1.28);
-  will-change: transform;
+  animation: line-spring-entry 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: translate, transform;
 }
 
 .line.scroll-spring-near {
-  animation: line-spring-near-entry 0.38s cubic-bezier(0.18, 0.89, 0.32, 1.28);
-  will-change: transform;
+  animation: line-spring-near-entry 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: translate, transform;
 }
 
 /* ===========================================================================
