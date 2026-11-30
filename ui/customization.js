@@ -968,7 +968,7 @@
       this.registerProperty('layout', 'lyrics_dock', {
         type: 'select',
         options: ['center', 'left', 'right', 'top', 'bottom'],
-        default: 'center',
+        default: 'left',
         cssVar: '--cust-lyrics-dock',
         label: 'Lyrics Dock Position',
         tags: ['layout']
@@ -2715,7 +2715,7 @@
     // 5. Spatial Orientation, Offsets & Artwork Layout
     setElemValue('cust-orientation-select', engine.get('layout.orientation') || 'horizontal');
     setElemValue('cust-artwork-shape-select', engine.get('layout.artwork_shape') || 'rounded');
-    setElemValue('cust-lyrics-dock-select', engine.get('layout.lyrics_dock') || 'center');
+    setElemValue('cust-lyrics-dock-select', engine.get('layout.lyrics_dock') || 'left');
     setElemText('cust-artwork-spin-state', Boolean(engine.get('layout.artwork_spin_enabled')) ? 'On' : 'Off');
 
     const offsetX = getNum('layout.lyrics_offset_x', 0);

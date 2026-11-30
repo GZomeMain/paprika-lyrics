@@ -4968,7 +4968,7 @@ function syncCustomizationSettingsUI() {
   // 5. Lyrics Dock, Offsets, Duet & Mini Ticker
   const dockSelect = document.getElementById('cust-lyrics-dock-select') || document.getElementById('cust-lyrics-dock');
   if (dockSelect) {
-    const dock = cust.get('layout.lyrics_dock') || 'center';
+    const dock = cust.get('layout.lyrics_dock') || 'left';
     dockSelect.value = dock;
     if (window.customizationModules && window.customizationModules.typography) {
       window.customizationModules.typography.applyLyricsDock(dock);
@@ -8498,7 +8498,7 @@ function fitLyricLines() {
     }
 
     // In small / PiP windows, prevent single unbroken lines from clipping past column
-    if (words.length <= 1 && metrics.totalLineWidth) {
+    if (words.length <= 1 && !(words[0] && words[0].wrapped) && metrics.totalLineWidth) {
       const totalW = metrics.totalLineWidth * activeScale;
       if (totalW > widestBlock) widestBlock = totalW;
     }

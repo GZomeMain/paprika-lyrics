@@ -257,10 +257,15 @@ body.beat-live .cover-art-wrap {
    =========================================================================== */
 
 #lyrics-container {
-  padding-left: var(--cust-container-padding, 24px);
-  padding-right: var(--cust-container-padding, 24px);
+  padding-left: max(28px, var(--cust-container-padding, 28px));
+  padding-right: max(32px, 3%, var(--cust-container-padding, 32px));
   left: var(--cust-lyrics-offset-x, 0px);
   top: var(--cust-lyrics-offset-y, 0px);
+}
+
+/* Keep wrapped word-groups within the pre-scale column so active-line scale never clips */
+#lyrics-container .line .word-group.is-wrapped {
+  max-width: calc(100% / max(1, var(--cust-lyrics-active-scale, 1.08)));
 }
 
 /* Show/Hide Album Art */

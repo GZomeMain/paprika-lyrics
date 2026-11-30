@@ -1162,7 +1162,7 @@ class CustomizationRegistry:
                 domain="layout",
                 name="lyrics_dock",
                 type=OptionType.ENUM,
-                default="center",
+                default="left",
                 enum_values=["center", "left", "right", "top", "bottom"],
                 description="Dock anchor position for lyrics container",
                 css_var="--cust-lyrics-dock",

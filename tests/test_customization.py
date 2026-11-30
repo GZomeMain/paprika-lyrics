@@ -244,7 +244,7 @@ class TestCustomizationRegistry(unittest.TestCase):
         self.assertIn("orientation", lay_opts)
         self.assertEqual(lay_opts["orientation"].default, "horizontal")
         self.assertIn("lyrics_dock", lay_opts)
-        self.assertEqual(lay_opts["lyrics_dock"].default, "center")
+        self.assertEqual(lay_opts["lyrics_dock"].default, "left")
         self.assertIn("lyrics_offset_x", lay_opts)
         self.assertEqual(lay_opts["lyrics_offset_x"].bounds, (-500, 500))
         self.assertIn("lyrics_offset_y", lay_opts)

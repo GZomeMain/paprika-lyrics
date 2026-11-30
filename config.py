@@ -264,7 +264,7 @@ def get_spicy_api_key(raise_on_invalid: bool = False) -> str:
                     pass
             elif source == "variable":
                 SPICY_API_KEY = ""
-            print(f"⚠️ [Config] {exc}")
+            print(f"[WARN] [Config] {exc}")
             if raise_on_invalid:
                 raise
             return ""
@@ -353,7 +353,7 @@ try:
     SPICY_API_KEY = get_spicy_api_key()
 except ValueError as exc:
     SPICY_API_KEY = ""
-    print(f"⚠️ [Config] Rejected API key from environment: {exc}")
+    print(f"[WARN] [Config] Rejected API key from environment: {exc}")
 BASE_URL = os.getenv("SPICY_BASE_URL", "https://api.spicylyrics.org")
 
 # A real, long-lived public Spotify track id, used by Settings to prove a saved

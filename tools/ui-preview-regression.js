@@ -390,7 +390,7 @@ async function run(label) {
   panel.classList.add('open');
   const tabs = [...document.querySelectorAll('#quick-panel .sp-tab')];
   result.settingsTabs = tabs.map((t) => t.textContent.trim());
-  const expectedTabs = ['Window', 'Lyrics', 'Visuals', 'Profiles', 'Diagnostics & Credits'];
+  const expectedTabs = ['Window', 'Lyrics', 'Visuals', 'Customization', 'Profiles', 'Diagnostics & Credits'];
   if (JSON.stringify(result.settingsTabs) !== JSON.stringify(expectedTabs)) {
     problems.push('settings tabs are ' + result.settingsTabs.join(' / ') +
       ' (expected ' + expectedTabs.join(' / ') + ')');
@@ -402,6 +402,14 @@ async function run(label) {
     window: ['Window', 'Interface Elements'],
     lyrics: ['Sync', 'Lyrics', 'Fonts', 'Spicy Lyrics API', 'Local lyrics'],
     visuals: ['Motion', 'Background'],
+    customization: [
+      'Presets & Themes Hub',
+      'Dynamic Typography & Lyrics',
+      'Visuals & Particle Systems',
+      'Audio-Reactive & Beat-Sync Targets',
+      'Spatial Layout & Artwork',
+      'Color & Theme Palette',
+    ],
     profiles: ['Active Profile', 'Auto-Switch By Player'],
     diag: ['Diagnostics', 'Contribution & Credits'],
   };
@@ -774,8 +782,8 @@ async function run(label) {
   // Local lyrics and Motion. The count is pinned so a new hint has to be a
   // deliberate edit here rather than an unremarked sixth page of prose.
   result.settingsHints = document.querySelectorAll('#quick-panel .sp-hint').length;
-  if (result.settingsHints !== 11) {
-    problems.push('the sheet carries ' + result.settingsHints + ' hints, expected 11');
+  if (result.settingsHints !== 14) {
+    problems.push('the sheet carries ' + result.settingsHints + ' hints, expected 14');
   }
   // Every row is a <button>, whose user-agent text-align is `center` — the label
   // span inside inherits it, so action rows centred their text while the div rows

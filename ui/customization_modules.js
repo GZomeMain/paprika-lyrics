@@ -118,7 +118,7 @@
         // Alignment, Dock & Spacing
         alignment: 'left',
         orientation: 'horizontal',
-        lyricsDock: 'center',
+        lyricsDock: 'left',
         lyricsOffsetX: 0,
         lyricsOffsetY: 0,
         lineGap: 28,
