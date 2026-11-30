@@ -84,6 +84,9 @@
     'lyrics.variableFontWidthActive': 'lyrics.variable_font_width_active',
     'lyrics.scrollInertiaMode': 'lyrics.scroll_inertia_mode',
     'lyrics.scroll_inertia_mode': 'lyrics.scroll_inertia_mode',
+    'lyrics.mainAnimationStyle': 'lyrics.main_animation_style',
+    'lyrics.syllableSettleMs': 'lyrics.syllable_settle_ms',
+    'lyrics.wordMotionIntensity': 'lyrics.word_motion_intensity',
     'lyrics.secondaryScale': 'lyrics.secondary_scale',
     'lyrics.secondary_scale': 'lyrics.secondary_scale',
     'lyrics.adlibScale': 'lyrics.adlib_scale',
@@ -652,6 +655,35 @@
         label: 'Scroll Inertia Animation Mode',
         tags: ['lyrics', 'motion', 'scroll']
       });
+      this.registerProperty('lyrics', 'main_animation_style', {
+        type: 'select',
+        options: ['apple_flow', 'kinetic_bounce', 'silk_glide', 'minimal_fade'],
+        default: 'apple_flow',
+        cssVar: '--cust-main-anim-style',
+        label: 'Main Lyric Animation Style',
+        tags: ['lyrics', 'animation', 'motion']
+      });
+      this.registerProperty('lyrics', 'syllable_settle_ms', {
+        type: 'number',
+        default: 520,
+        min: 150,
+        max: 1200,
+        step: 20,
+        unit: 'ms',
+        cssVar: '--cust-syllable-settle-ms',
+        label: 'Word De-Magnify Settle Duration',
+        tags: ['lyrics', 'animation', 'motion']
+      });
+      this.registerProperty('lyrics', 'word_motion_intensity', {
+        type: 'number',
+        default: 1.0,
+        min: 0.0,
+        max: 2.0,
+        step: 0.1,
+        cssVar: '--cust-word-motion-intensity',
+        label: 'Word & Syllable Motion Intensity',
+        tags: ['lyrics', 'animation', 'motion']
+      });
       this.registerProperty('lyrics', 'secondary_scale', {
         type: 'number',
         default: 0.75,
@@ -1197,6 +1229,10 @@
             if (canSetAttr) {
               rootEl.setAttribute('data-lyrics-align', val || 'left');
             }
+          } else if (varName === '--cust-main-anim-style') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-main-anim-style', val || 'apple_flow');
+            }
           } else if (varName === '--cust-lyrics-bevel') {
             if (canSetAttr) {
               rootEl.setAttribute('data-lyrics-bevel', toBoolStr(val));
@@ -1309,15 +1345,16 @@
         lyrics: {
           font_size_scale: 1.0,
           font_weight: 500,
-          active_scale: 1.02,
+          active_scale: 1.03,
           active_glow: 0.0,
-          line_gap: 14.0
+          line_gap: 18.0,
+          main_animation_style: 'minimal_fade'
         },
         visuals: {
           particle_type: 'none',
           particle_count: 0,
-          background_blur: 0.0,
-          background_dim: 0.6
+          background_blur: 28.0,
+          background_dim: 0.65
         },
         reactive: {
           pulse_strength: 0.2,
@@ -1325,8 +1362,11 @@
           spring_damping: 0.9
         },
         layout: {
+          lyrics_dock: 'left',
           lyrics_alignment: 'left',
-          show_album_art: false
+          show_album_art: true,
+          artwork_shape: 'rounded',
+          artwork_spin_enabled: false
         },
         themes: {
           color_mode: 'monochrome',
@@ -1338,35 +1378,47 @@
     cyberpunk: {
       id: 'cyberpunk',
       name: 'Cyberpunk',
-      description: 'Neon-drenched high contrast with chromatic bursts and energetic star particles',
+      description: 'Neon-drenched high contrast with crisp cyan highlights and starfield particles',
       builtIn: true,
       author: 'Paprika',
       state: {
         lyrics: {
-          font_size_scale: 1.15,
-          font_weight: 800,
+          font_size_scale: 1.02,
+          font_weight: 700,
           active_scale: 1.15,
-          active_glow: 25.0,
+          active_glow: 18.0,
           active_glow_color: '#00ffcc',
-          bevel_effect: true,
-          letter_spacing: 1.5
+          bevel_effect: false,
+          letter_spacing: 0.6,
+          line_gap: 20.0,
+          syllable_pop_enabled: true,
+          main_animation_style: 'kinetic_bounce'
         },
         visuals: {
           particle_type: 'stars',
           particle_count: 120,
-          particle_speed: 2.0,
-          particle_color: '#ff0055',
-          particle_opacity: 0.85
+          particle_speed: 1.15,
+          particle_size: 4.5,
+          particle_color: '#00ffcc',
+          particle_opacity: 0.65,
+          background_blur: 32.0
         },
         reactive: {
           pulse_strength: 1.8,
-          response_action: 'chromatic',
+          response_action: 'glow',
           target_controls: true,
-          spring_damping: 0.5
+          spring_damping: 0.68,
+          sync_motion_mode: 'synchronized'
+        },
+        layout: {
+          lyrics_dock: 'left',
+          lyrics_alignment: 'left',
+          artwork_shape: 'squircle',
+          artwork_spin_enabled: false
         },
         themes: {
           accent_color: '#00ffcc',
-          glow_tint: '#ff0055',
+          glow_tint: '#b400ff',
           background_tint: '#080812',
           color_mode: 'custom',
           theme_bg_tint: 'rgba(180, 0, 255, 0.28)'
@@ -1376,24 +1428,27 @@
     ambient_neon: {
       id: 'ambient_neon',
       name: 'Ambient Neon',
-      description: 'Lush, dreamy glow with floating bokeh particles and fluid spring dynamics',
+      description: 'Lush, dreamy glow with floating optical bokeh and fluid spring dynamics',
       builtIn: true,
       author: 'Paprika',
       state: {
         lyrics: {
-          font_size_scale: 1.05,
+          font_size_scale: 1.02,
           font_weight: 600,
-          active_scale: 1.1,
-          active_glow: 20.0,
-          active_glow_color: '#bd00ff',
-          line_gap: 22.0
+          active_scale: 1.06,
+          active_glow: 16.0,
+          active_glow_color: 'rgba(0, 245, 212, 0.65)',
+          line_gap: 22.0,
+          main_animation_style: 'silk_glide',
+          syllable_settle_ms: 680
         },
         visuals: {
           particle_type: 'bokeh',
-          particle_count: 45,
-          particle_speed: 0.7,
-          particle_size: 12.0,
-          particle_color: 'rgba(189, 0, 255, 0.45)',
+          particle_count: 38,
+          particle_speed: 0.55,
+          particle_size: 11.0,
+          particle_color: 'rgba(0, 245, 212, 0.38)',
+          particle_opacity: 0.60,
           background_blur: 35.0
         },
         reactive: {
@@ -1401,9 +1456,15 @@
           response_action: 'glow',
           spring_damping: 0.8
         },
+        layout: {
+          lyrics_dock: 'left',
+          lyrics_alignment: 'left',
+          artwork_shape: 'squircle',
+          artwork_spin_enabled: false
+        },
         themes: {
-          accent_color: '#bd00ff',
-          glow_tint: '#7000ff',
+          accent_color: '#00f5d4',
+          glow_tint: '#00bbf9',
           color_mode: 'artwork_adaptive',
           theme_bg_tint: 'rgba(0, 245, 210, 0.25)'
         }
@@ -1412,38 +1473,42 @@
     kinetic_karaoke: {
       id: 'kinetic_karaoke',
       name: 'Kinetic Karaoke',
-      description: 'Energetic, punchy lyrics scaling and heavy beat synchronization for singing along',
+      description: 'Centered sing-along stage with energetic active scaling and beat-synced ripples',
       builtIn: true,
       author: 'Paprika',
       state: {
         lyrics: {
-          font_size_scale: 1.25,
-          font_weight: 800,
+          font_size_scale: 0.96,
+          font_weight: 700,
           active_scale: 1.25,
-          active_glow: 15.0,
-          active_glow_color: '#ffbb00',
-          line_gap: 24.0
+          active_glow: 14.0,
+          active_glow_color: '#ff6b9d',
+          line_gap: 24.0,
+          main_animation_style: 'kinetic_bounce'
         },
         visuals: {
           particle_type: 'ripples',
-          particle_count: 80,
-          particle_speed: 1.4,
-          particle_color: '#ffbb00'
+          particle_count: 42,
+          particle_speed: 1.1,
+          particle_color: '#ff6b9d',
+          particle_opacity: 0.55
         },
         reactive: {
           pulse_strength: 2.2,
           response_action: 'scale',
           target_album_art: true,
           target_lyrics_active: true,
-          spring_damping: 0.6,
+          spring_damping: 0.65,
           sync_motion_mode: 'synchronized'
         },
         layout: {
-          lyrics_alignment: 'center'
+          lyrics_dock: 'center',
+          lyrics_alignment: 'center',
+          artwork_spin_enabled: false
         },
         themes: {
-          accent_color: '#ffbb00',
-          glow_tint: '#ff5500',
+          accent_color: '#ff4d8d',
+          glow_tint: '#ff85b3',
           color_mode: 'vibrant',
           theme_bg_tint: 'rgba(255, 50, 130, 0.22)'
         }
@@ -1459,12 +1524,13 @@
         lyrics: {
           font_size_scale: 1.0,
           font_weight: 600,
-          active_scale: 1.05,
-          active_glow: 6.0,
-          active_glow_color: 'rgba(255, 255, 255, 0.4)',
+          active_scale: 1.04,
+          active_glow: 8.0,
+          active_glow_color: 'rgba(255, 255, 255, 0.45)',
           variable_font_weight_active: 700,
           variable_font_width_active: 100,
-          line_gap: 16.0
+          line_gap: 18.0,
+          main_animation_style: 'silk_glide'
         },
         visuals: {
           particle_type: 'none',
@@ -1479,8 +1545,11 @@
           spring_damping: 0.85
         },
         layout: {
+          lyrics_dock: 'left',
+          lyrics_alignment: 'left',
           artwork_mode: 'card',
-          artwork_shape: 'squircle'
+          artwork_shape: 'squircle',
+          artwork_spin_enabled: false
         },
         themes: {
           accent_color: '#ffffff',
@@ -1494,28 +1563,30 @@
     apple_classical: {
       id: 'apple_classical',
       name: 'Apple Classical',
-      description: 'Refined editorial typography, warm gold accents, and serene ambient dynamics',
+      description: 'Refined centered editorial typography, warm gold accents, and serene ambient dynamics',
       builtIn: true,
       author: 'Paprika',
       state: {
         lyrics: {
-          font_size_scale: 1.05,
+          font_size_scale: 1.02,
           font_weight: 500,
-          active_scale: 1.04,
-          active_glow: 8.0,
-          active_glow_color: 'rgba(212, 175, 55, 0.5)',
+          active_scale: 1.05,
+          active_glow: 10.0,
+          active_glow_color: 'rgba(230, 195, 110, 0.55)',
           adlib_font_style: 'italic',
           variable_font_weight_active: 600,
           variable_font_width_active: 105,
-          line_gap: 20.0
+          line_gap: 22.0,
+          main_animation_style: 'silk_glide',
+          syllable_settle_ms: 680
         },
         visuals: {
           particle_type: 'bokeh',
-          particle_count: 30,
-          particle_speed: 0.5,
-          particle_size: 8.0,
-          particle_color: 'rgba(212, 175, 55, 0.3)',
-          background_blur: 40.0,
+          particle_count: 26,
+          particle_speed: 0.45,
+          particle_size: 9.0,
+          particle_color: 'rgba(225, 175, 90, 0.35)',
+          background_blur: 42.0,
           aurora_mesh_enabled: true
         },
         reactive: {
@@ -1525,9 +1596,11 @@
           sync_motion_mode: 'subtle'
         },
         layout: {
+          lyrics_dock: 'center',
           lyrics_alignment: 'center',
           artwork_shape: 'squircle',
-          artwork_mode: 'card'
+          artwork_mode: 'card',
+          artwork_spin_enabled: false
         },
         themes: {
           accent_color: '#d4af37',
@@ -1541,38 +1614,44 @@
     retro_arcade: {
       id: 'retro_arcade',
       name: 'Retro Arcade',
-      description: 'Nostalgic CRT raster glow, high-energy particle cascades, and spinning vinyl disc',
+      description: 'Electric synthwave palette with starfield bursts, vinyl art, and visualizer ribbon',
       builtIn: true,
       author: 'Paprika',
       state: {
         lyrics: {
-          font_size_scale: 1.18,
-          font_weight: 800,
-          active_scale: 1.18,
-          active_glow: 20.0,
+          font_size_scale: 1.04,
+          font_weight: 700,
+          active_scale: 1.08,
+          active_glow: 16.0,
           active_glow_color: '#00f0ff',
           bevel_effect: true,
           syllable_pop_enabled: true,
-          variable_font_weight_active: 850,
-          variable_font_width_active: 125,
-          line_gap: 22.0
+          variable_font_weight_active: 780,
+          variable_font_width_active: 108,
+          line_gap: 20.0,
+          main_animation_style: 'kinetic_bounce'
         },
         visuals: {
           particle_type: 'stars',
-          particle_count: 140,
-          particle_speed: 2.2,
+          particle_count: 75,
+          particle_speed: 1.15,
+          particle_size: 4.0,
           particle_color: '#00f0ff',
+          particle_opacity: 0.72,
+          background_blur: 30.0,
           aurora_mesh_enabled: true,
           visualizer_ribbon_enabled: true
         },
         reactive: {
           pulse_strength: 1.9,
-          response_action: 'all',
+          response_action: 'glow',
           target_controls: true,
-          spring_damping: 0.55,
+          spring_damping: 0.65,
           sync_motion_mode: 'synchronized'
         },
         layout: {
+          lyrics_dock: 'left',
+          lyrics_alignment: 'left',
           artwork_shape: 'vinyl',
           artwork_mode: 'vinyl',
           artwork_spin_enabled: false
@@ -2569,6 +2648,15 @@
     setElemText('badge-cust-adlib-scale', Math.round(adlibScale * 100) + '%');
 
     setElemValue('cust-scroll-inertia', engine.get('lyrics.scroll_inertia_mode') || 'springy');
+    setElemValue('cust-main-anim-style', engine.get('lyrics.main_animation_style') || 'apple_flow');
+
+    const settleMs = Math.round(getNum('lyrics.syllable_settle_ms', 520));
+    setElemValue('slider-cust-syllable-settle', settleMs);
+    setElemText('badge-cust-syllable-settle', `${settleMs}ms`);
+
+    const wordMotion = getNum('lyrics.word_motion_intensity', 1.0);
+    setElemValue('slider-cust-word-motion', wordMotion);
+    setElemText('badge-cust-word-motion', `${wordMotion.toFixed(1)}x`);
     setElemText('cust-bevel-state', Boolean(engine.get('lyrics.bevel_effect')) ? 'On' : 'Off');
     setElemText('cust-syllable-stretch-state', engine.get('lyrics.syllable_stretch_enabled') !== false ? 'On' : 'Off');
     setElemText('cust-syllable-pop-state', engine.get('lyrics.syllable_pop_enabled') !== false ? 'On' : 'Off');

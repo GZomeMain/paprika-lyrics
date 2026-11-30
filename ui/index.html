@@ -1228,6 +1228,49 @@
                 </select>
               </div>
 
+              <!-- Main Lyric Animation Style Selector -->
+              <div class="qp-row qp-static">
+                <span class="qp-label">Main Lyric Animation</span>
+                <select class="cust-select cust-select-sm" id="cust-main-anim-style" onchange="onCustomizationSelectChange('lyrics.main_animation_style', this.value)" aria-label="Main Lyric Animation Style">
+                  <option value="apple_flow">Apple Flow (Balanced)</option>
+                  <option value="kinetic_bounce">Kinetic Bounce (Expressive)</option>
+                  <option value="silk_glide">Silk Glide (Ultra-Smooth)</option>
+                  <option value="minimal_fade">Minimal Fade (Clean)</option>
+                </select>
+              </div>
+
+              <!-- Word De-Magnify Settle Duration Slider -->
+              <div class="sp-slider-card">
+                <div class="sp-slider-header">
+                  <span class="sp-slider-title">Word De-Magnify Settle</span>
+                  <span class="sp-slider-badge" id="badge-cust-syllable-settle">520ms</span>
+                </div>
+                <input type="range" class="sp-range-slider" id="slider-cust-syllable-settle" min="150" max="1200" step="20" value="520"
+                       oninput="onCustomizationSliderInput('lyrics.syllable_settle_ms', this.value, 'badge-cust-syllable-settle', 'ms', (v) => Math.round(parseFloat(v)) + 'ms')"
+                       aria-label="Word De-Magnify Settle Duration">
+                <div class="sp-slider-labels">
+                  <span>150ms (Snappy)</span>
+                  <span>520ms (Smooth)</span>
+                  <span>1200ms (Dreamy)</span>
+                </div>
+              </div>
+
+              <!-- Word & Syllable Motion Intensity Slider -->
+              <div class="sp-slider-card">
+                <div class="sp-slider-header">
+                  <span class="sp-slider-title">Word Motion Intensity</span>
+                  <span class="sp-slider-badge" id="badge-cust-word-motion">1.0x</span>
+                </div>
+                <input type="range" class="sp-range-slider" id="slider-cust-word-motion" min="0.0" max="2.0" step="0.1" value="1.0"
+                       oninput="onCustomizationSliderInput('lyrics.word_motion_intensity', this.value, 'badge-cust-word-motion', 'x', (v) => parseFloat(v).toFixed(1) + 'x')"
+                       aria-label="Word Motion Intensity">
+                <div class="sp-slider-labels">
+                  <span>0.0x (Still)</span>
+                  <span>1.0x (Normal)</span>
+                  <span>2.0x (Lively)</span>
+                </div>
+              </div>
+
               <!-- Scroll Inertia Animation Selector -->
               <div class="qp-row qp-static">
                 <span class="qp-label">Scroll Inertia Animation</span>

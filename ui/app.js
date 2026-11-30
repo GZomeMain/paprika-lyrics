@@ -2658,30 +2658,30 @@ class AirParticlePool {
   }
 }
 
-// --- Procedural Air Particle Geometries (Clean, Cool Celestial & Botanical) ---
+// --- Procedural Air Particle Geometries (Clean, Cool Celestial & Optical Bokeh) ---
 // 0: Soft Stardust Mote (ethereal cosmic dust point with luminous pinpoint core)
-// 1: Clean Geometric Floral Mote (stylized 4-petal geometric glint with dynamic track palette)
+// 1: Luminous Optical Bokeh (soft-feathered glass lens disc with subtle rim caustic)
 // 2: Diamond Crystal Star (tapered 4-point radiant celestial starlight glint)
 // 3: 8-Point Celestial Cross Star (major cardinal diffraction rays with diagonal micro-glints)
 
 function drawAirBokehOrb(ctx, x, y, size, r, g, b, alpha, bloom) {
-  // Refined cosmic stardust mote: clean, elegant pinpoint star with soft luminous corona
-  const rad = size * 1.35 * bloom;
+  // Refined cosmic stardust mote: multi-stop atmospheric corona + pinpoint starlight core
+  const rad = size * 1.45 * bloom;
   const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
-  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.45})`);
-  grad.addColorStop(0.35, `rgba(${r}, ${g}, ${b}, ${alpha * 0.20})`);
-  grad.addColorStop(0.70, `rgba(${r}, ${g}, ${b}, ${alpha * 0.05})`);
+  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.50})`);
+  grad.addColorStop(0.28, `rgba(${r}, ${g}, ${b}, ${alpha * 0.24})`);
+  grad.addColorStop(0.62, `rgba(${r}, ${g}, ${b}, ${alpha * 0.08})`);
   grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.arc(x, y, rad, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crisp starlight pinpoint core
-  const coreRad = Math.max(0.9, size * 0.28);
+  // Crisp starlight pinpoint core with soft falloff
+  const coreRad = Math.max(0.9, size * 0.30);
   const coreGrad = ctx.createRadialGradient(x, y, 0, x, y, coreRad);
-  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.95)})`);
-  coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.65})`);
+  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
+  coreGrad.addColorStop(0.45, `rgba(255, 255, 255, ${alpha * 0.55})`);
   coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
   ctx.fillStyle = coreGrad;
   ctx.beginPath();
@@ -2689,45 +2689,36 @@ function drawAirBokehOrb(ctx, x, y, size, r, g, b, alpha, bloom) {
   ctx.fill();
 }
 
+function drawAirLuminousOrb(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapeParam) {
+  // Soft-feathered optical bokeh lens disc with subtle rim caustic (replaces 4-circle flower)
+  const rad = size * (1.25 + (shapeParam || 0) * 0.15) * bloom;
+  const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
+  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.18})`);
+  grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${alpha * 0.26})`);
+  grad.addColorStop(0.82, `rgba(${r}, ${g}, ${b}, ${alpha * 0.34})`);
+  grad.addColorStop(0.92, `rgba(255, 255, 255, ${alpha * 0.16})`);
+  grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x, y, rad, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle off-center specular glint inside the lens disc
+  const glintDist = rad * 0.32;
+  const gx = x + Math.cos(rot - 0.7) * glintDist;
+  const gy = y + Math.sin(rot - 0.7) * glintDist;
+  const glintRad = Math.max(1.0, rad * 0.22);
+  const glintGrad = ctx.createRadialGradient(gx, gy, 0, gx, gy, glintRad);
+  glintGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.42})`);
+  glintGrad.addColorStop(1, `rgba(255, 255, 255, 0)`);
+  ctx.fillStyle = glintGrad;
+  ctx.beginPath();
+  ctx.arc(gx, gy, glintRad, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawAirGeometricFlower(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapeParam) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(rot);
-
-  // Soft ambient aura in dynamic track color
-  const haloRad = size * 1.5 * bloom;
-  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloRad);
-  halo.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.40})`);
-  halo.addColorStop(0.50, `rgba(${r}, ${g}, ${b}, ${alpha * 0.12})`);
-  halo.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 4 clean, symmetrical geometric petals radiating from center (pure dynamic palette)
-  const petalDist = size * 0.55;
-  const petalRad = Math.max(1.2, size * 0.32);
-
-  ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.72})`;
-  for (let a = 0; a < 4; a++) {
-    const angle = (a * Math.PI) / 2;
-    const px = Math.cos(angle) * petalDist;
-    const py = Math.sin(angle) * petalDist;
-
-    ctx.beginPath();
-    ctx.arc(px, py, petalRad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Brilliant starlight white center core (scales faithfully with particle alpha)
-  const coreRad = Math.max(1.0, size * 0.22);
-  ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`;
-  ctx.beginPath();
-  ctx.arc(0, 0, coreRad, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
+  drawAirLuminousOrb(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapeParam);
 }
 
 function drawAirDiamondStar(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapeParam) {
@@ -2746,14 +2737,15 @@ function drawAirDiamondStar(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapePa
   ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
   ctx.fill();
 
-  const rayLen = size * (1.35 + shapeParam * 0.45);
-  const rayWidth = Math.max(0.8, size * (0.16 + shapeParam * 0.14));
+  const rayLen = size * (1.45 + shapeParam * 0.45);
+  const rayWidth = Math.max(0.6, size * (0.10 + shapeParam * 0.08));
 
-  // Diamond ray fill with luminous gradient
+  // Tapered diamond ray fill with smooth radial fade to zero
   const starGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, rayLen);
   starGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.98)})`);
-  starGrad.addColorStop(0.40, `rgba(255, 255, 255, ${alpha * 0.85})`);
-  starGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${alpha * 0.20})`);
+  starGrad.addColorStop(0.35, `rgba(255, 255, 255, ${alpha * 0.72})`);
+  starGrad.addColorStop(0.75, `rgba(${r}, ${g}, ${b}, ${alpha * 0.30})`);
+  starGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
   ctx.fillStyle = starGrad;
 
   // Vertical ray
@@ -2776,9 +2768,13 @@ function drawAirDiamondStar(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapePa
   ctx.closePath();
   ctx.fill();
 
-  // Pure white crystal core (scales faithfully with particle alpha)
-  const centerRad = Math.max(1.1, size * 0.24);
-  ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`;
+  // Soft starlight crystal core
+  const centerRad = Math.max(1.1, size * 0.28);
+  const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, centerRad);
+  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
+  coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.55})`);
+  coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+  ctx.fillStyle = coreGrad;
   ctx.beginPath();
   ctx.arc(0, 0, centerRad, 0, Math.PI * 2);
   ctx.fill();
@@ -2802,10 +2798,15 @@ function drawAirCelestialSparkle(ctx, x, y, size, rot, r, g, b, alpha, bloom, sh
   ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
   ctx.fill();
 
-  // Primary 4 cardinal rays
-  const mainLen = size * (1.4 + shapeParam * 0.5);
-  const mainWidth = Math.max(0.7, size * 0.15);
-  ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.95)})`;
+  // Primary 4 needle-thin cardinal rays with radial fade
+  const mainLen = size * (1.5 + shapeParam * 0.5);
+  const mainWidth = Math.max(0.55, size * 0.10);
+  const mainGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, mainLen);
+  mainGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
+  mainGrad.addColorStop(0.35, `rgba(255, 255, 255, ${alpha * 0.70})`);
+  mainGrad.addColorStop(0.75, `rgba(${r}, ${g}, ${b}, ${alpha * 0.26})`);
+  mainGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+  ctx.fillStyle = mainGrad;
 
   // Vertical
   ctx.beginPath();
@@ -2850,9 +2851,13 @@ function drawAirCelestialSparkle(ctx, x, y, size, rot, r, g, b, alpha, bloom, sh
 
   ctx.restore();
 
-  // Diamond center glint (scales faithfully with particle alpha)
-  const coreRad = Math.max(1.2, size * 0.22);
-  ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`;
+  // Diamond center glint (soft radial core)
+  const coreRad = Math.max(1.2, size * 0.28);
+  const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, coreRad);
+  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
+  coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.55})`);
+  coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+  ctx.fillStyle = coreGrad;
   ctx.beginPath();
   ctx.arc(0, 0, coreRad, 0, Math.PI * 2);
   ctx.fill();
@@ -3462,7 +3467,7 @@ class AirParticlePipeline {
       if (shape === 0) {
         drawAirBokehOrb(ctx, p.x[i], p.y[i], size, r, g, b, alpha, bloom);
       } else if (shape === 1) {
-        drawAirGeometricFlower(ctx, p.x[i], p.y[i], size, p.rot[i], r, g, b, alpha, bloom, param);
+        drawAirLuminousOrb(ctx, p.x[i], p.y[i], size, p.rot[i], r, g, b, alpha, bloom, param);
       } else if (shape === 2) {
         drawAirDiamondStar(ctx, p.x[i], p.y[i], size, p.rot[i], r, g, b, alpha, bloom, param);
       } else if (shape === 3) {
@@ -5017,7 +5022,28 @@ function syncCustomizationSettingsUI() {
     if (adlibBadge) adlibBadge.textContent = `${adVal}%`;
   }
 
-  // 7. Scroll Inertia Mode
+  // 7. Main Animation & Scroll Inertia Mode
+  const mainAnimSelect = document.getElementById('cust-main-anim-style');
+  if (mainAnimSelect) {
+    mainAnimSelect.value = cust.get('lyrics.main_animation_style') || 'apple_flow';
+  }
+
+  const settleSlider = document.getElementById('slider-cust-syllable-settle');
+  const settleBadge = document.getElementById('badge-cust-syllable-settle');
+  if (settleSlider) {
+    const settleVal = Math.round(Number(cust.get('lyrics.syllable_settle_ms') || 520));
+    settleSlider.value = settleVal;
+    if (settleBadge) settleBadge.textContent = `${settleVal}ms`;
+  }
+
+  const wordMotionSlider = document.getElementById('slider-cust-word-motion');
+  const wordMotionBadge = document.getElementById('badge-cust-word-motion');
+  if (wordMotionSlider) {
+    const wmVal = Number(cust.get('lyrics.word_motion_intensity') !== undefined ? cust.get('lyrics.word_motion_intensity') : 1.0);
+    wordMotionSlider.value = wmVal;
+    if (wordMotionBadge) wordMotionBadge.textContent = `${wmVal.toFixed(1)}x`;
+  }
+
   const inertiaSelect = document.getElementById('cust-scroll-inertia') || document.getElementById('cust-scroll-inertia-select');
   if (inertiaSelect) {
     const mode = cust.get('lyrics.scroll_inertia_mode') || 'springy';
@@ -6835,10 +6861,29 @@ function updateSpringScroll(deltaMs) {
     return false;   // manual scrolling: keep the loop alive until it ends
   }
 
+  const inertiaMode = (window.customization && typeof window.customization.get === 'function')
+    ? (window.customization.get('lyrics.scroll_inertia_mode') || 'springy')
+    : 'springy';
+
+  let k = SPRING_K;
+  let d = SPRING_D;
+  let inertiaScale = 0;
+  let inertiaMax = 0;
+  if (inertiaMode === 'springy') {
+    k = 175; d = 17.5; inertiaScale = 0.032; inertiaMax = 14.0;
+  } else if (inertiaMode === 'smooth') {
+    k = 95; d = 19.5; inertiaScale = 0.024; inertiaMax = 10.0;
+  } else if (inertiaMode === 'subtle') {
+    k = 135; d = 24.5; inertiaScale = 0.008; inertiaMax = 4.0;
+  } else {
+    // 'off': crisp, direct scroll with zero overshoot
+    k = 240; d = 31.0; inertiaScale = 0; inertiaMax = 0;
+  }
+
   const dt = Math.min(deltaMs / 1000, 0.045);
   const displacement = currentScrollY - targetScrollY;
-  const springForce = -SPRING_K * displacement;
-  const dampingForce = -SPRING_D * scrollVelocity;
+  const springForce = -k * displacement;
+  const dampingForce = -d * scrollVelocity;
   const acceleration = (springForce + dampingForce) / SPRING_M;
 
   scrollVelocity += acceleration * dt;
@@ -6852,12 +6897,8 @@ function updateSpringScroll(deltaMs) {
 
   // Velocity-damped inertia offset for organic flowing physical momentum
   let inertiaOffset = 0;
-  const inertiaMode = (window.customization && typeof window.customization.get === 'function')
-    ? (window.customization.get('lyrics.scroll_inertia_mode') || 'springy')
-    : 'springy';
-  if (inertiaMode !== 'off') {
-    const scale = inertiaMode === 'subtle' ? 0.007 : (inertiaMode === 'smooth' ? 0.011 : 0.016);
-    inertiaOffset = clamp(scrollVelocity * scale, -5.0, 5.0);
+  if (inertiaScale > 0) {
+    inertiaOffset = clamp(scrollVelocity * inertiaScale, -inertiaMax, inertiaMax);
   }
 
   const nextScroll = Math.max(0, currentScrollY + inertiaOffset);
@@ -7581,12 +7622,24 @@ function momentStarts(lines, plan) {
 // the glow work stays in CSS classes.
 // =========================================================
 function motionScaleFactor() {
+  let base = 1.0;
   switch (motionStyle) {
-    case 'subtle': return 0.55;
-    case 'lively': return 1.5;
-    case 'wild': return 2.1;
-    default: return 1.0; // auto
+    case 'subtle': base = 0.55; break;
+    case 'lively': base = 1.5; break;
+    case 'wild': base = 2.1; break;
+    default: base = 1.0; break;
   }
+  if (window.customization && typeof window.customization.get === 'function') {
+    const animStyle = window.customization.get('lyrics.main_animation_style') || 'apple_flow';
+    const intensityRaw = window.customization.get('lyrics.word_motion_intensity');
+    const intensity = (intensityRaw !== undefined && intensityRaw !== null) ? Number(intensityRaw) : 1.0;
+    let styleMult = 1.0;
+    if (animStyle === 'kinetic_bounce') styleMult = 1.35;
+    else if (animStyle === 'silk_glide') styleMult = 0.72;
+    else if (animStyle === 'minimal_fade') styleMult = 0.0;
+    return base * styleMult * (Number.isFinite(intensity) ? intensity : 1.0);
+  }
+  return base;
 }
 
 // The macro envelope of the song, as a multiplier on every motion. The backdrop

@@ -122,7 +122,10 @@
         lyricsOffsetX: 0,
         lyricsOffsetY: 0,
         lineGap: 28,
-        scrollInertiaMode: 'springy'
+        scrollInertiaMode: 'springy',
+        mainAnimationStyle: 'apple_flow',
+        syllableSettleMs: 520,
+        wordMotionIntensity: 1.0
       };
 
       this._initialized = false;
@@ -412,6 +415,9 @@
       this.options.chorusGlow = Boolean(getVal('chorusGlow', 'chorus_glow', this.options.chorusGlow));
 
       this.options.scrollInertiaMode = getVal('scrollInertiaMode', 'scroll_inertia_mode', this.options.scrollInertiaMode);
+      this.options.mainAnimationStyle = getVal('mainAnimationStyle', 'main_animation_style', this.options.mainAnimationStyle);
+      this.options.syllableSettleMs = Number(getVal('syllableSettleMs', 'syllable_settle_ms', this.options.syllableSettleMs));
+      this.options.wordMotionIntensity = Number(getVal('wordMotionIntensity', 'word_motion_intensity', this.options.wordMotionIntensity));
 
       this.options.alignment = getVal(
         'alignment',
@@ -470,6 +476,9 @@
       style.setProperty('--cust-lyrics-backing-style', this.options.backingVocalStyle);
       style.setProperty('--cust-lyrics-chorus-weight', String(this.options.chorusWeight));
       style.setProperty('--cust-scroll-inertia-mode', this.options.scrollInertiaMode);
+      style.setProperty('--cust-main-anim-style', this.options.mainAnimationStyle);
+      style.setProperty('--cust-syllable-settle-ms', `${this.options.syllableSettleMs}ms`);
+      style.setProperty('--cust-word-motion-intensity', String(this.options.wordMotionIntensity));
 
       // Variable font settings
       style.setProperty('--cust-lyrics-vf-weight-active', String(this.options.variableFontWeightActive));
@@ -531,8 +540,11 @@
         }
       }
 
+      const animStyle = this.options.mainAnimationStyle || 'apple_flow';
+      const motionMult = Number.isFinite(this.options.wordMotionIntensity) ? this.options.wordMotionIntensity : 1.0;
+
       // 1. Kinetic Expansion for sustained/held notes (>=400ms)
-      if (dur >= 400 && this.options.syllableStretchEnabled && typeof ms === 'number') {
+      if (dur >= 400 && this.options.syllableStretchEnabled && animStyle !== 'minimal_fade' && motionMult > 0 && typeof ms === 'number') {
         const sStart = sylDom.startTimeMs || 0;
         const sEnd = sylDom.endTimeMs || (sStart + dur);
         const progress = clamp((ms - sStart) / Math.max(1, sEnd - sStart), 0, 1);
@@ -545,7 +557,8 @@
           sylDom._isStretching = true;
 
           // Impactful, proportional expansion (1.10x to 1.20x) based on note sustain length (>=400ms)
-          const maxS = clamp(0.10 + ((dur - 400) / 1600) * 0.10, 0.10, 0.20);
+          const styleScale = animStyle === 'kinetic_bounce' ? 1.15 : (animStyle === 'silk_glide' ? 0.85 : 1.0);
+          const maxS = clamp((0.10 + ((dur - 400) / 1600) * 0.10) * styleScale * motionMult, 0.04, 0.24);
 
           // Smooth vocal attack envelope using gentler smoothstep S-curve (zero abrupt jerk at t=0)
           const attackDuration = Math.min(240, Math.max(130, dur * 0.24));
@@ -561,11 +574,12 @@
 
           const s = maxS * attack * breath * release;
 
-          // UNIFORM proportional scale: scale3d(1 + s, 1 + s, 1)
+          // UNIFORM proportional scale: compose cleanly above the 1.065 singing baseline
           if (el.style) {
             el.style.transformOrigin = isMultiSyllableWord ? 'left center' : 'center bottom';
             el.style.transition = 'none'; // frame-exact instantaneous tracking
-            const scaleVal = (1 + s).toFixed(4);
+            const baseScale = 1.065;
+            const scaleVal = (baseScale + s).toFixed(4);
             el.style.transform = `scale3d(${scaleVal}, ${scaleVal}, 1)`;
             if (typeof el.style.setProperty === 'function') {
               el.style.setProperty('--syllable-stretch', scaleVal);
@@ -589,7 +603,7 @@
       }
 
       // 2. Singing Impact Pop (Subtle optical swell, kept low profile for standalone syllables)
-      if (this.options.syllablePopEnabled && sylDom.state !== 'singing' && !sylDom._popped && !isMultiSyllableWord) {
+      if (this.options.syllablePopEnabled && animStyle !== 'minimal_fade' && animStyle !== 'silk_glide' && motionMult > 0 && sylDom.state !== 'singing' && !sylDom._popped && !isMultiSyllableWord) {
         if (sylDom._popTimer) {
           clearTimeout(sylDom._popTimer);
           sylDom._popTimer = null;
@@ -634,7 +648,8 @@
       sylDom._isStretching = false;
 
       if (el.style) {
-        el.style.transition = 'transform 0.35s cubic-bezier(0.22, 1, 0.36, 1)';
+        const settleMs = Math.max(150, Number(this.options.syllableSettleMs) || 520);
+        el.style.transition = `transform ${settleMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
         el.style.transform = '';
         if (typeof el.style.removeProperty === 'function') {
           el.style.removeProperty('--syllable-stretch');
@@ -644,55 +659,61 @@
           if (el && el.style) {
             el.style.transition = '';
           }
-        }, 360);
+        }, settleMs + 20);
       }
     }
 
-    _applyScrollSpring(el, className, scaleVal, durationMs) {
+    _applyScrollSpring(el, className, scaleVal, durationMs, delayMs = 0) {
       if (!el || !el.classList || typeof el.classList.add !== 'function') return;
       if (el._scrollCascadeTimer) {
         clearTimeout(el._scrollCascadeTimer);
         el._scrollCascadeTimer = null;
       }
       el.classList.remove('scroll-spring-active', 'scroll-spring-near');
-      el.classList.add(className);
-      if (el.style && typeof el.style.setProperty === 'function') {
-        el.style.setProperty('--scroll-cascade-scale', String(scaleVal));
+      if (el.style) {
+        if (typeof el.style.setProperty === 'function') {
+          el.style.setProperty('--scroll-cascade-scale', String(scaleVal));
+        }
+        el.style.animationDelay = delayMs > 0 ? `${delayMs}ms` : '';
       }
+      el.classList.add(className);
       el._scrollCascadeTimer = setTimeout(() => {
         el._scrollCascadeTimer = null;
         if (el && el.classList && typeof el.classList.remove === 'function') {
           el.classList.remove(className);
         }
-      }, durationMs);
+        if (el && el.style) {
+          el.style.animationDelay = '';
+        }
+      }, durationMs + delayMs + 30);
     }
 
     /**
-     * Applies fancy spring scroll animation with cascading inertia across the active
-     * line and neighboring lines when active lyric cluster changes.
+     * Applies fancy spring scroll animation with cascading inertia and staggered
+     * timing across the active line and all visible bottom lines.
      */
     triggerScrollCascade(activeIdx, lyricDom) {
       if (!lyricDom || lyricDom.length === 0 || typeof activeIdx !== 'number' || activeIdx < 0) return;
       if (this.options.scrollInertiaMode === 'off') return;
 
-      const intensity = this.options.scrollInertiaMode === 'subtle' ? 0.5 : (this.options.scrollInertiaMode === 'smooth' ? 0.75 : 1.0);
+      const mode = this.options.scrollInertiaMode || 'springy';
+      const intensity = mode === 'subtle' ? 0.40 : (mode === 'smooth' ? 0.72 : 1.15);
+      const staggerMs = mode === 'subtle' ? 20 : (mode === 'smooth' ? 30 : 40);
+      const maxFollowing = mode === 'subtle' ? 4 : (mode === 'smooth' ? 6 : 8);
 
-      // Active line: subtle inertia overshoot
+      // Active line: immediate weighted rise with elastic overshoot
       const activeLine = lyricDom[activeIdx];
       if (activeLine && activeLine.element) {
-        this._applyScrollSpring(activeLine.element, 'scroll-spring-active', intensity, 560);
+        this._applyScrollSpring(activeLine.element, 'scroll-spring-active', intensity, 620, 0);
       }
 
-      // Cascading lesser spring inertia to line +1 (~45%)
-      const nextLine1 = lyricDom[activeIdx + 1];
-      if (nextLine1 && nextLine1.element) {
-        this._applyScrollSpring(nextLine1.element, 'scroll-spring-near', intensity * 0.45, 490);
-      }
-
-      // Cascading lesser spring inertia to line +2 (~20%)
-      const nextLine2 = lyricDom[activeIdx + 2];
-      if (nextLine2 && nextLine2.element) {
-        this._applyScrollSpring(nextLine2.element, 'scroll-spring-near', intensity * 0.20, 490);
+      // Cascading staggered inertia wave across all visible bottom lines
+      for (let offset = 1; offset <= maxFollowing; offset++) {
+        const nextLine = lyricDom[activeIdx + offset];
+        if (!nextLine || !nextLine.element) break;
+        const falloff = Math.max(0.20, 1 - offset * 0.11);
+        const delayMs = offset * staggerMs;
+        this._applyScrollSpring(nextLine.element, 'scroll-spring-near', intensity * falloff, 580, delayMs);
       }
     }
 
@@ -1695,7 +1716,7 @@
     }
 
     _registerBuiltInTypes() {
-      // 1. Motes: Ethereal atmospheric stardust
+      // 1. Motes: Ethereal atmospheric stardust with soft corona + specular core
       this.registerParticleType('motes', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
@@ -1704,14 +1725,16 @@
           const alpha = p.alpha[i];
           if (alpha <= 0.005 || r <= 0.1) return;
 
-          const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
-          grad.addColorStop(0, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.95).toFixed(3)})`);
-          grad.addColorStop(0.4, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.45).toFixed(3)})`);
+          const haloR = r * 1.45;
+          const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+          grad.addColorStop(0, `rgba(255, 255, 255, ${(alpha * 0.92).toFixed(3)})`);
+          grad.addColorStop(0.28, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.65).toFixed(3)})`);
+          grad.addColorStop(0.62, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.18).toFixed(3)})`);
           grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
 
           ctx.fillStyle = grad;
           ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.arc(x, y, haloR, 0, Math.PI * 2);
           ctx.fill();
         },
         onBeat: (p, i, surge) => {
@@ -1719,7 +1742,7 @@
         }
       });
 
-      // 2. Stars: Cosmic starfield with 3D Z-warp
+      // 2. Stars: Cosmic starfield with tapered needle rays, soft halo & 3D Z-warp
       this.registerParticleType('stars', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
@@ -1733,20 +1756,51 @@
           ctx.translate(x, y);
           ctx.rotate(rot);
 
+          // Soft celestial aura
+          const haloR = r * 1.65;
+          const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloR);
+          halo.addColorStop(0, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.42).toFixed(3)})`);
+          halo.addColorStop(0.45, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.14).toFixed(3)})`);
+          halo.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
+          ctx.fillStyle = halo;
           ctx.beginPath();
-          ctx.moveTo(0, -r);
-          ctx.quadraticCurveTo(0, 0, r * 0.25, 0);
-          ctx.quadraticCurveTo(0, 0, 0, r);
-          ctx.quadraticCurveTo(0, 0, -r * 0.25, 0);
-          ctx.quadraticCurveTo(0, 0, 0, -r);
-          ctx.closePath();
+          ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+          ctx.fill();
 
-          ctx.fillStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.85).toFixed(3)})`;
+          // Needle-tapered 4-point starlight rays with radial fade
+          const rayW = Math.max(0.45, r * 0.13);
+          const rayGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 1.15);
+          rayGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96).toFixed(3)})`);
+          rayGrad.addColorStop(0.45, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.65).toFixed(3)})`);
+          rayGrad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
+          ctx.fillStyle = rayGrad;
+
+          ctx.beginPath();
+          ctx.moveTo(0, -r * 1.15);
+          ctx.quadraticCurveTo(0, 0, rayW, 0);
+          ctx.quadraticCurveTo(0, 0, 0, r * 1.15);
+          ctx.quadraticCurveTo(0, 0, -rayW, 0);
+          ctx.quadraticCurveTo(0, 0, 0, -r * 1.15);
+          ctx.closePath();
           ctx.fill();
 
           ctx.beginPath();
-          ctx.arc(0, 0, Math.max(0.6, r * 0.15), 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.95).toFixed(3)})`;
+          ctx.moveTo(-r * 1.15, 0);
+          ctx.quadraticCurveTo(0, 0, 0, rayW);
+          ctx.quadraticCurveTo(0, 0, r * 1.15, 0);
+          ctx.quadraticCurveTo(0, 0, 0, -rayW);
+          ctx.quadraticCurveTo(0, 0, -r * 1.15, 0);
+          ctx.closePath();
+          ctx.fill();
+
+          // Soft pinpoint core
+          const coreR = Math.max(0.6, r * 0.22);
+          const core = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+          core.addColorStop(0, `rgba(255, 255, 255, ${(alpha * 0.98).toFixed(3)})`);
+          core.addColorStop(1, `rgba(255, 255, 255, 0)`);
+          ctx.fillStyle = core;
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.restore();
@@ -1764,19 +1818,17 @@
           const x = p.x[i];
           const y = p.y[i];
           const progress = clamp(p.life[i] / p.maxLife[i], 0, 1);
-          // Quadratic ease-out expansion: rapid initial propagation easing into gentle dissipation
           const easeOut = 1 - Math.pow(1 - progress, 2);
           const currentRadius = p.size[i] * (0.25 + easeOut * 1.85);
 
-          // Delicate cubic fade-out envelope
           const envelope = Math.sin(progress * Math.PI) * Math.pow(1 - progress, 0.6);
           const alpha = p.alpha[i] * envelope * 0.45;
           if (alpha <= 0.003 || currentRadius <= 1) return;
 
           ctx.save();
 
-          // Outer primary wave ring with soft feathered stroke
-          ctx.lineWidth = Math.max(0.6, 1.8 * (1 - progress * 0.7));
+          // Soft feathered wave band
+          ctx.lineWidth = Math.max(0.6, 2.0 * (1 - progress * 0.65));
           ctx.strokeStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(x, y, currentRadius, 0, Math.PI * 2);
@@ -1813,75 +1865,81 @@
         }
       });
 
-      // 4. Bokeh: Soft out-of-focus optical circles
+      // 4. Bokeh: True out-of-focus optical lens discs with feathered rim caustics
       this.registerParticleType('bokeh', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const r = p.size[i] * 1.5;
-          const alpha = p.alpha[i] * 0.45;
+          const r = p.size[i] * 1.6;
+          const alpha = p.alpha[i] * 0.48;
           if (alpha <= 0.005 || r <= 1) return;
 
-          ctx.save();
-          ctx.fillStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
+          const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+          grad.addColorStop(0, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.16).toFixed(3)})`);
+          grad.addColorStop(0.55, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.34).toFixed(3)})`);
+          grad.addColorStop(0.78, `rgba(255, 255, 255, ${(alpha * 0.38).toFixed(3)})`);
+          grad.addColorStop(0.90, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.22).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
+
+          ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.arc(x, y, r, 0, Math.PI * 2);
           ctx.fill();
-
-          ctx.lineWidth = 1.0;
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.6).toFixed(3)})`;
-          ctx.stroke();
-          ctx.restore();
         },
         onBeat: (p, i, surge) => {
           p.beatVy[i] -= 0.1 * surge;
         }
       });
 
-      // 5. Fireflies: Organic wandering drift gravitating toward active lyrics
+      // 5. Fireflies: Organic bioluminescent wanderers with warm incandescent core
       this.registerParticleType('fireflies', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const r = p.size[i] * 0.8;
-          // Bio-luminescent breathing swell
-          const pulse = 0.65 + 0.35 * Math.sin(p.life[i] * 0.005 + p.param1[i]);
+          const r = p.size[i] * 0.85;
+          const pulse = 0.60 + 0.40 * Math.sin(p.life[i] * 0.0055 + p.param1[i]);
           const alpha = p.alpha[i] * pulse;
           if (alpha <= 0.005 || r <= 0.2) return;
 
-          const grad = ctx.createRadialGradient(x, y, 0, x, y, r * 2.2);
-          grad.addColorStop(0, `rgba(255, 250, 210, ${(alpha * 0.95).toFixed(3)})`);
-          grad.addColorStop(0.35, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.55).toFixed(3)})`);
+          const glowR = r * 2.6;
+          const grad = ctx.createRadialGradient(x, y, 0, x, y, glowR);
+          grad.addColorStop(0, `rgba(255, 252, 220, ${(alpha * 0.96).toFixed(3)})`);
+          grad.addColorStop(0.22, `rgba(255, 235, 140, ${(alpha * 0.72).toFixed(3)})`);
+          grad.addColorStop(0.55, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.28).toFixed(3)})`);
           grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
 
           ctx.fillStyle = grad;
           ctx.beginPath();
-          ctx.arc(x, y, r * 2.2, 0, Math.PI * 2);
+          ctx.arc(x, y, glowR, 0, Math.PI * 2);
           ctx.fill();
         },
         onBeat: (p, i, surge) => {
-          // Fireflies scatter playfully on beat
           const angle = Math.random() * Math.PI * 2;
           p.beatVx[i] += Math.cos(angle) * 0.35 * surge;
           p.beatVy[i] += Math.sin(angle) * 0.35 * surge;
         }
       });
 
-      // 6. Vinyl: Vintage analog record micro-streaks and dust
+      // 6. Vinyl: Subtle analog micro-groove arc glints and dust motes
       this.registerParticleType('vinyl', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const alpha = p.alpha[i] * 0.7;
+          const alpha = p.alpha[i] * 0.55;
           if (alpha <= 0.005) return;
 
           ctx.save();
           ctx.translate(x, y);
           ctx.rotate(p.rot[i]);
 
-          ctx.fillStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
-          // Thin streak resembling micro-groove dust
-          ctx.fillRect(-p.size[i] * 0.5, -0.5, p.size[i], 1.0);
+          const arcR = Math.max(6, p.size[i] * 1.4);
+          ctx.lineCap = 'round';
+          ctx.lineWidth = 0.85;
+          ctx.strokeStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, arcR, -0.35, 0.35);
+          ctx.stroke();
+
           ctx.restore();
         },
         onBeat: (p, i, surge) => {

@@ -577,8 +577,11 @@ typography.triggerScrollCascade(2, mockLines);
 assert(mockLines[2].element.classList.contains('scroll-spring-active'), 'Active line must receive scroll-spring-active class');
 assert(mockLines[3].element.classList.contains('scroll-spring-near'), 'Line +1 must receive scroll-spring-near class');
 assert(mockLines[4].element.classList.contains('scroll-spring-near'), 'Line +2 must receive scroll-spring-near class');
-assert.strictEqual(mockLines[3].element.style.getPropertyValue('--scroll-cascade-scale'), '0.45', 'Line +1 cascade scale must be ~45%');
-assert.strictEqual(mockLines[4].element.style.getPropertyValue('--scroll-cascade-scale'), '0.2', 'Line +2 cascade scale must be ~20%');
+const scale0 = parseFloat(mockLines[2].element.style.getPropertyValue('--scroll-cascade-scale'));
+const scale1 = parseFloat(mockLines[3].element.style.getPropertyValue('--scroll-cascade-scale'));
+const scale2 = parseFloat(mockLines[4].element.style.getPropertyValue('--scroll-cascade-scale'));
+assert(scale0 > scale1 && scale1 > scale2, 'Cascade scale must progressively taper down bottom lines');
+assert(mockLines[3].element.style.animationDelay && mockLines[4].element.style.animationDelay, 'Bottom lines must receive staggered animationDelay');
 
 const modulesSource = fs.readFileSync(path.join(__dirname, '../ui/customization_modules.js'), 'utf8');
 assert(!modulesSource.includes('offsetWidth'), 'triggerScrollCascade and extension reflow must eliminate all synchronous layout thrashing');

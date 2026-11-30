@@ -1572,8 +1572,9 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 
   text-shadow:
     0 0 3px #ffffff,
-    0 0 8px rgba(255, 255, 255, 0.85);
-  transition: text-shadow 0.5s var(--ease-fluid);
+    0 0 8px rgba(255, 255, 255, 0.85),
+    0 0 22px rgba(255, 255, 255, 0.25);
+  transition: text-shadow var(--cust-syllable-settle-ms, 520ms) var(--ease-fluid);
 }
 
 /* Future syllables: strictly hidden to eliminate start-of-word leaks */
@@ -1623,8 +1624,9 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 
 .line.is-chorus.is-active .syllable.passed .syllable-highlight {
   text-shadow:
-    0 0 8px rgba(255, 255, 255, 0.42),
-    0 0 26px rgba(255, 255, 255, 0.2);
+    0 0 4px rgba(255, 255, 255, 0.72),
+    0 0 14px rgba(255, 255, 255, 0.52),
+    0 0 28px rgba(255, 255, 255, 0.26);
 }
 
 /* Backing vocals drift slightly out of phase, so duets read as two voices. */
@@ -1653,11 +1655,12 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
   animation: none;
 }
 
-/* Settled bloom for words already sung on the live line. */
+/* Settled bloom for words already sung on the live line (consistent 3-layer stack). */
 .line.is-active .syllable.passed .syllable-highlight {
   text-shadow:
-    0 0 6px rgba(255, 255, 255, 0.32),
-    0 0 20px rgba(255, 255, 255, 0.15);
+    0 0 4px rgba(255, 255, 255, 0.65),
+    0 0 12px rgba(255, 255, 255, 0.45),
+    0 0 26px rgba(255, 255, 255, 0.22);
 }
 
 /* Full bloom on the syllable being sung right now. */
@@ -1682,8 +1685,9 @@ body.line-sync .line.is-active .syllable .syllable-highlight {
   -webkit-mask-image: none;
   mask-image: none;
   text-shadow:
-    0 0 6px rgba(255, 255, 255, 0.32),
-    0 0 20px rgba(255, 255, 255, 0.15);
+    0 0 4px rgba(255, 255, 255, 0.65),
+    0 0 12px rgba(255, 255, 255, 0.45),
+    0 0 26px rgba(255, 255, 255, 0.22);
 }
 body.line-sync .line.is-active .syllable .syllable-base {
   color: rgba(255, 255, 255, 0.42);
@@ -1696,7 +1700,10 @@ body.line-sync .line.is-active .syllable .syllable-base {
   visibility: visible !important;
   -webkit-mask-image: none;
   mask-image: none;
-  text-shadow: 0 0 4px rgba(255, 255, 255, 0.15);
+  text-shadow:
+    0 0 3px rgba(255, 255, 255, 0.20),
+    0 0 8px rgba(255, 255, 255, 0.08),
+    0 0 18px rgba(255, 255, 255, 0);
 }
 
 /* =========================================================

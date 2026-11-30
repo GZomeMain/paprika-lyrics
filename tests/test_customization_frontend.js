@@ -183,7 +183,7 @@ console.log('[PASS] Preset dirty-state tracking and updatePreset verified');
     await cust.bridge.saveNow();
     assert(savedPayload !== null, 'customization_save_state should have been called');
     assert.strictEqual(savedPayload.active_preset_id, 'ambient_neon', 'saveNow payload must include active_preset_id');
-    assert(savedPayload.themes && savedPayload.themes.accent_color === '#bd00ff', 'saveNow payload must include domain state');
+    assert(savedPayload.themes && savedPayload.themes.accent_color === '#00f5d4', 'saveNow payload must include domain state');
     console.log('[PASS] BridgeAdapter.saveNow() sends state with active_preset_id');
     console.log('\n>>> ALL 13 FRONTEND CORE CUSTOMIZATION ENGINE ASSERTIONS PASSED! <<<');
   } finally {

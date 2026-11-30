@@ -832,6 +832,36 @@ class CustomizationRegistry:
                 css_var="--cust-scroll-inertia-mode",
                 tags=["typography", "animation", "motion"],
             ),
+            OptionSpec(
+                domain="lyrics",
+                name="main_animation_style",
+                type=OptionType.ENUM,
+                default="apple_flow",
+                enum_values=["apple_flow", "kinetic_bounce", "silk_glide", "minimal_fade"],
+                description="Overall character of the main lyric word and syllable animation",
+                css_var="--cust-main-anim-style",
+                tags=["typography", "animation", "motion"],
+            ),
+            OptionSpec(
+                domain="lyrics",
+                name="syllable_settle_ms",
+                type=OptionType.INT,
+                default=520,
+                bounds=(150, 1200),
+                description="Duration in ms for sung words and syllables to smoothly de-magnify and settle",
+                css_var="--cust-syllable-settle-ms",
+                tags=["typography", "animation", "motion"],
+            ),
+            OptionSpec(
+                domain="lyrics",
+                name="word_motion_intensity",
+                type=OptionType.FLOAT,
+                default=1.0,
+                bounds=(0.0, 2.0),
+                description="Multiplier for per-word and per-syllable kinetic motion amplitude",
+                css_var="--cust-word-motion-intensity",
+                tags=["typography", "animation", "motion"],
+            ),
         ]
         for opt in lyrics_opts:
             self.register_option(opt)
@@ -1286,15 +1316,16 @@ class CustomizationRegistry:
         min_state["lyrics"].update({
             "font_size_scale": 1.0,
             "font_weight": 500,
-            "active_scale": 1.02,
+            "active_scale": 1.03,
             "active_glow": 0.0,
-            "line_gap": 14.0,
+            "line_gap": 18.0,
+            "main_animation_style": "minimal_fade",
         })
         min_state["visuals"].update({
             "particle_type": "none",
             "particle_count": 0,
-            "background_blur": 0.0,
-            "background_dim": 0.6,
+            "background_blur": 28.0,
+            "background_dim": 0.65,
         })
         min_state["reactive"].update({
             "pulse_strength": 0.2,
@@ -1302,8 +1333,10 @@ class CustomizationRegistry:
             "spring_damping": 0.9,
         })
         min_state["layout"].update({
+            "lyrics_dock": "left",
             "lyrics_alignment": "left",
-            "show_album_art": False,
+            "show_album_art": True,
+            "artwork_shape": "rounded",
             "artwork_spin_enabled": False,
         })
         min_state["themes"].update({
@@ -1325,33 +1358,42 @@ class CustomizationRegistry:
         # 3. Cyberpunk
         cyber_state = copy.deepcopy(defaults)
         cyber_state["lyrics"].update({
-            "font_size_scale": 1.15,
-            "font_weight": 800,
+            "font_size_scale": 1.02,
+            "font_weight": 700,
             "active_scale": 1.15,
-            "active_glow": 25.0,
+            "active_glow": 18.0,
             "active_glow_color": "#00ffcc",
-            "bevel_effect": True,
-            "letter_spacing": 1.5,
+            "bevel_effect": False,
+            "letter_spacing": 0.6,
+            "line_gap": 20.0,
+            "syllable_pop_enabled": True,
+            "main_animation_style": "kinetic_bounce",
         })
         cyber_state["visuals"].update({
             "particle_type": "stars",
             "particle_count": 120,
-            "particle_speed": 2.0,
-            "particle_color": "#ff0055",
-            "particle_opacity": 0.85,
+            "particle_speed": 1.15,
+            "particle_size": 4.5,
+            "particle_color": "#00ffcc",
+            "particle_opacity": 0.65,
+            "background_blur": 32.0,
         })
         cyber_state["reactive"].update({
             "pulse_strength": 1.8,
-            "response_action": "chromatic",
+            "response_action": "glow",
             "target_controls": True,
-            "spring_damping": 0.5,
+            "spring_damping": 0.68,
+            "sync_motion_mode": "synchronized",
         })
         cyber_state["layout"].update({
+            "lyrics_dock": "left",
+            "lyrics_alignment": "left",
+            "artwork_shape": "squircle",
             "artwork_spin_enabled": False,
         })
         cyber_state["themes"].update({
             "accent_color": "#00ffcc",
-            "glow_tint": "#ff0055",
+            "glow_tint": "#b400ff",
             "background_tint": "#080812",
             "color_mode": "custom",
             "theme_bg_tint": "rgba(180, 0, 255, 0.28)",
@@ -1360,7 +1402,7 @@ class CustomizationRegistry:
             Preset(
                 id="cyberpunk",
                 name="Cyberpunk",
-                description="Neon-drenched high contrast with chromatic bursts and energetic star particles",
+                description="Neon-drenched high contrast with crisp cyan highlights and starfield particles",
                 builtin=True,
                 author="Paprika",
                 state=cyber_state,
@@ -1370,19 +1412,22 @@ class CustomizationRegistry:
         # 4. Ambient Neon
         ambient_state = copy.deepcopy(defaults)
         ambient_state["lyrics"].update({
-            "font_size_scale": 1.05,
+            "font_size_scale": 1.02,
             "font_weight": 600,
-            "active_scale": 1.1,
-            "active_glow": 20.0,
-            "active_glow_color": "#bd00ff",
+            "active_scale": 1.06,
+            "active_glow": 16.0,
+            "active_glow_color": "rgba(0, 245, 212, 0.65)",
             "line_gap": 22.0,
+            "main_animation_style": "silk_glide",
+            "syllable_settle_ms": 680,
         })
         ambient_state["visuals"].update({
             "particle_type": "bokeh",
-            "particle_count": 45,
-            "particle_speed": 0.7,
-            "particle_size": 12.0,
-            "particle_color": "rgba(189, 0, 255, 0.45)",
+            "particle_count": 38,
+            "particle_speed": 0.55,
+            "particle_size": 11.0,
+            "particle_color": "rgba(0, 245, 212, 0.38)",
+            "particle_opacity": 0.60,
             "background_blur": 35.0,
         })
         ambient_state["reactive"].update({
@@ -1391,11 +1436,14 @@ class CustomizationRegistry:
             "spring_damping": 0.8,
         })
         ambient_state["layout"].update({
+            "lyrics_dock": "left",
+            "lyrics_alignment": "left",
+            "artwork_shape": "squircle",
             "artwork_spin_enabled": False,
         })
         ambient_state["themes"].update({
-            "accent_color": "#bd00ff",
-            "glow_tint": "#7000ff",
+            "accent_color": "#00f5d4",
+            "glow_tint": "#00bbf9",
             "color_mode": "artwork_adaptive",
             "theme_bg_tint": "rgba(0, 245, 210, 0.25)",
         })
@@ -1403,7 +1451,7 @@ class CustomizationRegistry:
             Preset(
                 id="ambient_neon",
                 name="Ambient Neon",
-                description="Lush, dreamy glow with floating bokeh particles and fluid spring dynamics",
+                description="Lush, dreamy glow with floating optical bokeh and fluid spring dynamics",
                 builtin=True,
                 author="Paprika",
                 state=ambient_state,
@@ -1413,34 +1461,37 @@ class CustomizationRegistry:
         # 5. Kinetic Karaoke
         karaoke_state = copy.deepcopy(defaults)
         karaoke_state["lyrics"].update({
-            "font_size_scale": 1.25,
-            "font_weight": 800,
+            "font_size_scale": 0.96,
+            "font_weight": 700,
             "active_scale": 1.25,
-            "active_glow": 15.0,
-            "active_glow_color": "#ffbb00",
+            "active_glow": 14.0,
+            "active_glow_color": "#ff6b9d",
             "line_gap": 24.0,
+            "main_animation_style": "kinetic_bounce",
         })
         karaoke_state["visuals"].update({
             "particle_type": "ripples",
-            "particle_count": 80,
-            "particle_speed": 1.4,
-            "particle_color": "#ffbb00",
+            "particle_count": 42,
+            "particle_speed": 1.1,
+            "particle_color": "#ff6b9d",
+            "particle_opacity": 0.55,
         })
         karaoke_state["reactive"].update({
             "pulse_strength": 2.2,
             "response_action": "scale",
             "target_album_art": True,
             "target_lyrics_active": True,
-            "spring_damping": 0.6,
+            "spring_damping": 0.65,
             "sync_motion_mode": "synchronized",
         })
         karaoke_state["layout"].update({
+            "lyrics_dock": "center",
             "lyrics_alignment": "center",
             "artwork_spin_enabled": False,
         })
         karaoke_state["themes"].update({
-            "accent_color": "#ffbb00",
-            "glow_tint": "#ff5500",
+            "accent_color": "#ff4d8d",
+            "glow_tint": "#ff85b3",
             "color_mode": "vibrant",
             "theme_bg_tint": "rgba(255, 50, 130, 0.22)",
         })
@@ -1448,7 +1499,7 @@ class CustomizationRegistry:
             Preset(
                 id="kinetic_karaoke",
                 name="Kinetic Karaoke",
-                description="Energetic, punchy lyrics scaling and heavy beat synchronization for singing along",
+                description="Centered sing-along stage with energetic active scaling and beat-synced ripples",
                 builtin=True,
                 author="Paprika",
                 state=karaoke_state,
@@ -1460,12 +1511,13 @@ class CustomizationRegistry:
         oled_state["lyrics"].update({
             "font_size_scale": 1.0,
             "font_weight": 600,
-            "active_scale": 1.05,
-            "active_glow": 6.0,
-            "active_glow_color": "rgba(255, 255, 255, 0.4)",
+            "active_scale": 1.04,
+            "active_glow": 8.0,
+            "active_glow_color": "rgba(255, 255, 255, 0.45)",
             "variable_font_weight_active": 700,
             "variable_font_width_active": 100,
-            "line_gap": 16.0,
+            "line_gap": 18.0,
+            "main_animation_style": "silk_glide",
         })
         oled_state["visuals"].update({
             "particle_type": "none",
@@ -1480,6 +1532,8 @@ class CustomizationRegistry:
             "spring_damping": 0.85,
         })
         oled_state["layout"].update({
+            "lyrics_dock": "left",
+            "lyrics_alignment": "left",
             "artwork_mode": "card",
             "artwork_shape": "squircle",
             "artwork_spin_enabled": False,
@@ -1505,23 +1559,25 @@ class CustomizationRegistry:
         # 7. Apple Classical
         classical_state = copy.deepcopy(defaults)
         classical_state["lyrics"].update({
-            "font_size_scale": 1.05,
+            "font_size_scale": 1.02,
             "font_weight": 500,
-            "active_scale": 1.04,
-            "active_glow": 8.0,
-            "active_glow_color": "rgba(212, 175, 55, 0.5)",
+            "active_scale": 1.05,
+            "active_glow": 10.0,
+            "active_glow_color": "rgba(230, 195, 110, 0.55)",
             "adlib_font_style": "italic",
             "variable_font_weight_active": 600,
             "variable_font_width_active": 105,
-            "line_gap": 20.0,
+            "line_gap": 22.0,
+            "main_animation_style": "silk_glide",
+            "syllable_settle_ms": 680,
         })
         classical_state["visuals"].update({
             "particle_type": "bokeh",
-            "particle_count": 30,
-            "particle_speed": 0.5,
-            "particle_size": 8.0,
-            "particle_color": "rgba(212, 175, 55, 0.3)",
-            "background_blur": 40.0,
+            "particle_count": 26,
+            "particle_speed": 0.45,
+            "particle_size": 9.0,
+            "particle_color": "rgba(225, 175, 90, 0.35)",
+            "background_blur": 42.0,
             "aurora_mesh_enabled": True,
         })
         classical_state["reactive"].update({
@@ -1531,6 +1587,7 @@ class CustomizationRegistry:
             "sync_motion_mode": "subtle",
         })
         classical_state["layout"].update({
+            "lyrics_dock": "center",
             "lyrics_alignment": "center",
             "artwork_shape": "squircle",
             "artwork_mode": "card",
@@ -1547,7 +1604,7 @@ class CustomizationRegistry:
             Preset(
                 id="apple_classical",
                 name="Apple Classical",
-                description="Refined editorial typography, warm gold accents, and serene ambient dynamics",
+                description="Refined centered editorial typography, warm gold accents, and serene ambient dynamics",
                 builtin=True,
                 author="Paprika",
                 state=classical_state,
@@ -1557,33 +1614,39 @@ class CustomizationRegistry:
         # 8. Retro Arcade
         arcade_state = copy.deepcopy(defaults)
         arcade_state["lyrics"].update({
-            "font_size_scale": 1.18,
-            "font_weight": 800,
-            "active_scale": 1.18,
-            "active_glow": 20.0,
+            "font_size_scale": 1.04,
+            "font_weight": 700,
+            "active_scale": 1.08,
+            "active_glow": 16.0,
             "active_glow_color": "#00f0ff",
             "bevel_effect": True,
             "syllable_pop_enabled": True,
-            "variable_font_weight_active": 850,
-            "variable_font_width_active": 125,
-            "line_gap": 22.0,
+            "variable_font_weight_active": 780,
+            "variable_font_width_active": 108,
+            "line_gap": 20.0,
+            "main_animation_style": "kinetic_bounce",
         })
         arcade_state["visuals"].update({
             "particle_type": "stars",
-            "particle_count": 140,
-            "particle_speed": 2.2,
+            "particle_count": 75,
+            "particle_speed": 1.15,
+            "particle_size": 4.0,
             "particle_color": "#00f0ff",
+            "particle_opacity": 0.72,
+            "background_blur": 30.0,
             "aurora_mesh_enabled": True,
             "visualizer_ribbon_enabled": True,
         })
         arcade_state["reactive"].update({
             "pulse_strength": 1.9,
-            "response_action": "all",
+            "response_action": "glow",
             "target_controls": True,
-            "spring_damping": 0.55,
+            "spring_damping": 0.65,
             "sync_motion_mode": "synchronized",
         })
         arcade_state["layout"].update({
+            "lyrics_dock": "left",
+            "lyrics_alignment": "left",
             "artwork_shape": "vinyl",
             "artwork_mode": "vinyl",
             "artwork_spin_enabled": False,
@@ -1599,7 +1662,7 @@ class CustomizationRegistry:
             Preset(
                 id="retro_arcade",
                 name="Retro Arcade",
-                description="Electrifying arcade nostalgia with starfield bursts, spinning vinyl art, and audio visualizer ribbon",
+                description="Electric synthwave palette with starfield bursts, vinyl art, and visualizer ribbon",
                 builtin=True,
                 author="Paprika",
                 state=arcade_state,
