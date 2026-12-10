@@ -19,16 +19,19 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 SCHEMA_VERSION = 1
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _COLOR_HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_COLOR_NUM_TOKEN_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|deg|rad|grad|turn)?$")
+_PRESET_SEQ = 0
 _COLOR_FUNC_RE = re.compile(r"^(rgba?|hsla?)\s*\([^\)]+\)$", re.IGNORECASE)
 _NAMED_COLORS = {
     "transparent", "currentcolor", "inherit", "black", "white", "red", "green", "blue",
@@ -58,7 +61,7 @@ def is_valid_color(value: Any) -> bool:
     m = re.match(r"^(rgba?|hsla?)\s*\((.+)\)$", val)
     if m:
         parts = [p for p in re.split(r"[\s,/]+", m.group(2).strip()) if p]
-        if len(parts) in (3, 4):
+        if len(parts) in (3, 4) and all(p == "none" or _COLOR_NUM_TOKEN_RE.match(p) for p in parts):
             return True
     return False
 
@@ -155,16 +158,26 @@ class Preset:
 
     @classmethod
     def from_dict(cls, data: dict) -> Preset:
+        now = time.time()
+        raw_created = data.get("created_at", now)
+        raw_updated = data.get("updated_at", now)
+        raw_version = data.get("version", SCHEMA_VERSION)
+        if raw_created is None or isinstance(raw_created, bool):
+            raise ValueError("Invalid created_at value in preset.")
+        if raw_updated is None or isinstance(raw_updated, bool):
+            raise ValueError("Invalid updated_at value in preset.")
+        if raw_version is None or isinstance(raw_version, bool):
+            raise ValueError("Invalid version value in preset.")
         return cls(
-            id=str(data.get("id", "")),
-            name=str(data.get("name", "Untitled Preset")),
-            description=str(data.get("description", "")),
+            id=str(data.get("id") or ""),
+            name=str(data.get("name") or "Untitled Preset"),
+            description=str(data.get("description") or ""),
             builtin=bool(data.get("builtin", False)),
-            created_at=float(data.get("created_at", time.time())),
-            updated_at=float(data.get("updated_at", time.time())),
-            author=str(data.get("author", "user")),
-            state=copy.deepcopy(data.get("state", {})),
-            version=int(data.get("version", SCHEMA_VERSION)),
+            created_at=float(raw_created),
+            updated_at=float(raw_updated),
+            author=str(data.get("author") or "user"),
+            state=copy.deepcopy(data.get("state") if isinstance(data.get("state"), dict) else {}),
+            version=int(raw_version),
         )
 
 
@@ -273,64 +286,66 @@ class CustomizationRegistry:
                     coerced = value.strip().lower() in ("true", "1", "yes", "on")
                 else:
                     coerced = bool(value)
-                return True, coerced, None
 
             elif opt_type == OptionType.INT:
-                if isinstance(value, (int, float, str)):
-                    coerced = int(round(float(value)))
-                else:
+                if isinstance(value, bool) or not isinstance(value, (int, float, str)):
                     return False, spec.default, f"Expected int for {spec.domain}.{spec.name}, got {type(value).__name__}"
+                fval = float(value)
+                if not math.isfinite(fval):
+                    return False, spec.default, f"Non-finite int value for {spec.domain}.{spec.name}: {value}"
+                coerced = int(round(fval))
                 if spec.bounds:
                     min_val, max_val = int(spec.bounds[0]), int(spec.bounds[1])
                     if clamp_bounds:
                         coerced = max(min_val, min(max_val, coerced))
                     elif coerced < min_val or coerced > max_val:
                         return False, spec.default, f"{spec.domain}.{spec.name} ({coerced}) out of bounds [{min_val}, {max_val}]"
-                return True, coerced, None
 
             elif opt_type == OptionType.FLOAT:
-                if isinstance(value, (int, float, str)):
-                    coerced = float(value)
-                else:
+                if isinstance(value, bool) or not isinstance(value, (int, float, str)):
                     return False, spec.default, f"Expected float for {spec.domain}.{spec.name}, got {type(value).__name__}"
+                coerced = float(value)
+                if not math.isfinite(coerced):
+                    return False, spec.default, f"Non-finite float value for {spec.domain}.{spec.name}: {value}"
                 if spec.bounds:
                     min_val, max_val = float(spec.bounds[0]), float(spec.bounds[1])
                     if clamp_bounds:
                         coerced = max(min_val, min(max_val, coerced))
                     elif coerced < min_val or coerced > max_val:
                         return False, spec.default, f"{spec.domain}.{spec.name} ({coerced}) out of bounds [{min_val}, {max_val}]"
-                return True, coerced, None
 
             elif opt_type == OptionType.COLOR:
                 if not isinstance(value, str):
                     return False, spec.default, f"Expected string for color {spec.domain}.{spec.name}"
-                if is_valid_color(value):
-                    return True, value.strip(), None
-                return False, spec.default, f"Invalid color format for {spec.domain}.{spec.name}: '{value}'"
+                if not is_valid_color(value):
+                    return False, spec.default, f"Invalid color format for {spec.domain}.{spec.name}: '{value}'"
+                coerced = value.strip()
 
             elif opt_type == OptionType.ENUM:
                 val_str = str(value)
-                if spec.enum_values and val_str in [str(e) for e in spec.enum_values]:
-                    return True, val_str, None
-                return False, spec.default, f"Invalid enum value '{value}' for {spec.domain}.{spec.name}; allowed: {spec.enum_values}"
+                if not (spec.enum_values and val_str in [str(e) for e in spec.enum_values]):
+                    return False, spec.default, f"Invalid enum value '{value}' for {spec.domain}.{spec.name}; allowed: {spec.enum_values}"
+                coerced = val_str
 
             elif opt_type == OptionType.STRING:
                 coerced = str(value) if value is not None else ""
-                if spec.validator and not spec.validator(coerced):
-                    return False, spec.default, f"Custom validation failed for {spec.domain}.{spec.name}"
-                return True, coerced, None
 
             elif opt_type == OptionType.LIST:
-                if isinstance(value, list):
-                    return True, list(value), None
-                return False, spec.default, f"Expected list for {spec.domain}.{spec.name}"
+                if not isinstance(value, list):
+                    return False, spec.default, f"Expected list for {spec.domain}.{spec.name}"
+                coerced = copy.deepcopy(value)
 
             elif opt_type == OptionType.DICT:
-                if isinstance(value, dict):
-                    return True, dict(value), None
-                return False, spec.default, f"Expected dict for {spec.domain}.{spec.name}"
+                if not isinstance(value, dict):
+                    return False, spec.default, f"Expected dict for {spec.domain}.{spec.name}"
+                coerced = copy.deepcopy(value)
 
-            return True, value, None
+            else:
+                coerced = value
+
+            if spec.validator and not spec.validator(coerced):
+                return False, spec.default, f"Custom validation failed for {spec.domain}.{spec.name}"
+            return True, coerced, None
 
         except Exception as exc:
             return False, spec.default, f"Validation exception for {spec.domain}.{spec.name}: {exc}"
@@ -480,13 +495,21 @@ class CustomizationRegistry:
         """
         Creates and validates a new user Preset object.
         """
+        global _PRESET_SEQ
         clean_name = (name or "").strip() or "Untitled Preset"
         base_slug = slugify(clean_name)
-        pid = preset_id or f"user_{base_slug}_{int(time.time())}"
+        if preset_id:
+            pid = preset_id
+        else:
+            _PRESET_SEQ += 1
+            pid = f"user_{base_slug}_{int(time.time())}_{_PRESET_SEQ}"
 
         # Ensure ID doesn't collide with builtins
         if pid in self._builtin_presets:
             pid = f"user_{pid}"
+        while pid in self._builtin_presets:
+            _PRESET_SEQ += 1
+            pid = f"user_{base_slug}_{int(time.time())}_{_PRESET_SEQ}"
 
         _, clean_state, _ = self.validate_state(state, allow_partial=True, clamp_bounds=True)
 
@@ -543,18 +566,25 @@ class CustomizationRegistry:
 
         # Check for envelope format
         if "preset" in data and isinstance(data["preset"], dict):
-            incoming_ver = int(data.get("schema_version", 0))
+            raw_ver = data.get("schema_version", 0)
             raw_preset = data["preset"]
         else:
-            incoming_ver = int(data.get("version", data.get("schema_version", 0)))
+            raw_ver = data.get("version", data.get("schema_version", 0))
             raw_preset = data
+
+        if raw_ver is None or isinstance(raw_ver, bool):
+            raise ValueError("Invalid schema_version in preset payload.")
+        try:
+            incoming_ver = int(raw_ver)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid schema_version in preset payload: {raw_ver!r}") from exc
 
         # Run migration if payload is older
         migrated = self.migrate_preset(raw_preset, incoming_ver)
 
         # Validate structure
-        name = str(migrated.get("name", "")).strip() or "Imported Preset"
-        description = str(migrated.get("description", ""))
+        name = str(migrated.get("name") or "").strip() or "Imported Preset"
+        description = str(migrated.get("description") or "")
         state_dict = migrated.get("state", {})
         if not isinstance(state_dict, dict):
             state_dict = {}
@@ -563,19 +593,32 @@ class CustomizationRegistry:
         _, clean_state, _ = self.validate_state(state_dict, allow_partial=True, clamp_bounds=True)
 
         # Generate unique user preset id
-        base_id = str(migrated.get("id", "")).strip()
+        global _PRESET_SEQ
+        base_id = str(migrated.get("id") or "").strip()
         if not base_id or base_id in self._builtin_presets:
-            base_id = f"imported_{slugify(name)}_{int(time.time())}"
+            _PRESET_SEQ += 1
+            base_id = f"imported_{slugify(name)}_{int(time.time())}_{_PRESET_SEQ}"
+        while base_id in self._builtin_presets:
+            _PRESET_SEQ += 1
+            base_id = f"imported_{slugify(name)}_{int(time.time())}_{_PRESET_SEQ}"
 
         now = time.time()
+        raw_created = migrated.get("created_at", now)
+        if raw_created is None or isinstance(raw_created, bool):
+            raise ValueError("Invalid created_at in preset payload.")
+        try:
+            created_at = float(raw_created)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid created_at in preset payload: {raw_created!r}") from exc
+
         final_preset = Preset(
             id=base_id,
             name=name,
             description=description,
             builtin=False,
-            created_at=float(migrated.get("created_at", now)),
+            created_at=created_at,
             updated_at=now,
-            author=str(migrated.get("author", "imported")),
+            author=str(migrated.get("author") or "imported"),
             state=clean_state,
             version=SCHEMA_VERSION,
         )

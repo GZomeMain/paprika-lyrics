@@ -19,6 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import importlib.util
+
 # Ensure external native/GUI dependencies are safely mocked if running in minimal test env
 for _mod in [
     "webview",
@@ -30,7 +32,7 @@ for _mod in [
     "winsdk.windows.media.control",
     "winsdk.windows.storage.streams",
 ]:
-    if _mod not in sys.modules:
+    if _mod not in sys.modules and importlib.util.find_spec(_mod.split(".")[0]) is None:
         _m = mock.MagicMock()
         if _mod == "webview.window":
             _m.FixPoint = mock.MagicMock()
@@ -810,6 +812,42 @@ class TestWindowApiCustomization(unittest.TestCase):
         applied = self.api.customization_apply_preset(res["preset_id"])
         self.assertTrue(applied["success"])
         self.assertEqual(applied["state"]["themes"]["accent_color"], "#00ff66")
+
+    def test_validation_rejects_bool_nan_and_null_schema_version(self):
+        from core.customization import CUSTOMIZATION_REGISTRY
+        int_spec = CUSTOMIZATION_REGISTRY.get_option("visuals", "particle_count")
+        float_spec = CUSTOMIZATION_REGISTRY.get_option("lyrics", "font_size_scale")
+        self.assertFalse(CUSTOMIZATION_REGISTRY.validate_value(int_spec, True)[0])
+        self.assertFalse(CUSTOMIZATION_REGISTRY.validate_value(float_spec, float("nan"), clamp_bounds=False)[0])
+        self.assertFalse(CUSTOMIZATION_REGISTRY.validate_value(float_spec, float("inf"), clamp_bounds=True)[0])
+        with self.assertRaises(ValueError):
+            CUSTOMIZATION_REGISTRY.import_preset(json.dumps({"schema_version": None, "preset": {"name": "X"}}))
+
+    def test_window_expose_includes_customization_methods(self):
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "paprika_app.py").read_text(encoding="utf-8")
+        for fn in (
+            "api.customization_get_state",
+            "api.customization_save_state",
+            "api.customization_list_presets",
+            "api.customization_apply_preset",
+            "api.customization_save_preset",
+            "api.customization_delete_preset",
+            "api.customization_export_preset",
+            "api.customization_import_preset",
+        ):
+            self.assertIn(fn, src)
+
+    def test_m9_strict_color_validation_and_unique_preset_ids(self):
+        self.assertFalse(is_valid_color("rgb(evil, 0, 0)"))
+        self.assertFalse(is_valid_color("hsl(foo, 50%, 50%)"))
+        self.assertTrue(is_valid_color("hsl(180 50% 50% / 50%)"))
+        self.assertTrue(is_valid_color("rgba(255, 128, 0, 0.75)"))
+
+        reg = CustomizationRegistry()
+        p1 = reg.create_preset("Same Name", {})
+        p2 = reg.create_preset("Same Name", {})
+        self.assertNotEqual(p1.id, p2.id)
 
 
 if __name__ == "__main__":

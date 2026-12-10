@@ -8,6 +8,7 @@ its errors) is contained here.
 """
 from __future__ import annotations
 
+import threading
 import requests
 
 from config import debug_log
@@ -20,9 +21,18 @@ from core.vlc_meta import (
     parse_status,
 )
 
-# One shared session; VLC's interface is single-threaded per client.
-_SESSION = requests.Session()
-_SESSION.headers.update({"User-Agent": "PaprikaLyrics/1.0"})
+# Thread-local sessions keep concurrent poll (asyncio thread) and command
+# (bridge thread) calls isolated.
+_SESSION_LOCAL = threading.local()
+
+
+def _get_vlc_session() -> requests.Session:
+    session = getattr(_SESSION_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.headers.update({"User-Agent": "PaprikaLyrics/1.0"})
+        _SESSION_LOCAL.session = session
+    return session
 
 
 class VlcSource:
@@ -51,7 +61,7 @@ class VlcSource:
         if not self.configured:
             return None
         try:
-            res = _SESSION.get(
+            res = _get_vlc_session().get(
                 self.status_url,
                 headers={"Authorization": auth_header(self.password)},
                 timeout=1.2,
@@ -72,7 +82,7 @@ class VlcSource:
             return
         from core.vlc_meta import build_command_url
         try:
-            _SESSION.get(
+            _get_vlc_session().get(
                 build_command_url(self.status_url, command, **params),
                 headers={"Authorization": auth_header(self.password)},
                 timeout=1.2,

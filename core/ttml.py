@@ -24,6 +24,7 @@ standardises (which is what people actually collect):
   namespace-less exports all parse.
 """
 
+import math
 import re
 import xml.etree.ElementTree as ET
 
@@ -157,7 +158,9 @@ def parse_time(value, frame_rate: float = DEFAULT_FRAME_RATE) -> float | None:
     return None
 
 
-def _clamp(ms: float) -> float:
+def _clamp(ms: float) -> float | None:
+    if not math.isfinite(ms):
+        return None
     if ms < 0:
         return 0.0
     return ms if ms <= MAX_SANE_MS else MAX_SANE_MS
@@ -221,8 +224,23 @@ def _walk_spans(el, role, default_begin, default_end, frame_rate, leaves,
                 _add_space(leaves[-1])
 
         # "The space exists as an independent text node between two spans."
-        if len(leaves) > before and child.tail and not child.tail.strip():
-            _add_space(leaves[-1])
+        # If the tail carries visible text, preserve it as an untimed leaf so
+        # trailing words/punctuation after a timed span are not dropped.
+        if child.tail:
+            if not child.tail.strip():
+                if len(leaves) > before:
+                    _add_space(leaves[-1])
+            else:
+                if child.tail[:1].isspace() and len(leaves) > before:
+                    _add_space(leaves[-1])
+                leaves.append({
+                    "text": _norm_ws_keep_trailing(child.tail),
+                    "begin": default_begin,
+                    "end": default_end,
+                    "timed": False,
+                    "role": role or "",
+                    "group": group,
+                })
 
 
 def _norm_ws_keep_trailing(text: str) -> str:
@@ -574,18 +592,16 @@ def parse_ttml(text: str, filename_hint: str = "") -> tuple[list[dict], dict]:
                   "timed": False, "role": ""} for token in line_text.split()],
                 begin, end), line_text)
 
-        if not words and not line_text:
-            continue
-
-        lines.append({
-            "startTimeMs": float(begin),
-            "endTimeMs": float(end),
-            "text": line_text or " ".join(w["text"] for w in words),
-            "words": words,
-            "isBackground": is_backing_vocal_text(line_text),
-            "translation": inline_translation or aux["translation"].get(line_key, ""),
-            "transliteration": inline_roman or aux["transliteration"].get(line_key, ""),
-        })
+        if words or line_text:
+            lines.append({
+                "startTimeMs": float(begin),
+                "endTimeMs": float(end),
+                "text": line_text or " ".join(w["text"] for w in words),
+                "words": words,
+                "isBackground": is_backing_vocal_text(line_text),
+                "translation": inline_translation or aux["translation"].get(line_key, ""),
+                "transliteration": inline_roman or aux["transliteration"].get(line_key, ""),
+            })
 
         if bg:
             bg_begin = min([lf["begin"] for lf in bg if lf["begin"] is not None],
@@ -595,9 +611,10 @@ def parse_ttml(text: str, filename_hint: str = "") -> tuple[list[dict], dict]:
             if bg_end is None or bg_end <= bg_begin:
                 bg_end = bg_begin + 400.0
             bg_syllables = _syllables_from_leaves(bg, bg_begin, bg_end)
-            bg_text = _norm_ws(" ".join(lf["text"] for lf in bg))
-            bg_words = _words_for(bg_syllables, bg_text)
+            bg_raw_text = _norm_ws(" ".join(lf["text"] for lf in bg))
+            bg_words = _words_for(bg_syllables, bg_raw_text)
             if bg_words:
+                bg_text = " ".join(w["text"] for w in bg_words)
                 lines.append({
                     "startTimeMs": float(bg_begin),
                     "endTimeMs": float(bg_end),

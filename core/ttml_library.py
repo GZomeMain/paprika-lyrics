@@ -434,7 +434,7 @@ class TtmlLibrary:
                                              "reason": meta["error"]})
                 else:
                     report["added"].append({"name": target.name, "lines": len(lines)})
-            self.scan(force=True)
+            self.scan(force=False)
         return report
 
     def _unique_target(self, name: str) -> Path:
@@ -467,12 +467,19 @@ class TtmlLibrary:
                 trash = self.directory / TRASH_DIR_NAME
                 trash.mkdir(parents=True, exist_ok=True)
                 stamp = time.strftime("%Y%m%d-%H%M%S")
-                path.replace(trash / f"{stamp}-{path.name}")
+                dest = trash / f"{stamp}-{path.name}"
+                if dest.exists():
+                    for idx in range(2, 1000):
+                        candidate = trash / f"{stamp}-{idx}-{path.name}"
+                        if not candidate.exists():
+                            dest = candidate
+                            break
+                path.replace(dest)
             except Exception as exc:
                 return {"ok": False, "reason": f"could not remove ({exc})", "name": name}
             self.cache.drop_ttml_file(rel)
             self._memo.pop(rel, None)
-            self.scan(force=True)
+            self.scan(force=False)
             return {"ok": True, "name": name}
 
     def set_binding(self, rel: str, title: str, artist: str, album: str | None = None,
@@ -494,6 +501,9 @@ class TtmlLibrary:
             if not keys or not keys[-1]:
                 return {"ok": False, "reason": "no track"}
             key = keys[-1]
+            # Remove stale more-specific bindings so they do not shadow the new choice.
+            for stale_key in keys[:-1]:
+                self.cache.drop_ttml_binding(stale_key)
             self.cache.set_ttml_binding(key, rel or DISABLED, enabled)
             return {"ok": True, "key": key, "file": rel or DISABLED}
 

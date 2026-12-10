@@ -520,6 +520,30 @@ class DragHandoffTest(unittest.TestCase):
             pass
         self.assertFalse(nw.drag_handed_off(NoHandle(), user32=FakeUser32()))
 
+    def test_gui_thread_info_used_when_available(self):
+        class CrossThreadUser32(FakeUser32):
+            def __init__(self):
+                super().__init__()
+                self.capture = 0  # calling thread has no capture
+                self.gui_capture = self.hwnd
+                self.tid_queried = None
+
+            def GetWindowThreadProcessId(self, hwnd, _pid):
+                self.tid_queried = getattr(hwnd, "value", hwnd)
+                return 4242
+
+            def GetGUIThreadInfo(self, tid, info_ptr):
+                if tid != 4242:
+                    return 0
+                info_ptr._obj.hwndCapture = self.gui_capture
+                return 1
+
+        u = CrossThreadUser32()
+        self.assertTrue(nw.drag_handed_off(FakeWindow(), user32=u))
+        self.assertEqual(u.tid_queried, u.hwnd)
+        u.gui_capture = 0
+        self.assertFalse(nw.drag_handed_off(FakeWindow(), user32=u))
+
 
 class CursorOverWindowTest(unittest.TestCase):
     """The pointer question a click-through window cannot ask the page."""

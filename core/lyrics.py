@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 import config
-from config import (get_spicy_api_key, BASE_URL, APP_VERSION, PARSER_VERSION,
+from config import (get_spicy_api_key, APP_VERSION, PARSER_VERSION,
                     debug_log, warn_missing_api_key)
 from storage import CACHE
 from core.metadata import extract_clean_metadata, track_cache_key
@@ -83,7 +83,9 @@ def fetch_lrclib(title: str, artist: str, duration_ms: float | None = None,
         if res and res.status_code == 200:
             data = res.json()
             if isinstance(data, dict) and data.get("syncedLyrics"):
-                return parse_lrc(data["syncedLyrics"])
+                lines = parse_lrc(data["syncedLyrics"])
+                if lines:
+                    return lines
     except Exception as exc:
         debug_log("LRCLIB exact lookup failed:", exc)
 
@@ -109,7 +111,13 @@ def fetch_lrclib(title: str, artist: str, duration_ms: float | None = None,
                     candidates = [r for r in results if isinstance(r, dict) and r.get("syncedLyrics")]
                     if duration_ms and duration_ms > 0:
                         target_s = duration_ms / 1000.0
-                        candidates.sort(key=lambda r: abs(float(r.get("duration") or 0) - target_s))
+                        def _dur_diff(rec: dict) -> float:
+                            try:
+                                val = float(rec.get("duration"))
+                                return abs(val - target_s)
+                            except (ValueError, TypeError):
+                                return float("inf")
+                        candidates.sort(key=_dur_diff)
                     for item in candidates:
                         lines = parse_lrc(item["syncedLyrics"])
                         if lines:
@@ -240,7 +248,7 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
         }
         print(f"📡 Querying Spicy Lyrics: {url} ...")
         res = http_get(url, headers=headers, timeout=4.5)
-        if res and res.status_code == 200:
+        if res is not None and res.status_code == 200:
             try:
                 data = res.json()
             except Exception as exc:
@@ -324,16 +332,16 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
 
                 print(f"   ✨ Loaded {len(lines)} lines with {syl_count} exact syllables! ({raw_src_clean})")
                 return lines, source_label, attribution
-        elif res and res.status_code == 404:
+        elif res is not None and res.status_code == 404:
             print(f"   ℹ️ Spicy Lyrics has no synced syllables for Spotify ID {track_id} (HTTP 404).")
-        elif res and res.status_code in (429, 503):
+        elif res is not None and res.status_code in (429, 503):
             retry_s = _parse_retry_after(res)
             err_code, err_msg = _extract_spicy_error(res)
             with _SPICY_COOLDOWN_LOCK:
                 _SPICY_COOLDOWN_UNTIL = max(_SPICY_COOLDOWN_UNTIL, time.monotonic() + retry_s)
             detail = f" ({err_code}: {err_msg})" if err_code else ""
             print(f"   ⚠️ Spicy Lyrics unavailable/rate-limited (HTTP {res.status_code}{detail}); backing off {retry_s:.0f}s.")
-        elif res and res.status_code in (400, 401, 403):
+        elif res is not None and res.status_code in (400, 401, 403):
             err_code, err_msg = _extract_spicy_error(res)
             detail = f" ({err_code}: {err_msg})" if err_code else ""
             print(f"   ⚠️ Spicy Lyrics rejected request (HTTP {res.status_code}{detail}). Check SPICY_API_KEY.")
@@ -449,6 +457,8 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
                  album: str | None = None,
                  metadata_source: str = "smtc") -> tuple[list[dict], str, str | None, dict]:
     c_title, primary_artist, _ = extract_clean_metadata(title, artist)
+    if not c_title and not primary_artist:
+        return [], "None", None, _build_diagnostics("None", "miss", [], 0)
     lyrics_cache_key = _lyrics_cache_key(c_title, primary_artist, duration_ms, album)
 
     # A local file wins over BOTH the network and the disk cache. It is a
@@ -528,6 +538,11 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
     # in hand — total latency is max(LRCLIB, ID+Spicy) instead of
     # max(LRCLIB, ID) + Spicy.
     def _spicy_chain():
+        if not get_spicy_api_key():
+            return None, None
+        with _SPICY_COOLDOWN_LOCK:
+            if _SPICY_COOLDOWN_UNTIL - time.monotonic() > 0:
+                return None, None
         # The duration is a tie-breaker between Spotify's search hits: the wrong
         # pressing comes back as a 404 and costs the track its syllable timing.
         tid = resolve_spotify_track_id(title, artist, album, duration_ms)

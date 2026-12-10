@@ -221,13 +221,13 @@
       <div class="track-meta">
       </div>
       <div class="window-controls">
-        <button class="btn" id="btn-minimize" onclick="window.pywebview.api.minimize()" title="Minimize" aria-label="Minimize">
+        <button class="btn" id="btn-minimize" onclick="window.pywebview?.api?.minimize?.()" title="Minimize" aria-label="Minimize">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M5 12h14"/>
           </svg>
         </button>
-        <button class="btn btn-danger" id="btn-close" onclick="window.pywebview.api.close()" title="Close" aria-label="Close">
+        <button class="btn btn-danger" id="btn-close" onclick="window.pywebview?.api?.close?.()" title="Close" aria-label="Close">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M7.5 7.5l9 9M16.5 7.5l-9 9"/>
@@ -260,7 +260,7 @@
           <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>
         </svg>
       </button>
-      <button class="mini-btn mini-btn-danger" onclick="window.pywebview.api.close()"
+      <button class="mini-btn mini-btn-danger" onclick="window.pywebview?.api?.close?.()"
               title="Close" aria-label="Close">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
              stroke-linecap="round" aria-hidden="true">
@@ -386,7 +386,7 @@
         <div class="sidebar-group sidebar-group-sync expanded-sync-group">
           <!-- Advance Up Arrow Button (Replaces +50 text) -->
           <button class="sidebar-icon-btn sidebar-arrow-btn latency-rail-btn" id="latency-rail-plus"
-                  onclick="nudgeLatency(50)" data-tooltip="Advance +50ms (Hold to ramp)" aria-label="Sync earlier by 50ms">
+                  data-tooltip="Advance +50ms (Hold to ramp)" aria-label="Sync earlier by 50ms">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="18 15 12 9 6 15"></polyline>
             </svg>
@@ -395,7 +395,7 @@
           <!-- Digital Readout + RST Detent Action -->
           <div class="sidebar-sync-header">
             <span class="sidebar-sync-val" id="latency-rail-value" onclick="resetLatencyToZero(event); event.stopPropagation();" title="Click to reset sync to 0ms">+0ms</span>
-            <button class="sidebar-rst-btn" id="sidebar-btn-rst" onclick="resetLatencyToZero(event); event.stopPropagation();" title="Reset sync to 0ms (Ctrl+0)" aria-label="Reset latency to zero">RST</button>
+            <button class="sidebar-rst-btn" id="sidebar-btn-rst" title="Reset sync to 0ms (Ctrl+0)" aria-label="Reset latency to zero">RST</button>
           </div>
 
           <!-- Silky Smooth Taller Vertical Fader (Clean, zero text collisions) -->
@@ -414,7 +414,7 @@
 
           <!-- Delay Down Arrow Button (Replaces -50 text) -->
           <button class="sidebar-icon-btn sidebar-arrow-btn latency-rail-btn" id="latency-rail-minus"
-                  onclick="nudgeLatency(-50)" data-tooltip="Delay -50ms (Hold to ramp)" aria-label="Sync later by 50ms">
+                  data-tooltip="Delay -50ms (Hold to ramp)" aria-label="Sync later by 50ms">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="6 9 12 15 18 9"></polyline>
             </svg>

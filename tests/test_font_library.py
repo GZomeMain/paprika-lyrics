@@ -475,6 +475,30 @@ class SnapshotTests(LibraryTestCase):
         target.write_bytes(build_font("After"))
         self.assertEqual(self.lib.entries()[0]["label"], "After")
 
+    def test_m8_reads_ttcf_collection_header(self):
+        tables = {
+            b"name": _name_table([(3, 0x409, 1, "CollectionFace"), (3, 0x409, 2, "SemiBold")]),
+            b"OS/2": _os2(600, italic=False),
+        }
+        ttcf_header_size = 16
+        count = len(tables)
+        entry_selector = int(math.log2(count))
+        search_range = (2 ** entry_selector) * 16
+        sfnt_header = struct.pack(">4sHHHH", b"\x00\x01\x00\x00", count, search_range,
+                                  entry_selector, count * 16 - search_range)
+        offset = ttcf_header_size + 12 + count * 16
+        records = b""
+        body = b""
+        for tag, data in sorted(tables.items()):
+            records += struct.pack(">4sIII", tag, 0, offset, len(data))
+            padded = data + b"\x00" * ((4 - len(data) % 4) % 4)
+            body += padded
+            offset += len(padded)
+        ttcf = struct.pack(">4sHHII", b"ttcf", 1, 0, 1, ttcf_header_size) + sfnt_header + records + body
+        meta = read_font_meta(ttcf)
+        self.assertEqual(meta["family"], "CollectionFace")
+        self.assertEqual(meta["weight"], 600)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -164,11 +164,6 @@ def fix_point_for(anchor: str, fix_point):
     return flags
 
 
-def _real_dlls():
-    """The real Win32 DLLs, resolved lazily so import never touches ctypes.windll."""
-    return ctypes.windll.user32, ctypes.windll.dwmapi
-
-
 def _hwnd_of(window) -> int | None:
     """
     The native HWND for a pywebview window or raw HWND int, or None when it cannot be found.
@@ -536,15 +531,40 @@ def drag_handed_off(window, user32=None) -> bool:
     True when Windows' own move loop has taken the capture for this window.
 
     A posted WM_NCLBUTTONDOWN is answered by DefWindowProc entering a modal move
-    loop, and the first thing that loop does is capture the mouse. The capture is
-    therefore the evidence that the gesture was taken: if it is still not ours a
-    moment later, nothing is moving the window and the host has to.
+    loop, and the first thing that loop does is capture the mouse. Because
+    `GetCapture()` is thread-local to the calling thread, a detached worker
+    thread must inspect the owning GUI thread via `GetGUIThreadInfo` (falling back
+    to `GetCapture()` only for minimal test doubles).
     """
     user32 = user32 or ctypes.windll.user32
     hwnd = _hwnd_of(window)
     if not hwnd:
         return False
     try:
+        if hasattr(user32, "GetGUIThreadInfo") and hasattr(user32, "GetWindowThreadProcessId"):
+            class GUITHREADINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", ctypes.c_uint),
+                    ("flags", ctypes.c_uint),
+                    ("hwndActive", ctypes.c_void_p),
+                    ("hwndFocus", ctypes.c_void_p),
+                    ("hwndCapture", ctypes.c_void_p),
+                    ("hwndMenuOwner", ctypes.c_void_p),
+                    ("hwndMoveSize", ctypes.c_void_p),
+                    ("hwndCaret", ctypes.c_void_p),
+                    ("rcCaretLeft", ctypes.c_long),
+                    ("rcCaretTop", ctypes.c_long),
+                    ("rcCaretRight", ctypes.c_long),
+                    ("rcCaretBottom", ctypes.c_long),
+                ]
+            _declare(user32.GetWindowThreadProcessId, ctypes.c_uint, [ctypes.c_void_p, ctypes.c_void_p])
+            _declare(user32.GetGUIThreadInfo, ctypes.c_int, [ctypes.c_uint, ctypes.c_void_p])
+            tid = int(user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), None) or 0)
+            if tid:
+                info = GUITHREADINFO()
+                info.cbSize = ctypes.sizeof(GUITHREADINFO)
+                if user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+                    return _handle_value(info.hwndCapture) == hwnd
         _declare(user32.GetCapture, ctypes.c_void_p, [])
         return _handle_value(user32.GetCapture()) == hwnd
     except Exception:
@@ -696,11 +716,14 @@ def _set_dwm_frame(dwmapi, hwnd: int, fullscreen: bool) -> None:
         except Exception:
             return
     try:
+        _declare(dwmapi.DwmSetWindowAttribute, ctypes.c_long, [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+        ])
         corner = ctypes.c_int(DWMWCP_DONOTROUND if fullscreen else DWMWCP_ROUND)
-        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
                                      ctypes.byref(corner), ctypes.sizeof(corner))
         border = ctypes.c_int(DWMWA_COLOR_NONE)
-        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR,
+        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), DWMWA_BORDER_COLOR,
                                      ctypes.byref(border), ctypes.sizeof(border))
     except Exception:
         pass

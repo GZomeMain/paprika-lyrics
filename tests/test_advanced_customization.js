@@ -543,7 +543,7 @@ typography.onSyllableActive(mockQuickSyllable, 280, 200);
 assert.strictEqual(mockQuickSyllable.element.style.transform, '', 'Standard syllables (<400ms, e.g. 280ms) must leave element transform unforced for built-in letter variants');
 assert.strictEqual(mockQuickSyllable.baseEl.style.transform, 'translateY(-3px)', 'Child letter variants must be preserved without clobbering');
 
-// Test 400ms threshold: note with dur=400ms triggers impactful expansion (scale >= 1.08)
+// Test 400ms threshold: note with dur=400ms starts smoothly from 1.00 (no snap) and peaks gently (1.04x - 1.10x)
 const mock400Syllable = {
   element: {
     style: {
@@ -560,10 +560,15 @@ const mock400Syllable = {
   durationMs: 400,
   state: 'idle'
 };
+typography.onSyllableActive(mock400Syllable, 400, 1000);
+const matchStart = mock400Syllable.element.style.transform.match(/scale3d\(([^,]+)/);
+assert(matchStart && parseFloat(matchStart[1]) <= 1.005, `Note onset must start smoothly from ~1.00 without snapping (got ${matchStart && matchStart[1]})`);
+
 typography.onSyllableActive(mock400Syllable, 400, 1200);
 assert(mock400Syllable.element.style.transform.includes('scale3d'), '400ms sustained note must trigger kinetic expansion');
 const match400 = mock400Syllable.element.style.transform.match(/scale3d\(([^,]+)/);
-assert(match400 && parseFloat(match400[1]) >= 1.08, `400ms note expansion must be impactful (>= 1.08x, got ${match400 && match400[1]})`);
+const scale400 = match400 ? parseFloat(match400[1]) : 0;
+assert(scale400 >= 1.04 && scale400 <= 1.10, `400ms note expansion must be smooth and restrained (1.04x - 1.10x, got ${scale400})`);
 typography.settleSyllable(mock400Syllable);
 
 // Test settle on note end
@@ -775,9 +780,11 @@ for (const s of shapes) {
   artwork.applyShape(s);
   assert(artWrap.classList.contains(`art-shape-${s}`), `Shape class art-shape-${s} must be applied`);
   assert(custCssContent.includes(`[data-artwork-shape="${s}"] .float-art-wrap::after`), `Dark overlay clipping rule missing for ${s}`);
+  assert(!custCssContent.includes(`[data-artwork-shape="${s}"] .float-art-wrap,`), `Wrapper .float-art-wrap must not be clipped directly for ${s} (C14)`);
+  assert(!custCssContent.includes(`[data-artwork-shape="${s}"] .side-art-wrap,`), `Wrapper .side-art-wrap must not be clipped directly for ${s} (C14)`);
 }
-assert(custCssContent.includes('.float-art-wrap') && custCssContent.includes('overflow: hidden !important;'), 'float-art-wrap must enforce overflow: hidden');
-pass('Artwork shape morphing and dark overlay / scrim clipping verified across all 6 shapes with zero bleed');
+assert(custCssContent.includes('.track-art') && custCssContent.includes('overflow: hidden !important;'), 'Inner artwork layers must enforce overflow: hidden');
+pass('Artwork shape morphing and dark overlay / scrim clipping verified across all 6 shapes with unclipped outer art-light wrapper');
 
 // 8.2 Artwork Spin Default & Rotational Inertia Physics: 33 RPM acceleration & exponential deceleration
 assert.strictEqual(artwork.spinEnabled, false, 'Artwork spin must be disabled by default');
@@ -790,8 +797,9 @@ for (let i = 0; i < 60; i++) {
   artwork.update(16.6, true);
 }
 assert(artwork.angularVel > 100, 'Artwork must smoothly accelerate towards 33 RPM while playing');
-assert.strictEqual(mockStyles['track-art:animation'], 'none', 'ArtworkPhysicsController must suppress conflicting CSS animations while spinning');
-assert(mockStyles['track-art:transform'].startsWith('rotate('), 'ArtworkPhysicsController must apply rotation transform');
+assert(String(mockStyles['track-art:--art-spin-angle'] || '').endsWith('deg'), 'ArtworkPhysicsController must compose rotation via --art-spin-angle without clobbering transform/animation');
+assert.strictEqual(mockStyles['track-art:animation'], undefined, 'ArtworkPhysicsController must leave CSS art-beat-pulse animation untouched');
+assert.strictEqual(mockStyles['track-art:transform'], undefined, 'ArtworkPhysicsController must leave CSS --beat-scale transform untouched');
 const peakVel = artwork.angularVel;
 
 // Simulate pause deceleration: omega(t+dt) = omega(t) * exp(-lambda * dt)
@@ -806,8 +814,7 @@ for (let i = 0; i < 260; i++) {
 }
 assert.strictEqual(artwork.angularVel, 0, 'Artwork rotation must smoothly come to complete rest');
 assert.strictEqual(artwork.angle, 0, 'Artwork homing spring must bring angle cleanly back to 0° upright');
-assert.strictEqual(mockStyles['track-art:transform'], '', 'Artwork inline transform must clear cleanly at 0° upright rest');
-assert.strictEqual(mockStyles['track-art:animation'], '', 'Artwork animation suppression must clear cleanly at 0° upright rest');
+assert.strictEqual(mockStyles['track-art:--art-spin-angle'], undefined, 'Artwork --art-spin-angle must clear cleanly at 0° upright rest');
 pass('Rotational inertia physics: 33 RPM smooth acceleration, exponential deceleration, CSS animation ownership, and homing spring verified');
 
 
@@ -928,6 +935,129 @@ assert.strictEqual(poolBench.vy, refVy, 'Float32Array buffer for VY must remain 
 assert.strictEqual(poolBench.life, refLife, 'Float32Array buffer for Life must remain identical (zero reallocation)');
 assert.strictEqual(poolBench.active, refActive, 'Uint8Array buffer for Active flags must remain identical (zero reallocation)');
 pass('Zero-GC Particle Pool verified: 1,000 continuous simulation frames completed with 0 buffer allocations');
+
+
+// =============================================================================
+// SECTION 11: Phase 3 CSS Unification & Render Performance Regressions
+// =============================================================================
+console.log('\n--- SECTION 11: Phase 3 Regressions (C11-C14, H18-H20, H22) ---');
+
+// C11 / C12: Non-circular font-family and unified fullscreen/zoom font-size
+assert(!custCssContent.includes('--cust-lyrics-font-family: var(--lyric-font-family'), 'C11: circular --cust-lyrics-font-family reference must be removed');
+assert(custCssContent.includes('calc(var(--lyric-font-size, var(--lyric-zoom, 30px)) * var(--cust-lyrics-font-size-scale, 1.0)'), 'C12: lead .line font-size must scale off --lyric-font-size');
+assert(!fs.readFileSync(path.join(__dirname, '../ui/customization.js'), 'utf-8').includes("this.setVariable('--lyric-font-size'"), 'C12: customization.js must not inject --lyric-font-size inline');
+
+// C13: Single blur on .cover-art-blur and preserved backdrop scrim
+const ambientStart = custCssContent.indexOf('.ambient-backdrop {');
+const ambientEnd = custCssContent.indexOf('}', ambientStart) + 1;
+const ambientRuleBlock = custCssContent.slice(ambientStart, ambientEnd);
+assert(!ambientRuleBlock.includes('filter: blur('), 'C13: .ambient-backdrop must not double-blur');
+assert(custCssContent.includes('.cover-art-blur {\n  filter: blur(') || custCssContent.includes('.cover-art-blur {\r\n  filter: blur('), 'C13: blur modulation must live on .cover-art-blur');
+assert(!custCssContent.includes('.ambient-backdrop::after'), 'C13: customization.css must not clobber .ambient-backdrop::after gradient scrim');
+
+// H22: Compact @media rules win after .latency-rail-inner overrides
+const styleCssContent = fs.readFileSync(path.join(__dirname, '../ui/style.css'), 'utf-8');
+assert(styleCssContent.lastIndexOf('@media (max-height: 460px)') > styleCssContent.indexOf('.latency-rail-inner {'), 'H22: responsive @media rules must appear after .latency-rail-inner overrides');
+
+// H19: particleCount === 0 spawns 0, attachedAirPipeline skips motes, and sprites pre-bake
+const zeroEngine = new PluggableParticleEngine(customization);
+zeroEngine.options.particleType = 'stars';
+zeroEngine.options.particleCount = 0;
+zeroEngine.reseed(800, 600);
+assert.strictEqual(zeroEngine.pool.count, 0, 'H19: particleCount === 0 must spawn 0 particles');
+zeroEngine.render(mockCtx, 800, 600, 16.6);
+assert.strictEqual(zeroEngine.pool.count, 0, 'H19: particleCount === 0 must maintain 0 particles in render()');
+
+const motesEngine = new PluggableParticleEngine(customization);
+motesEngine.options.particleType = 'motes';
+motesEngine.options.particleCount = 20;
+motesEngine.attachToAirPipeline({ width: 800, height: 600 });
+motesEngine.render(mockCtx, 800, 600, 16.6);
+assert.strictEqual(motesEngine.pool.count, 0, 'H19: PluggableParticleEngine must skip duplicate motes when AirParticlePipeline owns motes');
+
+// Sprite caching test with mock createElement('canvas')
+let gradientCreations = 0;
+let spriteDraws = 0;
+const origCreateElement = mockDocument.createElement;
+mockDocument.createElement = (tag) => {
+  if (tag !== 'canvas') return null;
+  return {
+    width: 0, height: 0,
+    getContext() {
+      return {
+        set fillStyle(v) {},
+        beginPath() {}, arc() {}, fill() {},
+        createRadialGradient() { gradientCreations++; return { addColorStop() {} }; }
+      };
+    }
+  };
+};
+const spriteCtx = Object.assign({}, mockCtx, {
+  globalAlpha: 1,
+  drawImage() { spriteDraws++; }
+});
+const spriteEngine = new PluggableParticleEngine(customization);
+spriteEngine.options.particleType = 'bokeh';
+spriteEngine.options.particleCount = 5;
+spriteEngine.reseed(800, 600);
+spriteEngine.render(spriteCtx, 800, 600, 16.6);
+const gradientsAfterWarmup = gradientCreations;
+for (let f = 0; f < 5; f++) spriteEngine.render(spriteCtx, 800, 600, 16.6);
+mockDocument.createElement = origCreateElement;
+assert(spriteDraws >= 25, `H19: particle render must draw from pre-baked sprites across frames (got ${spriteDraws})`);
+assert.strictEqual(gradientCreations, gradientsAfterWarmup, 'H19: gradient creation must remain zero after initial sprite warmup');
+
+// H20: Disabling AudioReactiveSyncModule clears inline vars/styles cleanly
+const reactiveTestMod = new AudioReactiveSyncModule(customization);
+const lyricDummy = { style: { _p: {}, setProperty(k, v) { this._p[k] = v; } } };
+reactiveTestMod.setActiveLyricElement(lyricDummy);
+reactiveTestMod.options.enabled = true;
+reactiveTestMod.triggerBeat(1.0, true);
+reactiveTestMod.update(16.6);
+assert.strictEqual(reactiveTestMod._allSettled, false, 'Active impulse leaves reactive module unsettled');
+reactiveTestMod.options.enabled = false;
+reactiveTestMod.update(16.6);
+assert.strictEqual(reactiveTestMod._allSettled, true, 'H20: disabling AudioReactiveSyncModule settles targets');
+assert.strictEqual(lyricDummy.style._p['--cust-beat-scale'], '1', 'H20: disabling AudioReactiveSyncModule resets --cust-beat-scale');
+pass('Phase 3 CSS unification, sprite cache, zero-count particles, and reactive disable reset verified');
+
+// =============================================================================
+// 12. PHASE 4 REGRESSION CHECKS (H21, M13, M14, L2)
+// =============================================================================
+console.log('\n--- SECTION 12: Phase 4 Validation, Preset Collision Remapping & CSS Cleanup ---');
+
+// H21: Built-in preset ID collision remapping & whitespace name rejection
+const importedRemapped = customization.importPreset(
+  JSON.stringify({ name: 'Shadow Minimalist', id: 'minimalist', state: { 'lyrics.font_size': 36 } })
+);
+assert(importedRemapped && importedRemapped.id !== 'minimalist', 'H21: colliding built-in preset ID must be remapped');
+assert.strictEqual(
+  customization.listPresets().find(p => p.id === 'minimalist').builtIn,
+  true,
+  'H21: built-in minimalist preset must stay intact'
+);
+assert.strictEqual(
+  customization.importPreset(JSON.stringify({ name: '   ', state: {} })),
+  null,
+  'H21: whitespace-only preset name must be rejected on import'
+);
+
+// M14: Strict validation for boolean/blank numbers and false boolean strings
+assert.strictEqual(customization.registry.validate('lyrics', 'font_size_scale', false).valid, false, 'M14: boolean must fail numeric validation');
+assert.strictEqual(customization.registry.validate('lyrics', 'font_size_scale', '   ').valid, false, 'M14: blank string must fail numeric validation');
+const boolStrCheck = customization.registry.validate('lyrics', 'syllable_pop_enabled', 'false');
+assert.strictEqual(boolStrCheck.valid, true);
+assert.strictEqual(boolStrCheck.value, false, 'M14: string "false" must coerce to boolean false');
+customization.set('lyrics.syllable_pop_enabled', true);
+
+// M13 & L2: Left-align, static-lyrics, reduce-motion rules present; dead CSS removed
+assert(custCssContent.includes('[data-lyrics-align="left"]'), 'M13: left alignment selector must exist');
+assert(custCssContent.includes('body.static-lyrics #lyrics-container .line'), 'M13: static-lyrics specificity rule must exist');
+assert(custCssContent.includes('.reduce-motion'), 'M13: reduce-motion rule must exist');
+for (const deadSel of ['.aurora-mesh', '.visualizer-ribbon', '.syllable-stretch', '.custom-particle-viewport']) {
+  assert(!custCssContent.includes(deadSel), `L2: dead CSS selector ${deadSel} must be removed`);
+}
+pass('Phase 4 preset remapping, validation, alignment CSS, and dead selector removal verified');
 
 
 // =============================================================================

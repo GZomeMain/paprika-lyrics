@@ -1333,5 +1333,72 @@ class SessionPickingTest(unittest.TestCase):
         self.assertIs(self._pick(bridge, [spotify, chrome])["session"], spotify)
 
 
+@unittest.skipUnless(HAS_WINSDK, "winsdk is required for the SMTC bridge")
+class Phase2BridgeRegressionTest(unittest.TestCase):
+    def test_simpmusic_ownership_suppresses_duplicate_smtc_and_yields_when_paused(self):
+        from core.simpmusic_bridge import SimpMusicBridge
+
+        sb = SimpMusicBridge(threading.Event())
+        sb.is_docked = False
+        sb.touch(playing=False)
+
+        bridge = make_bridge(None)
+        bridge.HANDOVER_QUIET_S = 0.01
+        bridge.set_simpmusic_bridge(sb)
+
+        simpmusic_smtc = FakeSession(app_id="Simpmusic_ejp2bhxmz1qq6!Simpmusic", playing=False, title="S1")
+        spotify_smtc = FakeSession(app_id="Spotify.exe", playing=True, title="S2")
+
+        # Standalone SimpMusic paused while Spotify plays -> yield to Spotify SMTC
+        picked = asyncio.run(bridge._pick_session(FakeManager([simpmusic_smtc, spotify_smtc])))
+        self.assertIs(picked["session"], spotify_smtc)
+
+        # Docked/active SimpMusic suppresses its duplicate SMTC session
+        sb.is_docked = True
+        sb.touch(playing=True)
+        picked_only_simpmusic = asyncio.run(bridge._pick_session(FakeManager([simpmusic_smtc])))
+        self.assertIsNone(picked_only_simpmusic)
+
+    def test_vlc_tick_pushes_beat_plan_instead_of_null(self):
+        state = VlcState(
+            playing=True,
+            title="Beat Track",
+            artist="Beat Artist",
+            album="Beat Album",
+            length_ms=120000.0,
+            position_ms=1000.0,
+        )
+        vlc = ScriptedVlc(state=state)
+        bridge = make_bridge(None, FakeWindow())
+        bridge.vlc = vlc
+        fake_lines = [
+            {"startTimeMs": 1000.0, "endTimeMs": 2000.0, "text": "one", "words": [{"startTimeMs": 1000.0, "endTimeMs": 1500.0, "text": "one"}]},
+            {"startTimeMs": 2500.0, "endTimeMs": 3500.0, "text": "two", "words": [{"startTimeMs": 2500.0, "endTimeMs": 3000.0, "text": "two"}]},
+        ]
+        expected_plan = {"bpm": 120.0, "beats": [1000, 1500, 2000, 2500]}
+        with mock.patch.object(smtc_mod, "fetch_lyrics", return_value=(fake_lines, "LRCLIB", None, {"cache": "miss"})), \
+             mock.patch.object(smtc_mod, "build_beat_plan", return_value=expected_plan), \
+             mock.patch.object(smtc_mod, "resolve_artwork_url", return_value=None):
+            bridge._vlc_tick(bridge.window)
+
+        load_scripts = [s for s in bridge.window.scripts if s.startswith("window.loadLyrics(")]
+        self.assertEqual(len(load_scripts), 1)
+        self.assertIn(json.dumps(expected_plan), load_scripts[0])
+
+    def test_do_seek_exception_cancels_pending_seek(self):
+        class ExplodingSeekSession(FakeSession):
+            async def try_change_playback_position_async(self, value):
+                raise RuntimeError("seek boom")
+
+        session = ExplodingSeekSession(playing=True)
+        bridge = make_bridge(session)
+        bridge.clock.observe(10000.0, 1.0, playing=True)
+        asyncio.run(bridge._do_seek(45000.0))
+        self.assertIsNone(bridge.clock.pending_seek)
+        result = bridge.window.transport_results()[-1]
+        self.assertFalse(result["ok"])
+        self.assertIn("seek boom", result["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

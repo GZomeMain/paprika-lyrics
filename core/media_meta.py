@@ -41,12 +41,17 @@ def media_meta_from_smtc(info, duration_ms: float | None = None) -> MediaMeta:
     if info is None:
         return MediaMeta(duration_ms=duration_ms, metadata_source="partial")
 
-    def text(attr: str) -> str:
-        value = getattr(info, attr, None)
-        return value.strip() if isinstance(value, str) else ""
+    def text(*attrs: str) -> str:
+        for attr in attrs:
+            value = getattr(info, attr, None)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
 
     raw_title, raw_artist = text("title"), text("artist")
-    track_number = getattr(info, "trackNumber", None)
+    track_number = getattr(info, "track_number", None)
+    if track_number is None:
+        track_number = getattr(info, "trackNumber", None)
     if isinstance(track_number, bool) or not isinstance(track_number, int) or track_number <= 0:
         track_number = None
 
@@ -54,7 +59,7 @@ def media_meta_from_smtc(info, duration_ms: float | None = None) -> MediaMeta:
     return MediaMeta(
         raw_title=raw_title,
         raw_artist=raw_artist,
-        album=text("albumTitle"),
+        album=text("album_title", "albumTitle"),
         subtitle=text("subtitle"),
         track_number=track_number,
         duration_ms=duration_ms,

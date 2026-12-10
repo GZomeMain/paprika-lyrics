@@ -327,36 +327,6 @@ class LrcWordTimingTest(unittest.TestCase):
         self.assertEqual(lines[0]["words"][0]["syllables"][0]["startTimeMs"], 1000)
 
 
-class MergeLrclibTextTest(unittest.TestCase):
-    def _syls(self, *raws):
-        return [{"rawText": r, "startTimeMs": 0, "endTimeMs": 100} for r in raws]
-
-    def test_exact_text_match_with_offset(self):
-        from core.parser import merge_lrclib_text
-        lrc = [{"text": "He took the mayo and went home", "startTimeMs": 11000.0}]
-        text, start = merge_lrclib_text(self._syls("Mayo ", "and ", "went"), lrc)
-        self.assertIn("mayo and went", text)
-        self.assertEqual(start, 11000.0)
-
-    def test_no_match_returns_empty(self):
-        from core.parser import merge_lrclib_text
-        lrc = [{"text": "completely different words here", "startTimeMs": 5000.0}]
-        text, start = merge_lrclib_text(self._syls("Mayo ", "and ", "went"), lrc)
-        self.assertEqual(text, "")
-        self.assertIsNone(start)
-
-    def test_match_spans_multiple_lrc_lines(self):
-        from core.parser import merge_lrclib_text
-        lrc = [
-            {"text": "first part of", "startTimeMs": 1000.0},
-            {"text": "the joined line", "startTimeMs": 4000.0},
-        ]
-        text, start = merge_lrclib_text(
-            self._syls("first ", "part ", "of ", "the ", "joined ", "line"), lrc)
-        self.assertEqual(text, "first part of the joined line")
-        self.assertEqual(start, 1000.0)
-
-
 class ReferenceOffsetTest(unittest.TestCase):
     def test_offset_reanchors_line_start(self):
         # API item clock runs 2s behind the LRC timeline; matching must shift
@@ -575,6 +545,55 @@ class MalformedPayloadTest(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertFalse(lines[0]["isBackground"])
         self.assertEqual(lines[0]["transliteration"], "tokyo")
+
+    def test_malformed_non_dict_syllables_do_not_crash_build_word(self):
+        body = {
+            "Type": "Syllable",
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "Lead": {
+                        "StartTime": 1.0,
+                        "EndTime": 2.0,
+                        "Words": [
+                            {"Syllables": ["bad", 123, None]},
+                            {"Text": "ok", "StartTime": 1.0, "EndTime": 1.5},
+                        ],
+                    },
+                }
+            ],
+        }
+        lines, count = parse_spicy_body(body)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(count, 1)
+        self.assertEqual(lines[0]["text"], "ok")
+
+    def test_m6_parse_lrc_multi_tag_sorted_and_duration_rescaled(self):
+        from core.parser import enrich_lrclib_word_timings, parse_lrc
+
+        lrc = "[00:20.00][00:05.00]Twice sung\n[00:10.00]Middle"
+        parsed = parse_lrc(lrc)
+        self.assertEqual([round(x["startTimeMs"]) for x in parsed], [5000, 10000, 20000])
+        self.assertEqual(parsed[0]["text"], "Twice sung")
+        self.assertEqual(parsed[2]["text"], "Twice sung")
+
+        # Overflowing min-duration syllables rescale cleanly inside the line's window
+        line = {
+            "startTimeMs": 0.0,
+            "endTimeMs": 500.0,
+            "words": [
+                {
+                    "text": f"w{i}",
+                    "startTimeMs": i * 50.0,
+                    "endTimeMs": (i + 1) * 50.0,
+                    "syllables": [{"text": f"w{i} ", "startTimeMs": i * 50.0, "endTimeMs": (i + 1) * 50.0}],
+                }
+                for i in range(8)
+            ],
+        }
+        enrich_lrclib_word_timings([line])
+        last_syl = line["words"][-1]["syllables"][-1]
+        self.assertLessEqual(last_syl["endTimeMs"], 500.0 + 1e-6)
 
 
 if __name__ == "__main__":

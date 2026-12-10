@@ -300,6 +300,65 @@ class TierOrderTest(ResolveTestBase):
             self.assertEqual(R.resolve_spotify_track_id("Song", "Artist"),
                              "dddddddddddddddddddddd")
 
+    def test_http_get_uses_thread_local_sessions(self):
+        import threading
+        seen_sessions = []
+
+        def worker():
+            seen_sessions.append(id(R._get_http_session()))
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        self.assertEqual(len(seen_sessions), 2)
+        self.assertNotEqual(seen_sessions[0], seen_sessions[1])
+
+
+class ResolverM7Test(unittest.TestCase):
+    def test_empty_metadata_short_circuits_and_429_triggers_cooldown(self):
+        import time as _time
+        import requests
+        import core.resolver as R
+
+        calls = []
+        orig_get = R.http_get
+        orig_tok = R._anonymous_web_token
+        with R._SPOTIFY_COOLDOWN_LOCK:
+            orig_cd = R._SPOTIFY_COOLDOWN_UNTIL
+            R._SPOTIFY_COOLDOWN_UNTIL = 0.0
+
+        resp_429 = requests.Response()
+        resp_429.status_code = 429
+        resp_429.headers["Retry-After"] = "15"
+        resp_429._content = b"{}"
+
+        def fake_get(*args, **kwargs):
+            calls.append(args[0])
+            return resp_429
+
+        R.http_get = fake_get
+        R._anonymous_web_token = lambda stale_token=None: "tok"
+        try:
+            self.assertIsNone(R.search_spotify_track_id(""))
+            self.assertEqual(calls, [])
+
+            self.assertIsNone(R.search_spotify_track_id("Valid Query", 180_000))
+            self.assertEqual(len(calls), 1)
+            with R._SPOTIFY_COOLDOWN_LOCK:
+                self.assertGreater(R._SPOTIFY_COOLDOWN_UNTIL, _time.monotonic())
+
+            # Second lookup during cooldown must short-circuit cleanly
+            self.assertIsNone(R.search_spotify_track_id("Valid Query 2", 180_000))
+            self.assertEqual(len(calls), 1)
+        finally:
+            R.http_get = orig_get
+            R._anonymous_web_token = orig_tok
+            with R._SPOTIFY_COOLDOWN_LOCK:
+                R._SPOTIFY_COOLDOWN_UNTIL = orig_cd
+
 
 if __name__ == "__main__":
     unittest.main()

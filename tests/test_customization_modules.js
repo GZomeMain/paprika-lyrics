@@ -158,10 +158,21 @@ assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-vf-weight-active'],
 assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-active-offset-x'], '6px');
 assert.strictEqual(cssTargetMock.style._props['--cust-lyric-active-offset-x'], '6px');
 
-// Task 2: Glow bug fix (activeGlow is already in px, no * 12 multiplier)
+// Active glow renders via CSS text-shadow (--cust-lyrics-active-glow) instead of drop-shadow filter (H18)
 const glowLine = createMockLine(0);
 camelTypo.applyDepthOfField([glowLine], [0]);
-assert.strictEqual(glowLine.element.style.filter, 'drop-shadow(0 0 18px #00e5ff)', 'applyDepthOfField must use opts.activeGlow directly in px without * 12 multiplier');
+assert.strictEqual(glowLine.element.style.filter, 'none', 'H18: applyDepthOfField must avoid expensive per-line drop-shadow filters');
+assert.strictEqual(cssTargetMock.style._props['--cust-lyrics-active-glow'], '18px', 'Active glow CSS var still preserves exact px radius');
+
+// H18: Changing inactiveOpacity/secondaryOpacity/chorusWeight must refresh non-active DoF lines
+const bgRefreshLine = createMockLine(1);
+bgRefreshLine.isBackground = true;
+camelTypo.applyDepthOfField([glowLine, bgRefreshLine], [0]);
+const prevBgOp = bgRefreshLine.element.style.opacity;
+camelTypo.options.secondaryOpacity = 0.25;
+camelTypo._dofStyleSig += '|refreshed';
+camelTypo.applyDepthOfField([glowLine, bgRefreshLine], [0]);
+assert.notStrictEqual(bgRefreshLine.element.style.opacity, prevBgOp, 'H18: non-active lines must re-apply styles when _dofStyleSig changes');
 
 // Test Idle DoF (empty active indices)
 typo.applyDepthOfField(lines, []);
@@ -514,6 +525,9 @@ assert(appJs.includes('window.customizationModules.visuals.attachToAirPipeline')
 assert(appJs.includes('window.customizationModules.visuals.onBeatImpulse'), 'app.js must hook into AirParticlePipeline.onBeatImpulse');
 assert(appJs.includes('window.customizationModules.visuals.render'), 'app.js must hook into AirParticlePipeline.updateAndRender');
 assert(appJs.includes('window.customizationModules.reactive.update'), 'app.js must hook into tick() for physics');
+assert(appJs.includes('lastWrittenScrollTop'), 'H12: updateSpringScroll must cache last written scrollTop');
+assert(appJs.includes('resetLineToFuture(lDom)'), 'H12: renderProgress must avoid per-frame future syllable DOM churn');
+assert(appJs.includes('reactiveSettled') && appJs.includes('artworkSettled'), 'H20: tick() must keep rAF alive until reactive and artwork springs settle');
 
 console.log('PASS: All app.js hook call sites verified.');
 

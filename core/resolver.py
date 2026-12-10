@@ -2,7 +2,6 @@ import json
 import re
 import threading
 import time
-from urllib.parse import urlencode
 
 import requests
 
@@ -30,17 +29,26 @@ SCRAPER_LOCK = threading.Lock()
 
 SPOTIFY_ID_REGEX = re.compile(r"^[a-zA-Z0-9]{22}$")
 
-HTTP_SESSION = requests.Session()
-HTTP_SESSION.headers.update({
+_DEFAULT_HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept-Language": "en-US,en;q=0.9"
-})
+    "Accept-Language": "en-US,en;q=0.9",
+}
+_HTTP_THREAD_LOCAL = threading.local()
+
+
+def _get_http_session() -> requests.Session:
+    session = getattr(_HTTP_THREAD_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.headers.update(_DEFAULT_HTTP_HEADERS)
+        _HTTP_THREAD_LOCAL.session = session
+    return session
 
 
 def http_get(url: str, **kwargs) -> requests.Response | None:
     kwargs.setdefault("timeout", 3.5)
     try:
-        return HTTP_SESSION.get(url, **kwargs)
+        return _get_http_session().get(url, **kwargs)
     except requests.RequestException as exc:
         print(f"↳ HTTP error for {url}: {exc}")
         return None
@@ -93,9 +101,29 @@ _NEXT_DATA_RE = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.DOTALL)
 TOKEN_LOCK = threading.Lock()
 _ANONYMOUS_TOKEN: dict[str, object] = {"value": "", "expires_at_ms": 0.0}
+_SPOTIFY_COOLDOWN_LOCK = threading.Lock()
+_SPOTIFY_COOLDOWN_UNTIL = 0.0
 
 
-def _anonymous_web_token(force_refresh: bool = False) -> str:
+def _in_spotify_cooldown() -> bool:
+    with _SPOTIFY_COOLDOWN_LOCK:
+        return time.monotonic() < _SPOTIFY_COOLDOWN_UNTIL
+
+
+def _trip_spotify_cooldown(res) -> None:
+    try:
+        headers = getattr(res, "headers", None) or {}
+        raw = headers.get("Retry-After")
+        delay = float(raw) if raw is not None else 15.0
+    except (ValueError, TypeError):
+        delay = 15.0
+    delay = max(1.0, min(300.0, delay))
+    with _SPOTIFY_COOLDOWN_LOCK:
+        global _SPOTIFY_COOLDOWN_UNTIL
+        _SPOTIFY_COOLDOWN_UNTIL = max(_SPOTIFY_COOLDOWN_UNTIL, time.monotonic() + delay)
+
+
+def _anonymous_web_token(force_refresh: bool = False, stale_token: str = "") -> str:
     """
     A short-lived anonymous Spotify bearer token, or "" when none can be had.
 
@@ -107,7 +135,8 @@ def _anonymous_web_token(force_refresh: bool = False) -> str:
     with TOKEN_LOCK:
         now_ms = time.time() * 1000
         cached = str(_ANONYMOUS_TOKEN["value"] or "")
-        if cached and not force_refresh and now_ms < float(_ANONYMOUS_TOKEN["expires_at_ms"]) - TOKEN_EXPIRY_SKEW_MS:
+        is_fresh = bool(cached and now_ms < float(_ANONYMOUS_TOKEN["expires_at_ms"]) - TOKEN_EXPIRY_SKEW_MS)
+        if is_fresh and (not force_refresh or (stale_token and cached != stale_token)):
             return cached
 
         token, expires_at_ms = "", 0.0
@@ -126,6 +155,12 @@ def _anonymous_web_token(force_refresh: bool = False) -> str:
 
         if not token:
             print("   ⚠️ [Spotify Search] No anonymous search token (embed page unreachable or changed).")
+            if is_fresh and cached != stale_token:
+                return cached
+            if force_refresh and cached == stale_token:
+                _ANONYMOUS_TOKEN["value"] = ""
+                _ANONYMOUS_TOKEN["expires_at_ms"] = 0.0
+            return ""
         elif not expires_at_ms:
             expires_at_ms = now_ms + TOKEN_FALLBACK_TTL_MS
 
@@ -168,16 +203,20 @@ def _spotify_search_hits(query: str, token: str,
     )
     if res is None or res.status_code != 200:
         status = getattr(res, "status_code", 0)
+        if status in (429, 503):
+            _trip_spotify_cooldown(res)
         debug_log(f"Spotify search returned HTTP {status}.")
         return [], status
-    try:
-        union = (res.json().get("data") or {}).get("searchV2") or {}
-    except Exception as exc:
-        debug_log("Spotify search returned a non-JSON payload:", exc)
-        return [], 200
-
     hits: list[dict] = []
-    _collect_search_tracks(union.get("tracksV2"), hits)
+    try:
+        payload = res.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        union = data.get("searchV2") if isinstance(data, dict) else None
+        if isinstance(union, dict):
+            _collect_search_tracks(union.get("tracksV2"), hits)
+    except Exception as exc:
+        debug_log("Spotify search returned an unusable payload:", exc)
+        return [], 200
     return hits, 200
 
 
@@ -197,11 +236,12 @@ def _collect_search_tracks(node, out: list[dict]) -> None:
         if isinstance(uri, str) and uri.startswith("spotify:track:"):
             track_id = uri.split(":")[-1]
             if SPOTIFY_ID_REGEX.match(track_id) and not any(h["id"] == track_id for h in out):
-                duration = (node.get("duration") or {}).get("totalMilliseconds")
+                dur_obj = node.get("duration")
+                duration = dur_obj.get("totalMilliseconds") if isinstance(dur_obj, dict) else None
                 out.append({
                     "id": track_id,
                     "name": str(node.get("name") or ""),
-                    "duration_ms": int(duration) if isinstance(duration, (int, float)) else 0,
+                    "duration_ms": int(duration) if isinstance(duration, (int, float)) and not isinstance(duration, bool) else 0,
                 })
         for value in node.values():
             _collect_search_tracks(value, out)
@@ -248,6 +288,8 @@ def search_spotify_track_id(query: str, duration_ms: float | None = None) -> str
     failure returns None so the chain moves on to the next tier, rather than
     raising on a track change.
     """
+    if not (query or "").strip() or _in_spotify_cooldown():
+        return None
     token = _anonymous_web_token()
     if not token:
         return None
@@ -255,10 +297,12 @@ def search_spotify_track_id(query: str, duration_ms: float | None = None) -> str
     if status in (401, 403):
         # The token lapsed between the embed page and the search. Worth exactly
         # one retry: a second rejection is a changed policy, not a stale token.
-        token = _anonymous_web_token(force_refresh=True)
+        token = _anonymous_web_token(force_refresh=True, stale_token=token)
         if not token:
             return None
         hits, status = _spotify_search_hits(query, token)
+    elif status in (429, 503):
+        return None
 
     if not hits:
         debug_log(f"Spotify search found no track for {query!r} (HTTP {status}).")
@@ -283,9 +327,11 @@ def resolve_spotify_track_id(raw_title: str, raw_artist: str,
     """
     c_title, primary_artist, full_artist = extract_clean_metadata(raw_title, raw_artist)
     artist_query = primary_artist or full_artist
+    if not c_title and not artist_query:
+        return None
     cache_key = f"{c_title}___{artist_query}".lower()
     if album:
-        cache_key = f"{cache_key}___{album.lower()}"
+        cache_key = f"{cache_key}___{str(album).lower()}"
 
     cached_id = CACHE.get_track(cache_key)
     if cached_id:
@@ -335,6 +381,8 @@ def resolve_artwork_url(raw_title: str, raw_artist: str) -> str | None:
     """
     c_title, primary_artist, full_artist = extract_clean_metadata(raw_title, raw_artist)
     artist_query = primary_artist or full_artist
+    if not c_title and not artist_query:
+        return None
     cache_key = f"art___{c_title}___{artist_query}".lower()
 
     cached = CACHE.get_track(cache_key)

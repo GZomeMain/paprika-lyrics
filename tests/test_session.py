@@ -157,6 +157,23 @@ class SelectSessionTest(unittest.TestCase):
         chosen, pin, _ = select_session([spotify], "", None, 0, locked_key="nonexistent.exe")
         self.assertEqual(chosen, spotify["key"])
 
+    def test_locked_track_key_survives_track_change_and_matches_source_id(self):
+        from types import SimpleNamespace
+        s1 = d("spotify.exe\x01Track 1", app_id="spotify.exe", playing=True)
+        s1["source"] = SimpleNamespace(id="spotify", group="spotify")
+        s2 = d("spotify.exe\x01Track 2", app_id="spotify.exe", playing=True)
+        s2["source"] = SimpleNamespace(id="spotify", group="spotify")
+        yt = d("chrome.exe\x01Video", app_id="chrome.exe", playing=True)
+        yt["source"] = SimpleNamespace(id="youtube_chrome", group="browser")
+
+        # Track changed from Track 1 -> Track 2 while locked on Track 1's key
+        chosen, _, _ = select_session([yt, s2], "", None, 0, locked_key=s1["key"])
+        self.assertEqual(chosen, s2["key"])
+
+        # Locking by canonical source id / group
+        chosen_id, _, _ = select_session([yt, s2], "", None, 0, locked_key="spotify")
+        self.assertEqual(chosen_id, s2["key"])
+
 
 if __name__ == "__main__":
     unittest.main()

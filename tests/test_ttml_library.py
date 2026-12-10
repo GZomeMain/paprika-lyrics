@@ -322,6 +322,18 @@ class SnapshotTest(LibraryTestCase):
         self.lib.snapshot("Ode To The Mets", "The Strokes")
         self.assertNotIn("state", self.lib.entries()[0])
 
+    def test_set_binding_clears_stale_specific_keys(self):
+        self.add("A.ttml", doc("Song", "Artist"))
+        self.add("B.ttml", doc("Song", "Artist"))
+        keys = binding_keys("Song", "Artist", "Album", 200_000)
+        # Seed a more-specific stale binding
+        self.lib.cache.set_ttml_binding(keys[0], "A.ttml", True)
+        res = self.lib.set_binding("B.ttml", "Song", "Artist", "Album", 200_000)
+        self.assertTrue(res["ok"])
+        found = self.lib.resolve("Song", "Artist", "Album", 200_000)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["entry"]["name"], "B.ttml")
+
 
 class BindingKeyTest(unittest.TestCase):
     def test_the_ladder_runs_from_most_to_least_specific(self):

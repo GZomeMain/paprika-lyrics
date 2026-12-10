@@ -285,6 +285,26 @@ class RobustnessTest(unittest.TestCase):
                  '<p begin="1.0" end="2.0"><span begin="1.0" end="2.0">Earlier</span></p>'))
         self.assertEqual([line["text"] for line in lines], ["Earlier", "Later"])
 
+    def test_background_only_p_element_is_preserved(self):
+        lines, _meta = parse_ttml(_doc(
+            body='<p begin="1.0" end="3.0"><span ttm:role="x-bg"><span begin="1.0" end="2.0">Ooh </span>'
+                 '<span begin="2.0" end="3.0">yeah</span></span></p>'))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0]["isBackground"])
+        self.assertIn("Ooh", lines[0]["text"])
+
+    def test_m6_parse_time_nonfinite_and_tail_text(self):
+        from core.ttml import parse_time
+
+        self.assertIsNone(parse_time("inf"))
+        self.assertIsNone(parse_time("-inf"))
+        self.assertIsNone(parse_time("nan"))
+
+        lines, _meta = parse_ttml(_doc(
+            body='<p begin="1.0" end="4.0"><span begin="1.0" end="2.0">Hey</span> there</p>'))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("there", lines[0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

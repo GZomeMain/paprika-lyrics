@@ -28,6 +28,15 @@ class MediaMetaFromSmtcTest(unittest.TestCase):
         self.assertEqual(meta.album, "")
         self.assertIsNone(meta.track_number)
 
+    def test_reads_winsdk_snake_case_fields(self):
+        info = SimpleNamespace(
+            title="Disease", artist="Lady Gaga", album_title="MAYHEM",
+            subtitle="", track_number=4,
+        )
+        meta = media_meta_from_smtc(info, duration_ms=201000.0)
+        self.assertEqual(meta.album, "MAYHEM")
+        self.assertEqual(meta.track_number, 4)
+
     def test_none_info_gives_empty_meta(self):
         meta = media_meta_from_smtc(None)
         self.assertEqual(meta.raw_title, "")

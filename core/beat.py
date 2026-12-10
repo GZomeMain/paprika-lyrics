@@ -69,7 +69,8 @@ ON_TOL_MIN_MS = 55.0
 
 # --- trigger -------------------------------------------------------------
 COVER_WINDOW = 8        # slots the rolling occupancy window looks back over
-MIN_RUN = 3             # consecutive driven slots before a pulse may start
+MIN_RUN = 5             # consecutive driven slots (~2.5s at 120 BPM) before a pulse may start
+SILENCE_EXIT_SLOTS = 4  # consecutive empty slots before closing an active run (avoids rolling hangover into quiet scenes)
 # An instrumental break this short, sitting between two driven sections, is a
 # drop's quiet middle — not the end of the groove. The pulse is carried across
 # it at the quieter neighbour's depth. Longer breaks, and anything before the
@@ -315,11 +316,20 @@ def _bridge_gaps(active: list[bool], strength: list[float],
         while j < count and not active[j]:
             j += 1
         if 0 < k and j < count and (j - k) <= max_slots:
-            level = min(strength[k - 1], strength[j])
-            for m in range(k, j):
-                active[m] = True
-                strength[m] = level
-                bridged += 1
+            # Require at least 4 active slots on both sides so isolated blips
+            # in a quiet scene do not bridge across long quiet stretches.
+            left_len = 0
+            while k - 1 - left_len >= 0 and active[k - 1 - left_len] and left_len < 4:
+                left_len += 1
+            right_len = 0
+            while j + right_len < count and active[j + right_len] and right_len < 4:
+                right_len += 1
+            if left_len >= 4 and right_len >= 4:
+                level = min(strength[k - 1], strength[j])
+                for m in range(k, j):
+                    active[m] = True
+                    strength[m] = level
+                    bridged += 1
         k = j
     return bridged
 
@@ -556,9 +566,11 @@ def build_beat_plan(lines: list[dict] | None) -> dict | None:
     active = [False] * count
     on = False
     run = 0
+    empty_run = 0
     for k in range(count):
+        empty_run = 0 if mass[k] > 0 else empty_run + 1
         if on:
-            if occupancy[k] < EXIT_OCCUPANCY:
+            if occupancy[k] < EXIT_OCCUPANCY or empty_run >= SILENCE_EXIT_SLOTS:
                 on = False
                 run = 0
         else:
@@ -579,10 +591,15 @@ def build_beat_plan(lines: list[dict] | None) -> dict | None:
     peaks = _find_peaks(rel)
     builds = _find_builds(rel, peaks)
     shaped = _shape_macro(macro, rel, peaks, builds)
-    strength = [
-        max(MACRO_FLOOR, _bucket(_strength_at(smoothed[k]) * (GAIN_LOW + GAIN_SPAN * shaped[k])))
-        for k in range(count)
-    ]
+    strength = []
+    for k in range(count):
+        raw_strength = _strength_at(smoothed[k]) * (GAIN_LOW + GAIN_SPAN * shaped[k])
+        # Quiet sections noticeably sparser than the track's median density settle
+        # toward MACRO_FLOOR so calm verses stay below the UI's beat gate.
+        if rel[k] < 0.72:
+            quiet_taper = max(0.55, rel[k] / 0.72)
+            raw_strength *= quiet_taper
+        strength.append(max(MACRO_FLOOR, _bucket(raw_strength)))
 
     # Instrumental breaks: occupancy only sees sung syllables, so a drop's
     # quiet middle reads as empty slots and the gate closes exactly at the

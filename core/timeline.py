@@ -443,9 +443,9 @@ class PositionClock:
                 # seek landed, even when it is not the target. A paused echo
                 # never changes, so this cannot mistake one for an answer.
                 self.pending_seek = None
-            elif playing and now >= deadline:
-                # Playing: the echo advances, so only time can tell us that the
-                # player is never going to honour the seek.
+            elif now >= deadline:
+                # Timeout expires whether playing or paused so a player that
+                # ignores a paused seek never pins held=True indefinitely.
                 self.pending_seek = None
             else:
                 # The player's pre-seek echo: a projection of where we already

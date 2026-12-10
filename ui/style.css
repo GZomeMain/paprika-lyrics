@@ -285,7 +285,7 @@ html, body {
 @property --beat-strength {
   syntax: '<number>';
   inherits: true;
-  initial-value: 0.6;
+  initial-value: 0;
 }
 
 /* --cover-zoom rides in this declaration on purpose: `transition` is a shorthand
@@ -307,7 +307,7 @@ body.beat-bold {
    different animation. Resting stretches, and Beat sync Off, are exactly 1. */
 body { --line-breath: 1; }
 
-body.beat-live { --line-breath: calc(0.75 + 0.5 * var(--beat-strength, 0.6)); }
+body.beat-live { --line-breath: calc(1 + 0.28 * var(--beat-strength, 0)); }
 
 body.beat-live .ambient-backdrop {
   /* The ease does the "smooth, slow-then-fast" work: 0.2,0.9 accelerates hard
@@ -1372,7 +1372,7 @@ body.mini .fx-canvas,
   content-visibility: visible;
 }
 
-.line:hover {
+.line:not(.is-active):hover {
   opacity: 0.75 !important;
   filter: blur(0.5px) !important;
 }
@@ -1493,9 +1493,9 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
   flex-shrink: 0;   /* a syllable is never squeezed; the word wraps instead */
   white-space: pre;
   transform-origin: bottom center;
-  /* Eased settle used by the sung-word pop; per-frame sway is applied to the
+  /* Eased settle used by the sung-word swell; per-frame sway is applied to the
      inner text layers so it never fights this transition. */
-  transition: transform var(--dur-3) var(--ease-fluid);
+  transition: transform var(--dur-3) cubic-bezier(0.32, 0.72, 0.36, 1);
 }
 
 /* Only lines near the viewport get a compositor hint. Applying will-change to
@@ -1598,11 +1598,11 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
    ========================================================= */
 
 .line.is-active .syllable.passed {
-  transform: scale(1.045);
+  transform: scale(1.02);
 }
 
 .line.is-active .syllable.singing {
-  transform: scale(1.065);
+  transform: scale(1.035);
 }
 
 /* Unsung text on the live line stays readable instead of near-invisible. */
@@ -1636,7 +1636,7 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 
 /* Ad-libs are an aside: they land softly and stay out of the way. */
 .line.is-adlib.is-active .syllable.singing {
-  transform: scale(1.04);
+  transform: scale(1.022);
 }
 
 @keyframes chorus-breathe {
@@ -2251,8 +2251,6 @@ body.is-fullscreen .art-player .transport-play .icon { width: 30px; height: 30px
   flex-direction: column;
   border-radius: 14px;
   background: linear-gradient(176deg, #17121e 0%, #120e18 55%, #0a080e 100%);
-  backdrop-filter: blur(48px) saturate(180%);
-  -webkit-backdrop-filter: blur(48px) saturate(180%);
   border: 1px solid rgba(87, 56, 120, 0.42);
   box-shadow:
     0 28px 75px -12px rgba(0, 0, 0, 0.85),
@@ -6911,147 +6909,7 @@ body.mini .app-sidebar.latency-rail {
   transform: translateY(-50%) scale(1);
 }
 
-/* Responsive Scaling for Compact / Low-Height Displays */
-@media (max-height: 580px) {
-  .app-sidebar.latency-rail {
-    max-height: calc(100vh - 12px);
-  }
-  .sidebar-inner.latency-rail-inner {
-    padding: 6px 0;
-    gap: 3px;
-    max-height: calc(100vh - 12px);
-  }
-  .sidebar-group {
-    gap: 3px;
-  }
-  .sidebar-icon-btn {
-    width: 29px;
-    height: 29px;
-    border-radius: 8px;
-  }
-  .sidebar-corner-top,
-  #sidebar-btn-settings,
-  .sidebar-group-top > .sidebar-icon-btn:first-child {
-    border-top-left-radius: 15px !important;
-    border-top-right-radius: 15px !important;
-    border-bottom-left-radius: 8px !important;
-    border-bottom-right-radius: 8px !important;
-  }
-  .sidebar-corner-bottom,
-  #sb-toggle-trans,
-  .sidebar-group-actions > .sidebar-icon-btn:last-child {
-    border-top-left-radius: 8px !important;
-    border-top-right-radius: 8px !important;
-    border-bottom-left-radius: 15px !important;
-    border-bottom-right-radius: 15px !important;
-  }
-  .sidebar-play-btn {
-    width: 32px;
-    height: 32px;
-  }
-  .sidebar-source-indicator {
-    width: 29px;
-    height: 29px;
-    border-radius: 8px;
-  }
-  .sidebar-step-btn.latency-rail-btn {
-    width: 29px;
-    height: 20px;
-    font-size: 9px;
-    border-radius: 5px;
-  }
-  .sidebar-sync-slider.latency-slider {
-    height: 48px;
-  }
-  .sidebar-sync-slider-col {
-    gap: 3px;
-    padding: 2px 0;
-  }
-  .sidebar-sync-val {
-    font-size: 9px;
-  }
-  .sidebar-divider {
-    margin: 1px 0;
-  }
-}
-
-@media (max-height: 460px) {
-  .app-sidebar.latency-rail {
-    max-height: calc(100vh - 8px);
-    width: 44px;
-    border-radius: 16px 0 0 16px;
-  }
-  .sidebar-inner.latency-rail-inner {
-    padding: 4px 0;
-    gap: 2px;
-    max-height: calc(100vh - 8px);
-  }
-  .sidebar-group {
-    gap: 2px;
-  }
-  .sidebar-icon-btn {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-  }
-  .sidebar-corner-top,
-  #sidebar-btn-settings,
-  .sidebar-group-top > .sidebar-icon-btn:first-child {
-    border-top-left-radius: 12px !important;
-    border-top-right-radius: 12px !important;
-    border-bottom-left-radius: 6px !important;
-    border-bottom-right-radius: 6px !important;
-  }
-  .sidebar-corner-bottom,
-  #sb-toggle-trans,
-  .sidebar-group-actions > .sidebar-icon-btn:last-child {
-    border-top-left-radius: 6px !important;
-    border-top-right-radius: 6px !important;
-    border-bottom-left-radius: 12px !important;
-    border-bottom-right-radius: 12px !important;
-  }
-  .sidebar-icon-btn svg {
-    width: 13px;
-    height: 13px;
-  }
-  .sidebar-play-btn {
-    width: 26px;
-    height: 26px;
-  }
-  .sidebar-play-btn svg {
-    width: 13px;
-    height: 13px;
-  }
-  .sidebar-source-indicator {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-  }
-  .sidebar-source-icon svg {
-    width: 13px;
-    height: 13px;
-  }
-  .sidebar-step-btn.latency-rail-btn {
-    width: 24px;
-    height: 17px;
-    font-size: 8px;
-    border-radius: 4px;
-  }
-  .sidebar-sync-slider.latency-slider {
-    height: 36px;
-  }
-  .sidebar-sync-slider-col {
-    gap: 2px;
-    padding: 1px 0;
-  }
-  .sidebar-sync-val {
-    font-size: 8px;
-  }
-  .sidebar-divider {
-    width: 18px;
-    margin: 1px 0;
-  }
-}
+/* Sidebar base icon styling continues below */
 
 
 
@@ -7707,6 +7565,152 @@ body.latency-rail-hot .resize-e {
   height: 1px !important;
   width: 28px !important;
   margin: 3px 0 !important;
+}
+
+/* Responsive Scaling for Compact / Low-Height Displays (placed after !important rail overrides) */
+@media (max-height: 580px) {
+  .app-sidebar.latency-rail {
+    max-height: calc(100vh - 12px);
+  }
+  .sidebar-inner.latency-rail-inner,
+  .latency-rail-inner {
+    padding: 6px 0 !important;
+    gap: 3px !important;
+    max-height: calc(100vh - 12px);
+  }
+  .sidebar-group {
+    gap: 3px !important;
+  }
+  .sidebar-icon-btn {
+    width: 29px !important;
+    height: 29px !important;
+    border-radius: 8px !important;
+  }
+  .sidebar-corner-top,
+  #sidebar-btn-settings,
+  .sidebar-group-top > .sidebar-icon-btn:first-child {
+    border-top-left-radius: 15px !important;
+    border-top-right-radius: 15px !important;
+    border-bottom-left-radius: 8px !important;
+    border-bottom-right-radius: 8px !important;
+  }
+  .sidebar-corner-bottom,
+  #sb-toggle-trans,
+  .sidebar-group-actions > .sidebar-icon-btn:last-child {
+    border-top-left-radius: 8px !important;
+    border-top-right-radius: 8px !important;
+    border-bottom-left-radius: 15px !important;
+    border-bottom-right-radius: 15px !important;
+  }
+  .sidebar-play-btn {
+    width: 32px !important;
+    height: 32px !important;
+  }
+  .sidebar-source-indicator {
+    width: 29px !important;
+    height: 29px !important;
+    border-radius: 8px !important;
+  }
+  .sidebar-step-btn.latency-rail-btn,
+  .sidebar-arrow-btn.latency-rail-btn {
+    width: 29px !important;
+    height: 20px !important;
+    font-size: 9px !important;
+    border-radius: 5px !important;
+  }
+  .sidebar-sync-slider.latency-slider {
+    height: 48px !important;
+  }
+  .sidebar-sync-slider-col {
+    gap: 3px !important;
+    padding: 2px 0 !important;
+  }
+  .sidebar-sync-val {
+    font-size: 9px !important;
+  }
+  .sidebar-divider {
+    margin: 1px 0 !important;
+  }
+}
+
+@media (max-height: 460px) {
+  .app-sidebar.latency-rail {
+    max-height: calc(100vh - 8px);
+    width: 44px;
+    border-radius: 16px 0 0 16px;
+  }
+  .sidebar-inner.latency-rail-inner,
+  .latency-rail-inner {
+    padding: 4px 0 !important;
+    gap: 2px !important;
+    max-height: calc(100vh - 8px);
+  }
+  .sidebar-group {
+    gap: 2px !important;
+  }
+  .sidebar-icon-btn {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 6px !important;
+  }
+  .sidebar-corner-top,
+  #sidebar-btn-settings,
+  .sidebar-group-top > .sidebar-icon-btn:first-child {
+    border-top-left-radius: 12px !important;
+    border-top-right-radius: 12px !important;
+    border-bottom-left-radius: 6px !important;
+    border-bottom-right-radius: 6px !important;
+  }
+  .sidebar-corner-bottom,
+  #sb-toggle-trans,
+  .sidebar-group-actions > .sidebar-icon-btn:last-child {
+    border-top-left-radius: 6px !important;
+    border-top-right-radius: 6px !important;
+    border-bottom-left-radius: 12px !important;
+    border-bottom-right-radius: 12px !important;
+  }
+  .sidebar-icon-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+  .sidebar-play-btn {
+    width: 26px !important;
+    height: 26px !important;
+  }
+  .sidebar-play-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+  .sidebar-source-indicator {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 6px !important;
+  }
+  .sidebar-source-icon svg {
+    width: 13px;
+    height: 13px;
+  }
+  .sidebar-step-btn.latency-rail-btn,
+  .sidebar-arrow-btn.latency-rail-btn {
+    width: 24px !important;
+    height: 17px !important;
+    font-size: 8px !important;
+    border-radius: 4px !important;
+  }
+  .sidebar-sync-slider.latency-slider {
+    height: 36px !important;
+  }
+  .sidebar-sync-slider-col {
+    gap: 2px !important;
+    padding: 1px 0 !important;
+  }
+  .sidebar-sync-val {
+    font-size: 8px !important;
+  }
+  .sidebar-divider {
+    width: 18px !important;
+    margin: 1px 0 !important;
+  }
 }
 
 /* =========================================================

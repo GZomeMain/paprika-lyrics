@@ -90,6 +90,21 @@ def build_word(sylls: list[dict]) -> dict:
     }
 
 
+def _safe_float(obj: dict, *keys: str, default: float = 0.0) -> float:
+    if not isinstance(obj, dict):
+        return default
+    for key in keys:
+        if key in obj and obj[key] is not None:
+            val = obj[key]
+            if isinstance(val, bool):
+                continue
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return default
+    return default
+
+
 def _extract_letters(raw_syllable: dict, is_seconds: bool) -> list[dict] | None:
     """
     Pulls optional per-letter timing off a syllable when the payload provides it.
@@ -118,8 +133,8 @@ def _extract_letters(raw_syllable: dict, is_seconds: bool) -> list[dict] | None:
         if not isinstance(item, dict):
             continue
         txt = item.get("Text") or item.get("text") or item.get("Char") or item.get("char") or ""
-        st = float(item.get("StartTime") or item.get("startTime") or 0) * scale
-        et = float(item.get("EndTime") or item.get("endTime") or 0) * scale
+        st = _safe_float(item, "StartTime", "startTime", default=0.0) * scale
+        et = _safe_float(item, "EndTime", "endTime", default=0.0) * scale
         if et <= st:
             et = st + 80.0
         out.append({"text": txt, "startTimeMs": st, "endTimeMs": et})
@@ -339,31 +354,6 @@ def _flatten_lrclib(lrc_lines: list[dict]) -> list[tuple[str, str, int]]:
     return entries
 
 
-def _match_lrclib_run(syl_words: list[str], occurrences: list[tuple[str, str, int]]) -> tuple[int, int] | None:
-    """
-    Longest exact word-run match of `syl_words` anywhere in the flattened LRC
-    stream. Returns (matched word count, start index) or None. Sliding-window
-    matching survives repeated choruses (every occurrence matches) and can
-    never glue unrelated words the way length-only matching did.
-    """
-    n, m = len(syl_words), len(occurrences)
-    if n == 0 or m == 0:
-        return None
-    best: tuple[int, int] | None = None
-    for start in range(m):
-        if occurrences[start][0] != syl_words[0]:
-            continue
-        i, j = 0, start
-        while i < n and j < m and syl_words[i] == occurrences[j][0]:
-            i += 1
-            j += 1
-        if best is None or i > best[0]:
-            best = (i, start)
-            if i == n:
-                break  # full match; cannot do better
-    return best if best and best[0] > 0 else None
-
-
 def _find_lrclib_runs(syl_words: list[str], occurrences: list[tuple[str, str, int]],
                       claimed: set[int] | None = None) -> list[tuple[int, int]]:
     """
@@ -524,32 +514,6 @@ def _lrclib_reference_plan(
         item["reference_offset_ms"] = float(lrc_lines[first_line].get("startTimeMs")) - item["s_time"]
 
 
-def merge_lrclib_text(syllables: list[dict], lrc_lines: list[dict]) -> tuple[str, float | None]:
-    """
-    Stateless single-item match: finds the LRCLIB words matching these
-    syllables and returns (text, matched_start_ms), or ("", None).
-
-    The returned timestamp is the matched line's own start — the honest global
-    position of the syllables. NOTE: this is the single-item primitive only.
-    The parse pipeline uses _lrclib_reference_plan instead, because repeated
-    choruses occur at several timestamps and only the track-wide consensus
-    plan can give each performance its own occurrence.
-    """
-    if not lrc_lines:
-        return "", None
-    occurrences = _flatten_lrclib(lrc_lines)
-    syl_words = [w for s in syllables
-                 for w, _raw in _match_tokens(clean_syllable_text(s["rawText"]))]
-    best = _match_lrclib_run(syl_words, occurrences)
-    if not best:
-        return "", None
-    matched, start_idx = best
-    first_line = occurrences[start_idx][2]
-    text = " ".join(occurrences[k][1] for k in range(start_idx, start_idx + matched))
-    matched_start = lrc_lines[first_line].get("startTimeMs")
-    return text, (float(matched_start) if matched_start is not None else None)
-
-
 def _lrclib_line_metrics(line: dict) -> tuple[float, float, float, int] | None:
     """
     Per-line musical metrics for the timing model: (mean inter-onset interval,
@@ -611,7 +575,8 @@ def _lrclib_syllable_is_stressed(sylls: list[dict], i: int) -> bool:
     'the', 'of') is rushed. Word-final syllables of multi-syllable words are
     also lightly favoured — English stresses the root, but releases the tail.
     """
-    txt = clean_syllable_text(sylls[i].get("rawText") or sylls[i].get("text") or "")
+    raw = sylls[i].get("rawText") or sylls[i].get("text") or ""
+    txt = clean_syllable_text(raw)
     low = re.sub(r"[^\w']", "", txt).lower()
     if not low:
         return False
@@ -625,7 +590,7 @@ def _lrclib_syllable_is_stressed(sylls: list[dict], i: int) -> bool:
         return True
     # Word-final release: the syllable ends a word (trailing space in the raw
     # stream) and is not the line's very first syllable.
-    if i > 0 and (txt.endswith(" ") or txt.endswith("\t")):
+    if i > 0 and (raw.endswith(" ") or raw.endswith("\t")):
         return True
     return False
 
@@ -698,6 +663,10 @@ def enrich_lrclib_word_timings(lines: list[dict]) -> None:
         durations = []
         for i in range(len(sylls)):
             durations.append(stressed_dur if i in stressed else max(120.0, base))
+        total_dur = sum(durations)
+        if total_dur > window and total_dur > 0:
+            scale = window / total_dur
+            durations = [d * scale for d in durations]
 
         # Write back, keeping the last syllable's end at the window's edge.
         cur = sylls[0]["startTimeMs"]
@@ -795,14 +764,18 @@ def detect_is_seconds(content: list[dict]) -> bool:
         for s in sylls:
             if not isinstance(s, dict):
                 continue
-            st = float(s.get("StartTime") or s.get("startTime") or 0)
-            et = float(s.get("EndTime") or s.get("endTime") or st)
+            st = _safe_float(s, "StartTime", "startTime", default=0.0)
+            et = _safe_float(s, "EndTime", "endTime", default=st)
             max_ts = max(max_ts, st, et)
             if et > st:
                 durations.append(et - st)
 
-        i_st = float(item.get("StartTime") or item.get("startTime") or lead.get("StartTime") or lead.get("startTime") or 0)
-        i_et = float(item.get("EndTime") or item.get("endTime") or lead.get("EndTime") or lead.get("endTime") or i_st)
+        i_st = _safe_float(item, "StartTime", "startTime", default=0.0)
+        if "StartTime" not in item and "startTime" not in item:
+            i_st = _safe_float(lead, "StartTime", "startTime", default=0.0)
+        i_et = _safe_float(item, "EndTime", "endTime", default=i_st)
+        if "EndTime" not in item and "endTime" not in item:
+            i_et = _safe_float(lead, "EndTime", "endTime", default=i_st)
         max_ts = max(max_ts, i_st, i_et)
         if i_et > i_st:
             durations.append(i_et - i_st)
@@ -886,25 +859,29 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
             item.get("OppositeAlign") or item.get("oppositeAlign")
         )
         vocal_tracks = _extract_vocal_tracks(item)
-        fallback_item_start = float(item.get("StartTime") or item.get("startTime") or 0) * (1000.0 if is_seconds else 1.0)
-        fallback_item_end = float(item.get("EndTime") or item.get("endTime") or 0) * (1000.0 if is_seconds else 1.0)
+        fallback_item_start = _safe_float(item, "StartTime", "startTime", default=0.0) * (1000.0 if is_seconds else 1.0)
+        fallback_item_end = _safe_float(item, "EndTime", "endTime", default=0.0) * (1000.0 if is_seconds else 1.0)
 
         for track_obj, is_bg_default in vocal_tracks:
             raw_words_native = track_obj.get("Words") or track_obj.get("words")
             raw_syllables = track_obj.get("Syllables") or track_obj.get("syllables") or []
 
-            raw_s = track_obj.get("StartTime") or track_obj.get("startTime")
-            if (raw_s is None or float(raw_s) == 0) and isinstance(raw_syllables, list):
+            raw_s = track_obj["StartTime"] if "StartTime" in track_obj else track_obj.get("startTime")
+            raw_s_num = _safe_float(track_obj, "StartTime", "startTime", default=0.0)
+            if (raw_s is None or raw_s_num == 0.0) and isinstance(raw_syllables, list):
                 first_syl = next((s for s in raw_syllables if isinstance(s, dict)), None)
                 if first_syl is not None:
-                    raw_s = first_syl.get("StartTime") or first_syl.get("startTime")
+                    fs_val = first_syl["StartTime"] if "StartTime" in first_syl else first_syl.get("startTime")
+                    if fs_val is not None:
+                        raw_s = fs_val
+                        raw_s_num = _safe_float(first_syl, "StartTime", "startTime", default=0.0)
             if raw_s is None:
                 s_time = fallback_item_start
             else:
-                s_time = float(raw_s) * (1000.0 if is_seconds else 1.0)
+                s_time = raw_s_num * (1000.0 if is_seconds else 1.0)
 
-            raw_e = track_obj.get("EndTime") or track_obj.get("endTime")
-            item_e_time = float(raw_e) * (1000.0 if is_seconds else 1.0) if raw_e is not None else fallback_item_end
+            raw_e = track_obj["EndTime"] if "EndTime" in track_obj else track_obj.get("endTime")
+            item_e_time = _safe_float(track_obj, "EndTime", "endTime", default=0.0) * (1000.0 if is_seconds else 1.0) if raw_e is not None else fallback_item_end
 
             is_bg = is_bg_default or item_opposite or bool(
                 track_obj.get("IsBackground") or track_obj.get("isBackground") or
@@ -947,8 +924,8 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
                         for s in w_sylls:
                             if not isinstance(s, dict):
                                 continue
-                            st = float(s.get("StartTime") or s.get("startTime") or 0) * (1000.0 if is_seconds else 1.0)
-                            et = float(s.get("EndTime") or s.get("endTime") or 0) * (1000.0 if is_seconds else 1.0)
+                            st = _safe_float(s, "StartTime", "startTime", default=0.0) * (1000.0 if is_seconds else 1.0)
+                            et = _safe_float(s, "EndTime", "endTime", default=0.0) * (1000.0 if is_seconds else 1.0)
                             if et <= st:
                                 et = st + 350.0
                             clean_s_list.append({
@@ -961,8 +938,8 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
                             })
                             total_syllables_found += 1
                     else:
-                        st = float(w.get("StartTime") or w.get("startTime") or 0) * (1000.0 if is_seconds else 1.0)
-                        et = float(w.get("EndTime") or w.get("endTime") or 0) * (1000.0 if is_seconds else 1.0)
+                        st = _safe_float(w, "StartTime", "startTime", default=0.0) * (1000.0 if is_seconds else 1.0)
+                        et = _safe_float(w, "EndTime", "endTime", default=0.0) * (1000.0 if is_seconds else 1.0)
                         if et <= st:
                             et = st + 350.0
                         clean_s_list.append({
@@ -975,7 +952,8 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
                         })
                         total_syllables_found += 1
 
-                    words.append(build_word(clean_s_list))
+                    if clean_s_list:
+                        words.append(build_word(clean_s_list))
 
                 e_time = words[-1]["endTimeMs"] if words else s_time + 4000.0
                 line_plain = " ".join(w["text"] for w in words)
@@ -1000,8 +978,8 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
                     txt = s.get("Text") or s.get("text") or ""
                     if txt.endswith(" ") or txt.endswith("\t"):
                         has_trailing_spaces = True
-                    s_start = float(s.get("StartTime") or s.get("startTime") or 0) * (1000.0 if is_seconds else 1.0)
-                    s_end = float(s.get("EndTime") or s.get("endTime") or 0) * (1000.0 if is_seconds else 1.0)
+                    s_start = _safe_float(s, "StartTime", "startTime", default=0.0) * (1000.0 if is_seconds else 1.0)
+                    s_end = _safe_float(s, "EndTime", "endTime", default=0.0) * (1000.0 if is_seconds else 1.0)
                     if s_end <= s_start:
                         s_end = s_start + 350.0
 
@@ -1085,13 +1063,14 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
         else:
             words = fallback_segment_syllables(clean_syllables)
 
+        item_end = _safe_float(item, "e_time", default=0.0)
         if clean_syllables:
             e_time = clean_syllables[-1]["endTimeMs"]
-        elif item.get("e_time", 0.0) > s_time:
-            e_time = item["e_time"]
+        elif item_end > s_time:
+            e_time = item_end
         else:
             e_time = s_time + 4000.0
-        if e_time <= s_time:
+        if not math.isfinite(e_time) or e_time <= s_time:
             e_time = s_time + 4000.0
 
         line_plain_text = reference_text if reference_text else " ".join(w["text"] for w in words)
@@ -1112,16 +1091,29 @@ def parse_spicy_body(body: dict, lrclib_lines: list[dict] = None) -> tuple[list[
 
 
 def parse_lrc(lrc_text: str) -> list[dict]:
-    pattern = re.compile(r'\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)')
+    tag_re = re.compile(r'\[(\d+):(\d{2})(?:\.(\d{1,3}))?\]')
     parsed = []
-    for line in lrc_text.strip().split('\n'):
-        match = pattern.match(line.strip())
-        if match:
-            m, s, ms_str, text = match.groups()
-            ms = int(m) * 60000 + int(s) * 1000 + int(ms_str) * (10 if len(ms_str) == 2 else 1)
-            clean_txt = text.strip()
-            if clean_txt and not clean_txt.startswith("Chorus") and not clean_txt.startswith("Verse"):
-                parsed.append((ms, clean_txt))
+    for line in (lrc_text or "").strip().split('\n'):
+        raw_line = line.strip()
+        tags = list(tag_re.finditer(raw_line))
+        if not tags:
+            continue
+        clean_txt = tag_re.sub("", raw_line).strip()
+        if not clean_txt or clean_txt.startswith("Chorus") or clean_txt.startswith("Verse"):
+            continue
+        for match in tags:
+            m, s, ms_str = match.groups()
+            if ms_str is None:
+                ms_part = 0
+            elif len(ms_str) == 1:
+                ms_part = int(ms_str) * 100
+            elif len(ms_str) == 2:
+                ms_part = int(ms_str) * 10
+            else:
+                ms_part = int(ms_str)
+            ms = int(m) * 60000 + int(s) * 1000 + ms_part
+            parsed.append((ms, clean_txt))
+    parsed.sort(key=lambda pair: pair[0])
 
     result = []
     for i in range(len(parsed)):

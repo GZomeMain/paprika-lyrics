@@ -667,6 +667,14 @@ class HeldReadingTest(unittest.TestCase):
         clock.note_seek(120_000.0, 0.1)
         self.assertTrue(clock.observe(10_200.0, 0.2, playing=True).held)
 
+    def test_paused_pending_seek_times_out_after_deadline(self):
+        clock = PositionClock()
+        clock.observe(10_000.0, 0.0, playing=False)
+        clock.note_seek(50_000.0, 0.1)
+        self.assertTrue(clock.observe(10_000.0, 0.5, playing=False).held)
+        # Past SEEK_TIMEOUT_S while still paused with unchanged echo: timeout releases hold.
+        self.assertFalse(clock.observe(10_000.0, 10.0, playing=False).held)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,6 +141,37 @@ class SimpMusicBridgeTest(unittest.TestCase):
             mock_server.shutdown()
             mock_server.server_close()
 
+    def test_m3_m5_malformed_track_numbers_reload_and_shutdown_200(self):
+        # Malformed numeric strings must coerce safely without raising
+        self.bridge.handle_sync_track({
+            "title": "Test Song",
+            "artist": "Test Artist",
+            "durationMs": "not-a-number",
+            "positionMs": "NaN",
+            "isPlaying": True,
+        })
+        from unittest import mock
+        self.assertIsInstance(self.bridge.last_track_meta, dict)
+        self.bridge.last_track_sig = "old_sig"
+        with mock.patch.object(self.bridge, "handle_sync_track") as mock_sync:
+            self.bridge.request_reload()
+            self.assertIsNone(self.bridge.last_track_sig)
+            mock_sync.assert_called_once()
+
+        # /shutdown returns HTTP 200 before destroying the window
+        destroyed = []
+        self.fake_window.destroy = lambda: destroyed.append(True)
+        req = Request(
+            f"http://127.0.0.1:{SIMPMUSIC_IPC_PORT}/shutdown",
+            data=b"{}",
+            method="POST",
+            headers={"Content-Type": "application/json", "Content-Length": "2"},
+        )
+        with urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+        time.sleep(0.05)
+        self.assertEqual(destroyed, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

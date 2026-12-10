@@ -176,6 +176,10 @@ let activeLineIdx = -1;
 let activeScrollLineIdx = -1;
 let lastActiveSig = "";
 let lastPartingLine = -1; // line currently carrying has-growing (so it clears when active moves on)
+let lastWrittenScrollTop = -1;
+let lastWrittenScrollLeft = -1;
+let cachedIntroDotsEl = null;
+let cachedIntroDotsDisplay = '';
 let userScrolledRecently = false;
 let userScrollTimer = null;
 let lastDisplayedSecond = -1;
@@ -212,7 +216,6 @@ const container = document.getElementById('lyrics-container');
 const playBtns = [
   document.getElementById('art-tp-play'),
   document.getElementById('side-tp-play'),
-  document.getElementById('sidebar-btn-play'),
 ].filter(Boolean);
 // NOTE: the old #latency-bar / #latency-label elements were removed from the
 // DOM when the latency rail and settings page replaced them; the guarded
@@ -393,6 +396,7 @@ function ensureFontFace(id) {
       return true;
     });
   }).catch(() => {
+    fontFacePromises.delete(id);
     fontFaceState.set(id, 'failed');
     return false;
   });
@@ -473,11 +477,18 @@ function fontRun(name, args, busyLabel) {
   renderFontPanel();
   if (busyLabel) setFontStatus(busyLabel);
   return fontBridge(name, ...args)
-    .then((snapshot) => { applyFontSnapshot(snapshot, snapshot && snapshot.status); })
+    .then((snapshot) => {
+      applyFontSnapshot(snapshot, snapshot && snapshot.status);
+      return snapshot;
+    })
     .catch((err) => {
       setFontStatus('That did not work: ' + (err && err.message ? err.message : err));
+      throw err;
     })
-    .then(() => { fontBusy = false; renderFontPanel(); });
+    .finally(() => {
+      fontBusy = false;
+      renderFontPanel();
+    });
 }
 
 function importFonts() {
@@ -996,8 +1007,10 @@ function toggleFullscreen() {
   // The two are mutually exclusive modes of one window: fullscreen covers the
   // whole monitor, so it is always entered from the normal windowed state.
   if (miniMode && !isFullscreen) setMiniMode(false);
-  if (window.pywebview && window.pywebview.api && window.pywebview.api.toggle_fullscreen) {
-    window.pywebview.api.toggle_fullscreen().then((state) => setFullscreen(!!state));
+  if (window.pywebview?.api?.toggle_fullscreen) {
+    window.pywebview.api.toggle_fullscreen()
+      .then((state) => setFullscreen(!!state))
+      .catch(() => {});
   } else {
     // Browser/dev fallback: no native window, just scale the layout.
     setFullscreen(!isFullscreen);
@@ -1445,7 +1458,9 @@ function updateLatencyUI() {
   if (window.renderModalLatencyFader) window.renderModalLatencyFader();
 }
 
+let _bootingSettings = false;
 function syncSettingsPanel() {
+  if (_bootingSettings) return;
   setValueText(document.querySelector('#qp-trans .qp-state'), showSecondary ? 'On' : 'Off');
   setValueText(document.querySelector('#qp-font .qp-state'), (faceById(lyricFontName) || { label: 'System' }).label);
   setValueText(document.querySelector('#qp-ui-font .qp-state'), (faceById(uiFontName) || { label: 'Inter' }).label);
@@ -2140,6 +2155,9 @@ let beatPlanIndex = 0;    // cursor; the playhead usually walks forward
 let beatPhaseIndex = 0;   // cursor for the build/drop spans
 let beatPhase = null;     // 'build' | 'drop' | null, the shape the pulse is in
 let beatBpm = 0;
+let beatTargetStrength = 0;
+let beatCurrentStrength = 0;
+let beatGateOpen = false;
 const BEAT_LEAD_FRAC = 0.16;
 
 function beatRunAt(ms) {
@@ -2184,10 +2202,13 @@ function alignBeatToGrid(ms) {
 function stopBeatEngine() {
   beatPlanIndex = 0;
   beatPhaseIndex = 0;
+  beatTargetStrength = 0;
+  beatCurrentStrength = 0;
+  beatGateOpen = false;
   setBeatPhase(null);
   const body = document.body;
   body.classList.remove('beat-on', 'beat-bold', 'beat-live');
-  body.style.removeProperty('--beat-strength');
+  body.style.setProperty('--beat-strength', '0');
   if (window.audioDspClock) window.audioDspClock.reset();
 }
 
@@ -2217,27 +2238,81 @@ function pulseRange() {
   return `${lo.toFixed(1)}\u2013${hi.toFixed(1)}`;
 }
 
+function updateBeatEnvelope(dt) {
+  const body = document.body;
+  if (!body) return true;
+  if (!isPlaying || sliderBeat === 0 || beatLevel === 0 || reducedMotion || !beatPlan) {
+    beatTargetStrength = 0;
+    beatCurrentStrength = 0;
+    beatGateOpen = false;
+    if (body.classList.contains('beat-live')) {
+      body.style.setProperty('--beat-strength', '0');
+      body.classList.remove('beat-live');
+      setBeatPhase(null);
+    }
+    return true;
+  }
+
+  const clampedMs = Math.min(50, Math.max(0, dt || 16.6));
+  const diff = beatTargetStrength - beatCurrentStrength;
+  if (Math.abs(diff) <= 0.004 && beatTargetStrength === 0) {
+    beatCurrentStrength = 0;
+    if (body.classList.contains('beat-live')) {
+      body.style.setProperty('--beat-strength', '0');
+      body.classList.remove('beat-live');
+      setBeatPhase(null);
+    }
+    return true;
+  }
+
+  // Smooth attack (~1.4s) so bg sync blooms in gradually with the music,
+  // and smooth release (~0.85s) so it fades out gently into quiet sections.
+  const tauMs = diff > 0 ? 1400 : 850;
+  const alpha = Math.min(1, clampedMs / tauMs);
+  beatCurrentStrength += diff * alpha;
+  body.style.setProperty('--beat-strength', Math.max(0, beatCurrentStrength).toFixed(3));
+  return Math.abs(diff) < 0.004;
+}
+
 function updateBeatLive(ms) {
   const body = document.body;
   if (sliderBeat === 0 || beatLevel === 0 || reducedMotion || !beatPlan || !isPlaying) {
+    beatTargetStrength = 0;
+    beatCurrentStrength = 0;
+    beatGateOpen = false;
+    body.style.setProperty('--beat-strength', '0');
     if (body.classList.contains('beat-live')) body.classList.remove('beat-live');
+    setBeatPhase(null);
     return;
   }
 
   const run = beatRunAt(ms);
-  const beatMinGate = 0.46 * (1.1 - (sliderBeat / 100) * 0.3);
+  const sliderFrac = sliderBeat / 100;
+  const enterGate = 0.56 - sliderFrac * 0.08;
+  const exitGate = enterGate - 0.10;
+  const stasis = window.customizationModules && window.customizationModules.stasis;
+  const stasisDamp = stasis ? Math.max(0, 1 - (stasis.stasisFactor || 0) * 1.35) : 1;
+
+  const passesGate = !!(run && run[2] >= (beatGateOpen ? exitGate : enterGate) && stasisDamp > 0.05);
   const live = body.classList.contains('beat-live');
-  if (run && run[2] >= beatMinGate) {
-    const scale = (sliderBeat / 100) * 0.95;
-    body.style.setProperty('--beat-strength', (run[2] * scale).toFixed(2));
+
+  if (passesGate) {
+    beatGateOpen = true;
+    const scale = sliderFrac * 0.95;
+    beatTargetStrength = run[2] * scale * stasisDamp;
     if (!live) {
+      // Start at 0 strength so frame 1 of .beat-live has zero jump;
+      // updateBeatEnvelope() swells --beat-strength in smoothly.
+      beatCurrentStrength = 0;
+      body.style.setProperty('--beat-strength', '0');
       alignBeatToGrid(ms);
       body.classList.add('beat-live');
     }
     setBeatPhase(beatPhaseAt(ms));
-  } else if (live) {
-    body.classList.remove('beat-live');
-    setBeatPhase(null);
+  } else {
+    beatGateOpen = false;
+    beatTargetStrength = 0;
+    // updateBeatEnvelope() handles fading --beat-strength to 0 before removing .beat-live
   }
 }
 
@@ -2415,12 +2490,9 @@ class AudioDspClockEngine {
 
   process(ms, delta) {
     if (!beatPlan || sliderBeat === 0 || beatLevel === 0 || reducedMotion || !isPlaying) return;
+    if (!beatGateOpen || beatTargetStrength <= 0) return;
     const run = beatRunAt(ms);
     if (!run) return;
-
-    // Gate calm / no-beat parts: only fire pulses during genuine rhythm sections
-    const beatMinGate = 0.46 * (1.1 - (sliderBeat / 100) * 0.3);
-    if (run[2] < beatMinGate) return;
 
     const period = beatPlan.periodMs;
     if (period <= 0) return;
@@ -2429,20 +2501,31 @@ class AudioDspClockEngine {
     const beatGridIdx = Math.floor((ms - phaseOffset) / period);
     const subGridIdx = Math.floor(((ms - phaseOffset) * 2) / period);
 
+    // Sync grid cursor silently on initial entry or after a jump/seek so we never
+    // slam a catch-up beat transient on frame 1 of entering a section.
+    if (this.lastBeatGridIndex < 0 || (beatGridIdx - this.lastBeatGridIndex) > 2) {
+      this.lastBeatGridIndex = beatGridIdx;
+      this.lastSubBeatGridIndex = subGridIdx;
+      return;
+    }
+
+    const envGain = beatTargetStrength > 0.01 ? Math.min(1, beatCurrentStrength / beatTargetStrength) : 0;
+    if (envGain <= 0.02) return;
+
     const lookaheadMs = Math.max(8, Math.min(24, (delta || 16.6) * 0.75 + this.avgJitter * 0.5));
     const nextBeatMs = phaseOffset + (beatGridIdx + 1) * period;
     const timeToNextBeat = nextBeatMs - ms;
 
     if (beatGridIdx > this.lastBeatGridIndex && (timeToNextBeat <= lookaheadMs || ms >= phaseOffset + beatGridIdx * period)) {
       this.lastBeatGridIndex = beatGridIdx;
-      const strength = run[2] * (sliderBeat / 100) * 0.90;
+      const strength = run[2] * (sliderBeat / 100) * 0.90 * envGain;
       const isDrop = beatPhaseAt(ms) === 'drop';
       triggerBeatTransient(strength, isDrop);
     }
 
     if (subGridIdx > this.lastSubBeatGridIndex && subGridIdx !== beatGridIdx * 2 && sliderBeat >= 35) {
       this.lastSubBeatGridIndex = subGridIdx;
-      const strength = run[2] * (sliderBeat / 100) * 0.45;
+      const strength = run[2] * (sliderBeat / 100) * 0.45 * envGain;
       triggerSubBeatTransient(strength);
     }
   }
@@ -2664,9 +2747,78 @@ class AirParticlePool {
 // 2: Diamond Crystal Star (tapered 4-point radiant celestial starlight glint)
 // 3: 8-Point Celestial Cross Star (major cardinal diffraction rays with diagonal micro-glints)
 
+const _airSpriteCache = new Map();
+function _getAirSpriteCanvas(kind, r, g, b) {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const qr = r & 0xf8;
+  const qg = g & 0xf8;
+  const qb = b & 0xf8;
+  const key = `${kind}:${qr},${qg},${qb}`;
+  const cached = _airSpriteCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  const dim = kind === 'luminous-orb' ? 96 : 64;
+  canvas.width = dim;
+  canvas.height = dim;
+  const sctx = canvas.getContext('2d');
+  if (!sctx || typeof sctx.createRadialGradient !== 'function') return null;
+
+  const half = dim * 0.5;
+  const grad = sctx.createRadialGradient(half, half, 0, half, half, half);
+  if (kind === 'bokeh-orb') {
+    grad.addColorStop(0, `rgba(${qr}, ${qg}, ${qb}, 0.50)`);
+    grad.addColorStop(0.28, `rgba(${qr}, ${qg}, ${qb}, 0.24)`);
+    grad.addColorStop(0.62, `rgba(${qr}, ${qg}, ${qb}, 0.08)`);
+    grad.addColorStop(1, `rgba(${qr}, ${qg}, ${qb}, 0)`);
+  } else if (kind === 'core-white') {
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+    grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.55)');
+    grad.addColorStop(1, `rgba(${qr}, ${qg}, ${qb}, 0)`);
+  } else if (kind === 'luminous-orb') {
+    grad.addColorStop(0, `rgba(${qr}, ${qg}, ${qb}, 0.18)`);
+    grad.addColorStop(0.55, `rgba(${qr}, ${qg}, ${qb}, 0.26)`);
+    grad.addColorStop(0.82, `rgba(${qr}, ${qg}, ${qb}, 0.34)`);
+    grad.addColorStop(0.92, 'rgba(255, 255, 255, 0.16)');
+    grad.addColorStop(1, `rgba(${qr}, ${qg}, ${qb}, 0)`);
+  } else if (kind === 'glint-white') {
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.42)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  } else if (kind === 'star-halo') {
+    grad.addColorStop(0, `rgba(${qr}, ${qg}, ${qb}, 0.52)`);
+    grad.addColorStop(0.38, `rgba(${qr}, ${qg}, ${qb}, 0.20)`);
+    grad.addColorStop(1, `rgba(${qr}, ${qg}, ${qb}, 0)`);
+  }
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, half, 0, Math.PI * 2);
+  sctx.fill();
+
+  if (_airSpriteCache.size >= 48) {
+    const oldestKey = _airSpriteCache.keys().next().value;
+    _airSpriteCache.delete(oldestKey);
+  }
+  _airSpriteCache.set(key, canvas);
+  return canvas;
+}
+
 function drawAirBokehOrb(ctx, x, y, size, r, g, b, alpha, bloom) {
-  // Refined cosmic stardust mote: multi-stop atmospheric corona + pinpoint starlight core
   const rad = size * 1.45 * bloom;
+  const coreRad = Math.max(0.9, size * 0.30);
+  const canDrawImage = typeof ctx.drawImage === 'function';
+  const orbSprite = canDrawImage ? _getAirSpriteCanvas('bokeh-orb', r, g, b) : null;
+  const coreSprite = canDrawImage ? _getAirSpriteCanvas('core-white', r, g, b) : null;
+  if (orbSprite && coreSprite) {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * alpha;
+    ctx.drawImage(orbSprite, x - rad, y - rad, rad * 2, rad * 2);
+    ctx.drawImage(coreSprite, x - coreRad, y - coreRad, coreRad * 2, coreRad * 2);
+    ctx.globalAlpha = prevAlpha;
+    return;
+  }
+
+  // Fallback for headless mock contexts without drawImage
   const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
   grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.50})`);
   grad.addColorStop(0.28, `rgba(${r}, ${g}, ${b}, ${alpha * 0.24})`);
@@ -2677,8 +2829,6 @@ function drawAirBokehOrb(ctx, x, y, size, r, g, b, alpha, bloom) {
   ctx.arc(x, y, rad, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crisp starlight pinpoint core with soft falloff
-  const coreRad = Math.max(0.9, size * 0.30);
   const coreGrad = ctx.createRadialGradient(x, y, 0, x, y, coreRad);
   coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
   coreGrad.addColorStop(0.45, `rgba(255, 255, 255, ${alpha * 0.55})`);
@@ -2690,8 +2840,23 @@ function drawAirBokehOrb(ctx, x, y, size, r, g, b, alpha, bloom) {
 }
 
 function drawAirLuminousOrb(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapeParam) {
-  // Soft-feathered optical bokeh lens disc with subtle rim caustic (replaces 4-circle flower)
   const rad = size * (1.25 + (shapeParam || 0) * 0.15) * bloom;
+  const glintDist = rad * 0.32;
+  const gx = x + Math.cos(rot - 0.7) * glintDist;
+  const gy = y + Math.sin(rot - 0.7) * glintDist;
+  const glintRad = Math.max(1.0, rad * 0.22);
+  const canDrawImage = typeof ctx.drawImage === 'function';
+  const orbSprite = canDrawImage ? _getAirSpriteCanvas('luminous-orb', r, g, b) : null;
+  const glintSprite = canDrawImage ? _getAirSpriteCanvas('glint-white', 255, 255, 255) : null;
+  if (orbSprite && glintSprite) {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * alpha;
+    ctx.drawImage(orbSprite, x - rad, y - rad, rad * 2, rad * 2);
+    ctx.drawImage(glintSprite, gx - glintRad, gy - glintRad, glintRad * 2, glintRad * 2);
+    ctx.globalAlpha = prevAlpha;
+    return;
+  }
+
   const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
   grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.18})`);
   grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${alpha * 0.26})`);
@@ -2703,11 +2868,6 @@ function drawAirLuminousOrb(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapePa
   ctx.arc(x, y, rad, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle off-center specular glint inside the lens disc
-  const glintDist = rad * 0.32;
-  const gx = x + Math.cos(rot - 0.7) * glintDist;
-  const gy = y + Math.sin(rot - 0.7) * glintDist;
-  const glintRad = Math.max(1.0, rad * 0.22);
   const glintGrad = ctx.createRadialGradient(gx, gy, 0, gx, gy, glintRad);
   glintGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.42})`);
   glintGrad.addColorStop(1, `rgba(255, 255, 255, 0)`);
@@ -2726,27 +2886,28 @@ function drawAirDiamondStar(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapePa
   ctx.translate(x, y);
   ctx.rotate(rot);
 
-  // Soft celestial aura
   const haloRad = size * 1.8 * bloom;
-  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloRad);
-  halo.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.50})`);
-  halo.addColorStop(0.40, `rgba(${r}, ${g}, ${b}, ${alpha * 0.18})`);
-  halo.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
-  ctx.fill();
+  const canDrawImage = typeof ctx.drawImage === 'function';
+  const haloSprite = canDrawImage ? _getAirSpriteCanvas('star-halo', r, g, b) : null;
+  if (haloSprite) {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * alpha;
+    ctx.drawImage(haloSprite, -haloRad, -haloRad, haloRad * 2, haloRad * 2);
+    ctx.globalAlpha = prevAlpha;
+  } else {
+    const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloRad);
+    halo.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.50})`);
+    halo.addColorStop(0.40, `rgba(${r}, ${g}, ${b}, ${alpha * 0.18})`);
+    halo.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   const rayLen = size * (1.45 + shapeParam * 0.45);
   const rayWidth = Math.max(0.6, size * (0.10 + shapeParam * 0.08));
-
-  // Tapered diamond ray fill with smooth radial fade to zero
-  const starGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, rayLen);
-  starGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.98)})`);
-  starGrad.addColorStop(0.35, `rgba(255, 255, 255, ${alpha * 0.72})`);
-  starGrad.addColorStop(0.75, `rgba(${r}, ${g}, ${b}, ${alpha * 0.30})`);
-  starGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = starGrad;
+  ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.84)})`;
 
   // Vertical ray
   ctx.beginPath();
@@ -2770,14 +2931,22 @@ function drawAirDiamondStar(ctx, x, y, size, rot, r, g, b, alpha, bloom, shapePa
 
   // Soft starlight crystal core
   const centerRad = Math.max(1.1, size * 0.28);
-  const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, centerRad);
-  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
-  coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.55})`);
-  coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = coreGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, centerRad, 0, Math.PI * 2);
-  ctx.fill();
+  const coreSprite = canDrawImage ? _getAirSpriteCanvas('core-white', r, g, b) : null;
+  if (coreSprite) {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * alpha;
+    ctx.drawImage(coreSprite, -centerRad, -centerRad, centerRad * 2, centerRad * 2);
+    ctx.globalAlpha = prevAlpha;
+  } else {
+    const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, centerRad);
+    coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
+    coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.55})`);
+    coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, centerRad, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.restore();
 }
@@ -2787,26 +2956,28 @@ function drawAirCelestialSparkle(ctx, x, y, size, rot, r, g, b, alpha, bloom, sh
   ctx.translate(x, y);
   ctx.rotate(rot);
 
-  // Ethereal starlight aura
   const haloRad = size * 1.9 * bloom;
-  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloRad);
-  halo.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.52})`);
-  halo.addColorStop(0.35, `rgba(${r}, ${g}, ${b}, ${alpha * 0.20})`);
-  halo.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
-  ctx.fill();
+  const canDrawImage = typeof ctx.drawImage === 'function';
+  const haloSprite = canDrawImage ? _getAirSpriteCanvas('star-halo', r, g, b) : null;
+  if (haloSprite) {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * alpha;
+    ctx.drawImage(haloSprite, -haloRad, -haloRad, haloRad * 2, haloRad * 2);
+    ctx.globalAlpha = prevAlpha;
+  } else {
+    const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloRad);
+    halo.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.52})`);
+    halo.addColorStop(0.35, `rgba(${r}, ${g}, ${b}, ${alpha * 0.20})`);
+    halo.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, haloRad, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  // Primary 4 needle-thin cardinal rays with radial fade
   const mainLen = size * (1.5 + shapeParam * 0.5);
   const mainWidth = Math.max(0.55, size * 0.10);
-  const mainGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, mainLen);
-  mainGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
-  mainGrad.addColorStop(0.35, `rgba(255, 255, 255, ${alpha * 0.70})`);
-  mainGrad.addColorStop(0.75, `rgba(${r}, ${g}, ${b}, ${alpha * 0.26})`);
-  mainGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = mainGrad;
+  ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.84)})`;
 
   // Vertical
   ctx.beginPath();
@@ -2853,14 +3024,22 @@ function drawAirCelestialSparkle(ctx, x, y, size, rot, r, g, b, alpha, bloom, sh
 
   // Diamond center glint (soft radial core)
   const coreRad = Math.max(1.2, size * 0.28);
-  const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, coreRad);
-  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
-  coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.55})`);
-  coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-  ctx.fillStyle = coreGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, coreRad, 0, Math.PI * 2);
-  ctx.fill();
+  const coreSprite = canDrawImage ? _getAirSpriteCanvas('core-white', r, g, b) : null;
+  if (coreSprite) {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * alpha;
+    ctx.drawImage(coreSprite, -coreRad, -coreRad, coreRad * 2, coreRad * 2);
+    ctx.globalAlpha = prevAlpha;
+  } else {
+    const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, coreRad);
+    coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.96)})`);
+    coreGrad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha * 0.55})`);
+    coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, coreRad, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.restore();
 }
@@ -3280,12 +3459,12 @@ class AirParticlePipeline {
     if (!this.setupDone) this.init();
     if (!this.ctx) return;
 
-    const curW = this.canvas.clientWidth || window.innerWidth;
-    const curH = this.canvas.clientHeight || window.innerHeight;
-    if (curW > 0 && curH > 0 && (Math.abs(curW - this.width) > 2 || Math.abs(curH - this.height) > 2)) {
-      this.handleResize(curW, curH);
+    // Dimensions are kept current by ResizeObserver and window resize listener;
+    // avoid per-frame clientWidth/clientHeight layout reads on the hot path.
+    if (this.width <= 0 || this.height <= 0) {
+      this.resize();
+      if (this.width <= 0 || this.height <= 0) return;
     }
-    if (this.width <= 0 || this.height <= 0) return;
 
     const ctx = this.ctx;
     const p = this.pool;
@@ -3322,7 +3501,7 @@ class AirParticlePipeline {
 
       if (custType !== 'motes') {
         // Pluggable type selected (stars, bokeh, ripples, fireflies, vinyl)
-        custVisuals.render(ctx, this.width, this.height, clampedDt * stasisSpeedMult);
+        window.customizationModules.visuals.render(ctx, this.width, this.height, clampedDt * stasisSpeedMult);
         ctx.restore();
         return;
       }
@@ -3477,10 +3656,6 @@ class AirParticlePipeline {
       }
     }
 
-    if (window.customizationModules && window.customizationModules.visuals) {
-      window.customizationModules.visuals.render(ctx, this.width, this.height, clampedDt * stasisSpeedMult);
-    }
-
     ctx.restore();
   }
 }
@@ -3488,51 +3663,8 @@ class AirParticlePipeline {
 const airPipeline = new AirParticlePipeline();
 window.airPipeline = airPipeline;
 
-function buildDustField() {
-  if (window.airPipeline) window.airPipeline.init();
-  const field = document.getElementById('dust-field');
-  if (!field) return field;
-  if (field.childElementCount) field.textContent = '';
-  for (const mote of dustLayout(DUST_COUNT)) {
-    const el = document.createElement('i');
-    el.className = 'mote';
-    el.style.setProperty('--mx', `${(mote.x * 100).toFixed(2)}%`);
-    el.style.setProperty('--my', `${(mote.y * 100).toFixed(2)}%`);
-    el.style.setProperty('--ms', `${mote.size.toFixed(2)}px`);
-    el.style.setProperty('--md', `${mote.delay.toFixed(2)}s`);
-    el.style.setProperty('--mt', `${mote.dur.toFixed(2)}s`);
-    el.style.setProperty('--mw', `${mote.drift.toFixed(2)}rem`);
-    field.appendChild(el);
-  }
-  applyMoteTints();
-  return field;
-}
-
-function moteTintIndex(mote) {
-  const seam = mote.y + (dustHash(Math.round(mote.y * 1000), 7) - 0.5) * 0.3;
-  return seam < 0.5 ? 0 : 1;
-}
-
-let moteTintCache = ['', '', 0];
 function applyMoteTints() {
   if (window.airPipeline) window.airPipeline.updateColors();
-  const field = document.getElementById('dust-field');
-  if (!field) return;
-  const root = document.documentElement;
-  const tints = [
-    root.style.getPropertyValue('--mote-a').trim(),
-    root.style.getPropertyValue('--mote-b').trim(),
-  ];
-  if (tints[0] === moteTintCache[0] && tints[1] === moteTintCache[1] &&
-      field.childElementCount === moteTintCache[2]) return;
-  moteTintCache = [tints[0], tints[1], field.childElementCount];
-  for (const el of field.children) {
-    const my = parseFloat(el.style.getPropertyValue('--my')) / 100;
-    const idx = moteTintIndex({ y: my });
-    const tint = tints[idx];
-    if (tint) el.style.setProperty('--mote-c', tint);
-    else el.style.removeProperty('--mote-c');
-  }
 }
 
 function applyAmbientMode() {
@@ -4124,10 +4256,11 @@ function renderDiagnostics() {
   const box = document.getElementById('qp-info-body');
   if (!box) return;
 
-  const d = diagnostics || {};
-  let sourceText = d.source || '\u2014';
-  if (d.source) {
-    const sLower = d.source.trim().toLowerCase();
+  const d = (diagnostics && typeof diagnostics === 'object') ? diagnostics : {};
+  const rawSource = typeof d.source === 'string' ? d.source : '';
+  let sourceText = rawSource || '\u2014';
+  if (rawSource) {
+    const sLower = rawSource.trim().toLowerCase();
     if (sLower === 'none' || sLower === 'unknown' || sLower === 'spicy (unknown)' || sLower === 'spicy (none)') {
       sourceText = 'Unknown';
     } else if (sLower.includes('community') || sLower === 'spicy' || sLower === 'spicy_lyrics' || sLower === 'spicy (spicy_lyrics)' || sLower === 'spicy (community)') {
@@ -4141,11 +4274,16 @@ function renderDiagnostics() {
 
   let provLabel = '';
   if (d.attribution) {
-    const provInfo = resolveAttributionProvider(d.attribution, d.source);
+    const provInfo = resolveAttributionProvider(d.attribution, rawSource);
     provLabel = provInfo.providerLabel;
   }
 
   const syncTxt = `${latencyOffsetMs > 0 ? '+' : ''}${latencyOffsetMs}ms`;
+  const planStats = (beatPlan && beatPlan.stats && typeof beatPlan.stats === 'object') ? beatPlan.stats : {};
+  const hasRuns = Boolean(beatPlan && Array.isArray(beatPlan.runs) && beatPlan.runs.length > 0);
+  const cohText = Number.isFinite(planStats.coherence) ? String(planStats.coherence) : '\u2014';
+  const buildsCount = Number.isFinite(planStats.builds) ? planStats.builds : 0;
+  const dropsCount = Number.isFinite(planStats.drops) ? planStats.drops : 0;
   const rows = [
     ['Source', sourceText],
     ['Cache', d.cache ? (d.cache === 'hit' ? 'Hit' : (d.cache === 'local' ? 'Local file' : 'Miss')) : '\u2014'],
@@ -4170,13 +4308,13 @@ function renderDiagnostics() {
     // Where the pulse is allowed to run, and how much of the track that is.
     // "no plan" means the track gave too little rhythmic evidence to pulse at
     // all, which is a result, not a failure.
-    ['Beat plan', beatPlan
-      ? `${beatPlan.runs.length} run(s) \u00b7 ${pulseCoverage()}% of track \u00b7 coherence ${beatPlan.stats.coherence}`
+    ['Beat plan', beatPlan && Array.isArray(beatPlan.runs)
+      ? `${beatPlan.runs.length} run(s) \u00b7 ${pulseCoverage()}% of track \u00b7 coherence ${cohText}`
       : 'no rhythmic evidence'],
     // The macro envelope: how deep the pulse swings (the strength range) and how
     // many times the track builds into a hit. Purely for verifying the shape.
-    ['Beat shape', beatPlan && beatPlan.runs.length
-      ? `${pulseRange()} \u00b7 ${(beatPlan.stats.builds || 0)} build(s) \u00b7 ${(beatPlan.stats.drops || 0)} drop(s)`
+    ['Beat shape', hasRuns
+      ? `${pulseRange()} \u00b7 ${buildsCount} build(s) \u00b7 ${dropsCount} drop(s)`
       : '\u2014'],
     // Moments are a per-track result, like the beat plan: a track that never
     // dropped says so instead of leaving the effect looking broken.
@@ -5561,6 +5699,7 @@ reducedMotion = motionPref === 'reduced';
 // only be registered once the library has told us its file exists. The legacy
 // handover runs between the two, so a font carried over can be applied in the same
 // pass.
+_bootingSettings = true;
 refreshFonts().then(() => adoptLegacyFonts()).then(() => { applyFont(lyricFontName); applyUiFont(uiFontName); });
 if (savedLineSync) lineSyncMode = LINESYNC_MODES.includes(savedLineSync) ? savedLineSync : 'auto';
 applyZoom(lyricFontSize);
@@ -5582,7 +5721,7 @@ applyTrackCardVisibility();
 applyQuickControlsVisibility();
 applyCountdownChipVisibility();
 initFloatArt();
-buildDustField();
+if (window.airPipeline) window.airPipeline.init();
 applyAmbientMode();
 applyTiltMode();
 initHoverFade();
@@ -5595,7 +5734,8 @@ initSettingsTabs();
 initSettingsGroups();
 initSettingsSearch();
 initSpicyKeySettings();
-if (window.ProfileManager) ProfileManager.init();
+_bootingSettings = false;
+syncSettingsPanel();
 openSettingsTab(Settings.get('settingsTab', 'window'));
 
 window.addEventListener('wheel', (e) => {
@@ -5617,6 +5757,7 @@ const trackArtEl = document.getElementById('track-art');
 const sideArtEl = document.getElementById('side-art');
 
 let headerArtToken = 0;
+let accentToken = 0;
 
 function updateHeaderArt(url) {
   if (!trackArtEl || !url) return;
@@ -5844,6 +5985,7 @@ window.halfRegionLuma = halfRegionLuma;
 // keep the current light, never a reason to throw inside a track change.
 function applyCoverAccent(url) {
   if (typeof url !== 'string' || !url) return;
+  const token = ++accentToken;
   if (!accentCanvas) {
     accentCanvas = document.createElement('canvas');
     accentCanvas.width = ACCENT_GRID;
@@ -5852,6 +5994,7 @@ function applyCoverAccent(url) {
   const image = new Image();
   image.crossOrigin = 'anonymous';
   image.onload = () => {
+    if (token !== accentToken) return;
     let rgb = null;
     let tints = null;
     try {
@@ -5888,9 +6031,9 @@ window.setCoverArt = function(url, isHiRes) {
   const backdrop = document.querySelector('.ambient-backdrop');
   if (isHiRes) updateHeaderArt(url);
 
-  if (!backdrop) return;
-
   if (!url) {
+    ++headerArtToken;
+    ++accentToken;
     window._coverPixelGrid = null;
     if (window.airPipeline) {
       window.airPipeline.setCoverPixelGrid(null);
@@ -5909,6 +6052,7 @@ window.setCoverArt = function(url, isHiRes) {
       setTimeout(() => el.remove(), 1600);
     }
     if (trackArtEl) trackArtEl.classList.remove('visible');
+    if (sideArtEl) sideArtEl.classList.remove('visible');
     return;
   }
 
@@ -5920,6 +6064,8 @@ window.setCoverArt = function(url, isHiRes) {
   } else {
     applyCoverAccent(url);
   }
+
+  if (!backdrop) return;
 
   const layer = document.createElement('div');
   layer.className = 'cover-art-blur';
@@ -6144,9 +6290,12 @@ function initLatencyRail() {
   const bindHold = (el, delta) => {
     if (!el) return;
     let repeat = null;
+    let lastPointerAt = -Infinity;
     const stop = () => {
-      clearTimeout(repeat);
-      repeat = null;
+      if (repeat !== null) {
+        clearTimeout(repeat);
+        repeat = null;
+      }
       if (isHoldingStep) {
         isHoldingStep = false;
         if (!rail.matches(':hover') && !window.sidebarPinned) {
@@ -6155,9 +6304,18 @@ function initLatencyRail() {
       }
     };
     const start = (e) => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.button && e.button !== 0) return;
-      e.preventDefault();
+      if (e && e.type === 'pointerdown') {
+        lastPointerAt = Date.now();
+      } else if (e && e.type === 'mousedown' && (Date.now() - lastPointerAt) < 500) {
+        return;
+      }
+      if (e && e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e && e.button && e.button !== 0) return;
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      if (repeat !== null) {
+        clearTimeout(repeat);
+        repeat = null;
+      }
       isHoldingStep = true;
       window.adjustLatency(delta);
       repeat = setTimeout(function tick() {
@@ -6166,7 +6324,15 @@ function initLatencyRail() {
       }, 420);
     };
     el.addEventListener('pointerdown', start);
-    el.addEventListener('mousedown', start);
+    if (typeof window.PointerEvent === 'undefined') {
+      el.addEventListener('mousedown', start);
+    }
+    el.addEventListener('click', (e) => {
+      if (e && e.detail === 0) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        window.adjustLatency(delta);
+      }
+    });
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -6176,13 +6342,10 @@ function initLatencyRail() {
     ['pointerup', 'pointercancel', 'pointerleave', 'mouseup', 'mouseleave'].forEach(ev => el.addEventListener(ev, stop));
     window.addEventListener('pointerup', stop);
     window.addEventListener('mouseup', stop);
+    window.addEventListener('blur', stop);
   };
   bindHold(minus, -50);
   bindHold(plus, 50);
-  const arrowUp = document.getElementById('latency-rail-arrow-up');
-  const arrowDown = document.getElementById('latency-rail-arrow-down');
-  if (arrowUp) bindHold(arrowUp, 10);
-  if (arrowDown) bindHold(arrowDown, -10);
   const handleResetLatency = (e) => {
     if (e && typeof e.preventDefault === 'function') {
       e.preventDefault();
@@ -6858,6 +7021,8 @@ function updateSpringScroll(deltaMs) {
   if (userScrolledRecently) {
     currentScrollY = isVerticalCol ? container.scrollLeft : container.scrollTop;
     scrollVelocity = 0;
+    lastWrittenScrollTop = -1;
+    lastWrittenScrollLeft = -1;
     return false;   // manual scrolling: keep the loop alive until it ends
   }
 
@@ -6903,9 +7068,15 @@ function updateSpringScroll(deltaMs) {
 
   const nextScroll = Math.max(0, currentScrollY + inertiaOffset);
   if (isVerticalCol) {
-    container.scrollLeft = nextScroll;
+    if (Math.abs(nextScroll - lastWrittenScrollLeft) > 0.05) {
+      container.scrollLeft = nextScroll;
+      lastWrittenScrollLeft = nextScroll;
+    }
   } else {
-    container.scrollTop = nextScroll;
+    if (Math.abs(nextScroll - lastWrittenScrollTop) > 0.05) {
+      container.scrollTop = nextScroll;
+      lastWrittenScrollTop = nextScroll;
+    }
   }
   return settled;
 }
@@ -7048,10 +7219,12 @@ function updateLineDepthOfField(activeIndices) {
   }
 }
 
+let lastFrameDeltaMs = 16.6;
 function tick() {
   const now = performance.now();
   const delta = now - lastTick;
   lastTick = now;
+  lastFrameDeltaMs = delta;
 
   let springSettled = false;
   try {
@@ -7103,12 +7276,14 @@ function tick() {
         renderProgress(renderMs + latencyOffsetMs);
       }
       if (window.audioDspClock) {
-        window.audioDspClock.recordJitter(renderMs, delta);
-        window.audioDspClock.process(renderMs, delta);
+        const syncedMs = renderMs + latencyOffsetMs;
+        window.audioDspClock.recordJitter(syncedMs, delta);
+        window.audioDspClock.process(syncedMs, delta);
       }
     }
 
     springSettled = updateSpringScroll(delta);
+    const beatEnvSettled = updateBeatEnvelope(delta);
     const beatSpringSettled = updateBeatSprings(delta);
     if (window.customizationModules && window.customizationModules.reactive) {
       window.customizationModules.reactive.update(delta);
@@ -7117,7 +7292,11 @@ function tick() {
       window.customizationModules.artwork.update(delta, isPlaying);
     }
     if (window.airPipeline) window.airPipeline.updateAndRender(delta, now);
-    springSettled = springSettled && beatSpringSettled;
+    const reactiveSettled = !(window.customizationModules && window.customizationModules.reactive)
+      || window.customizationModules.reactive._allSettled;
+    const custArtwork = window.customizationModules && window.customizationModules.artwork;
+    const artworkSettled = !custArtwork || (!custArtwork._homing && custArtwork.angularVel === 0);
+    springSettled = springSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
   } catch (err) {
     // One thrown frame used to kill the whole animation loop: the rAF chain was
     // never re-scheduled and renderLoopActive stayed true, so every later
@@ -7175,6 +7354,8 @@ window.showLoading = function(title, artist) {
   const sideArtistEl = document.getElementById('side-artist');
   if (sideArtistEl) sideArtistEl.textContent = artist;
 
+  glideUntilMs = 0;
+  seekRollback = null;
   playheadMs = 0;
   renderMs = 0;
   targetDriftMs = 0;
@@ -7188,11 +7369,17 @@ window.showLoading = function(title, artist) {
   // Fresh track: clear per-second throttle state so the on-art/side fills
   // always repaint, even if the new track starts at the same second.
   lastSideFillSecond = -1;
+  lastArtFillSecond = -1;
   updateTimer(0);
 
   activeLineIdx = -1;
   lastActiveSig = "";
+  lastPartingLine = -1;
   lastRenderEnd = 0;
+  lastWrittenScrollTop = -1;
+  lastWrittenScrollLeft = -1;
+  cachedIntroDotsEl = null;
+  cachedIntroDotsDisplay = '';
   lyrics = [];
   lyricDom = [];
   userScrolledRecently = false;
@@ -7200,6 +7387,13 @@ window.showLoading = function(title, artist) {
 
   currentScrollY = 0;
   targetScrollY = 0;
+  beatPlan = null;
+  beatBpm = 0;
+  stopBeatEngine();
+  stopMomentEngine();
+  if (window.customizationModules && window.customizationModules.stasis) {
+    window.customizationModules.stasis.exitStasis();
+  }
   hideGapIndicator();
   currentAttribution = null;
   renderCornerAttribution();
@@ -7497,6 +7691,7 @@ function hydrateLine(lDom) {
   }
 
   buildLineMotion(lDom);
+  lDom.hasGrowing = lDom.words.some(w => w.syllables.some(s => s.variant && s.variant.grows));
 }
 
 // Chorus detection: a line whose words repeat elsewhere in the song is almost
@@ -8341,7 +8536,9 @@ function updateGapIndicator(ms) {
 
 function resetLineToFuture(lDom) {
   if (!lDom) return;
+  if (lDom.isFuture && !lDom.isPassed) return;
   lDom.isPassed = false;
+  lDom.isFuture = true;
   for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
     const wDom = lDom.words[wIdx];
     for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
@@ -8529,6 +8726,11 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
   }
   renderCreditsInSettings();
   wakeRenderLoop();
+  lastPartingLine = -1;
+  lastWrittenScrollTop = -1;
+  lastWrittenScrollLeft = -1;
+  cachedIntroDotsEl = null;
+  cachedIntroDotsDisplay = '';
   try {
     const titleEl = document.getElementById('title');
     const artistEl = document.getElementById('artist');
@@ -8581,6 +8783,8 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     if (window.renderLatencySlider) window.renderLatencySlider();
     syncSettingsPanel();
 
+    glideUntilMs = 0;
+    seekRollback = null;
     playheadMs = typeof initialElapsedMs === 'number' ? initialElapsedMs : 0;
     // A new track is a landing: the wipe may start anywhere.
     renderMs = playheadMs;
@@ -8588,6 +8792,10 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     anchorPosMs = playheadMs;
     anchorWallMs = performance.now();
     lastDisplayedSecond = -1;
+    // Fresh track: clear per-second throttle state before updateTimer so the
+    // on-art/side fills always repaint, even at the same second.
+    lastSideFillSecond = -1;
+    lastArtFillSecond = -1;
     updateTimer(playheadMs);
 
     activeLineIdx = -1;
@@ -8595,19 +8803,31 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     lastRenderEnd = 0;
     userScrolledRecently = false;
     scrollVelocity = 0;
-  // Fresh track: clear per-second throttle state so the on-art/side fills
-  // always repaint, even if the new track starts at the same second.
-  lastSideFillSecond = -1;
-  lyrics = [];
-  lyricDom = [];
-  hideGapIndicator();
+    lyrics = [];
+    lyricDom = [];
+    hideGapIndicator();
 
     if (!container) return;
+    if (data !== null && data !== undefined && !Array.isArray(data)) {
+      throw new TypeError('Invalid lyrics payload');
+    }
+    const validLines = Array.isArray(data)
+      ? data.filter((line) => line && typeof line === 'object' && (Array.isArray(line.words) || typeof line.text === 'string'))
+      : [];
+
     cancelViewFade();
     container.replaceChildren();
 
-    if (!data || data.length === 0) {
+    if (validLines.length === 0) {
       document.body.classList.remove('static-lyrics');
+      chorusCount = 0;
+      beatPlan = null;
+      beatBpm = 0;
+      stopBeatEngine();
+      stopMomentEngine();
+      if (window.customizationModules && window.customizationModules.stasis) {
+        window.customizationModules.stasis.exitStasis();
+      }
       const box = document.createElement('div');
       box.className = 'lyrics-empty';
       const icon = document.createElement('div');
@@ -8627,8 +8847,39 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
       return;
     }
 
-    const isStaticTrack = data.length > 0 && data.every((l) => Boolean(l && l.isStatic));
+    const isStaticTrack = validLines.length > 0 && validLines.every((l) => Boolean(l && l.isStatic));
     document.body.classList.toggle('static-lyrics', isStaticTrack);
+
+    // Defensive line normalization (ensure .words and word .syllables exist)
+    lyrics = validLines.map((rawLine) => {
+      const line = Object.assign({}, rawLine);
+      const startMs = Number.isFinite(line.startTimeMs) ? line.startTimeMs : 0;
+      const endMs = Number.isFinite(line.endTimeMs) ? line.endTimeMs : startMs + 4000;
+      line.startTimeMs = startMs;
+      line.endTimeMs = endMs;
+      const rawWords = Array.isArray(line.words) ? line.words : [];
+      if (rawWords.length === 0 && typeof line.text === 'string' && line.text.trim()) {
+        line.words = line.text.trim().split(/\s+/).map((tok) => ({
+          text: tok,
+          startTimeMs: startMs,
+          endTimeMs: endMs,
+          syllables: [{ text: tok, startTimeMs: startMs, endTimeMs: endMs }]
+        }));
+      } else {
+        line.words = rawWords.map((w) => {
+          const word = (w && typeof w === 'object') ? Object.assign({}, w) : { text: String(w || '') };
+          const wStart = Number.isFinite(word.startTimeMs) ? word.startTimeMs : startMs;
+          const wEnd = Number.isFinite(word.endTimeMs) ? word.endTimeMs : endMs;
+          word.startTimeMs = wStart;
+          word.endTimeMs = wEnd;
+          if (!Array.isArray(word.syllables) || word.syllables.length === 0) {
+            word.syllables = [{ text: word.text || '', startTimeMs: wStart, endTimeMs: wEnd }];
+          }
+          return word;
+        });
+      }
+      return line;
+    });
 
     lyrics = data.map(line => {
       line.words = prepareLineFallbackWords(line);
@@ -8659,6 +8910,8 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     dotsEl.appendChild(document.createElement('span')).className = 'dot';
     dotsEl.appendChild(document.createElement('span')).className = 'dot';
     container.appendChild(dotsEl);
+    cachedIntroDotsEl = dotsEl;
+    cachedIntroDotsDisplay = '';
 
     lyricDom = lyrics.map((line, lIdx) => {
       const lineDiv = document.createElement('div');
@@ -8678,6 +8931,7 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
         if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
         const targetSeekMs = Math.max(0, line.startTimeMs - latencyOffsetMs);
+        glideUntilMs = 0;
         playheadMs = targetSeekMs;
         renderMs = targetSeekMs;
         targetDriftMs = 0;
@@ -8687,11 +8941,17 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
         // pre-seek echoes of the old position, not corrections.
         lastUserSeekAt = performance.now();
         userScrolledRecently = false;
+        lastDisplayedSecond = -1;
+        lastSideFillSecond = -1;
+        lastArtFillSecond = -1;
         resetAllLines();
         activeLineIdx = lIdx;
         lastActiveSig = String(lIdx);
         updateLineDepthOfField([lIdx]);
         scrollToActiveCluster([lIdx]);
+        updateTimer(targetSeekMs);
+        renderProgress(targetSeekMs + latencyOffsetMs);
+        wakeRenderLoop();
         if (window.pywebview && window.pywebview.api) {
           window.pywebview.api.seek_position(targetSeekMs);
         }
@@ -8799,6 +9059,7 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
         index: lIdx,
         isActive: false,
         isPassed: false,
+        isFuture: true,
         isChorus: !!line.isChorus,
         isAdlib: !!line.isAdlib,
         isBackground: !!line.isBackground,
@@ -8855,9 +9116,10 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
       renderProgress(playheadMs + latencyOffsetMs);
       if (activeLineIdx >= 0 && lyricDom[activeLineIdx]) {
         scrollToActiveCluster([activeLineIdx]);
-        updateLineDepthOfField();
+        updateLineDepthOfField([activeLineIdx]);
       } else {
         scrollToActiveCluster([0]);
+        updateLineDepthOfField(activeLineIdx >= 0 ? [activeLineIdx] : []);
       }
     }
     fadeInView();
@@ -8867,6 +9129,21 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     resolveLineSync();
   } catch (err) {
     console.error("Error in loadLyrics:", err);
+    if (container) {
+      container.replaceChildren();
+      const box = document.createElement('div');
+      box.className = 'lyrics-empty';
+      const msg = document.createElement('div');
+      msg.className = 'lyrics-empty-text';
+      msg.textContent = 'Unable to display lyrics';
+      const hint = document.createElement('div');
+      hint.className = 'lyrics-empty-hint';
+      hint.textContent = 'Skip or reload the track to retry.';
+      box.appendChild(msg);
+      box.appendChild(hint);
+      container.appendChild(box);
+      fadeInView();
+    }
   }
 };
 
@@ -9000,9 +9277,10 @@ window.syncPlayhead = function(ms, mode) {
 
   // Progression or seek in player: if diff is significant (> 600ms) or mode is snap,
   // immediately land on the new playhead without stalling or waiting for pause/unpause!
-  const isProgression = mode === 'snap' || Math.abs(diff) > 600;
+  const isProgression = mode === 'snap' || (mode !== 'glide' && Math.abs(diff) > 600);
 
   if (isProgression) {
+    const movedBackward = ms < renderMs;
     glideUntilMs = 0;
     targetDriftMs = 0;
     playheadMs = ms;
@@ -9014,6 +9292,7 @@ window.syncPlayhead = function(ms, mode) {
     lastSideFillSecond = -1;
     lastArtFillSecond = -1;
     updateTimer(ms);
+    if (movedBackward) resetAllLines();
     lastActiveSig = "";
     if (lyrics.length > 0) renderProgress(ms + latencyOffsetMs);
     wakeRenderLoop();
@@ -9050,9 +9329,16 @@ window.syncPlayhead = function(ms, mode) {
 function renderProgress(ms) {
   if (!lyrics || lyrics.length === 0 || !lyricDom || lyricDom.length === 0) return;
 
+  const setIntroDotsDisplay = (val) => {
+    const el = cachedIntroDotsEl || (cachedIntroDotsEl = document.getElementById('intro-dots'));
+    if (el && cachedIntroDotsDisplay !== val) {
+      el.style.display = val;
+      cachedIntroDotsDisplay = val;
+    }
+  };
+
   if (lyrics.every((l) => Boolean(l && l.isStatic))) {
-    const introDots = document.getElementById('intro-dots');
-    if (introDots) introDots.style.display = 'none';
+    setIntroDotsDisplay('none');
     updateBeatLive(ms);
     updateMoment(ms);
     return;
@@ -9067,12 +9353,12 @@ function renderProgress(ms) {
   // Same plan, same frame: the words' amplitude follows the section envelope.
   updateSectionDrive(ms);
 
-  const introDots = document.getElementById('intro-dots');
   const isIntro = (lyrics.length > 0 && ms < lyrics[0].startTimeMs);
 
   if (isIntro) {
-    if (introDots) introDots.style.display = 'flex';
+    setIntroDotsDisplay('flex');
     if (lastActiveSig !== "-1") {
+      resetAllLines();
       lastActiveSig = "-1";
       activeLineIdx = -1;
       updateLineDepthOfField([]);
@@ -9081,7 +9367,7 @@ function renderProgress(ms) {
     lastRenderEnd = 0;
     return;
   } else {
-    if (introDots) introDots.style.display = 'none';
+    setIntroDotsDisplay('none');
   }
 
   if (window.customizationModules && window.customizationModules.stasis && lyrics.length > 0) {
@@ -9100,7 +9386,7 @@ function renderProgress(ms) {
       }
     }
     if (curr && next) {
-      window.customizationModules.stasis.checkGap(curr, next, ms);
+      window.customizationModules.stasis.checkGap(curr, next, ms, lastFrameDeltaMs);
     } else {
       window.customizationModules.stasis.exitStasis();
     }
@@ -9118,45 +9404,47 @@ function renderProgress(ms) {
 
   if (currentActiveIndices.length > 0) {
     const sig = currentActiveIndices.join(',');
-    if (sig !== lastActiveSig) {
+    const activeChanged = sig !== lastActiveSig;
+    if (activeChanged) {
       lastActiveSig = sig;
       activeLineIdx = currentActiveIndices[0];
       updateLineDepthOfField(currentActiveIndices);
       // Background vocals never steal the scroll anchor while a lead line is active.
       scrollToActiveCluster(leadActiveIndices.length > 0 ? leadActiveIndices : currentActiveIndices);
     }
-    // Size-changing variants (hop/swell/bloom/leap…) read better with room.
-    // Instead of shoving neighbours sideways, the WHOLE line joins in: the
-    // active line gets a gentle breathing cycle and its neighbours part
-    // vertically a few pixels — CSS keyframes on the standalone translate
-    // property, so the depth-of-field inline transform stays untouched.
-    // Only applied when the active line actually contains a growing variant,
-    // so plain lines never move their neighbours.
-    const prev = lyricDom[activeLineIdx - 1];
-    const next = lyricDom[activeLineIdx + 1];
-    const growsSomewhere = (l) => l && l.words.some(w => w.syllables.some(s => s.variant && s.variant.grows));
-    const wantPart = growsSomewhere(lyricDom[activeLineIdx]);
-    // Guarded: a stale activeLineIdx (a rebuilt list, a resize) used to throw
-    // here and take the whole render loop down with it.
-    const activeLineDom = lyricDom[activeLineIdx];
-    const activeEl = activeLineDom && activeLineDom.element;
-    if (activeEl) activeEl.classList.toggle('has-growing', wantPart);
-    if (prev && prev.element) prev.element.classList.toggle('part-up', wantPart);
-    if (next && next.element) next.element.classList.toggle('part-down', wantPart);
-    // When the active line changes, the previous active line's classes must
-    // clear — otherwise a line that grew earlier keeps breathing forever.
-    if (lastPartingLine !== -1 && lastPartingLine !== activeLineIdx) {
-      const old = lyricDom[lastPartingLine];
-      if (old && old.element) old.element.classList.remove('has-growing');
-    }
-    lastPartingLine = activeLineIdx;
-  } else {
-    // No active line: clear any stray parting classes from a previous line.
-    for (let i = 0; i < lyricDom.length; i++) {
-      const el = lyricDom[i] && lyricDom[i].element;
-      if (el && (el.classList.contains('part-up') || el.classList.contains('part-down') || el.classList.contains('has-growing'))) {
-        el.classList.remove('part-up', 'part-down', 'has-growing');
+    if (activeChanged || lastPartingLine !== activeLineIdx) {
+      // Clear previous parting line & its neighbours when moving to a new active line
+      if (lastPartingLine !== -1 && lastPartingLine !== activeLineIdx) {
+        const old = lyricDom[lastPartingLine];
+        const oldPrev = lyricDom[lastPartingLine - 1];
+        const oldNext = lyricDom[lastPartingLine + 1];
+        if (old && old.element) old.element.classList.remove('has-growing');
+        if (oldPrev && oldPrev.element) oldPrev.element.classList.remove('part-up');
+        if (oldNext && oldNext.element) oldNext.element.classList.remove('part-down');
       }
+      // Guarded: a stale activeLineIdx (a rebuilt list, a resize) used to throw
+      // here and take the whole render loop down with it.
+      const activeLineDom = lyricDom[activeLineIdx];
+      if (activeLineDom) {
+        hydrateLine(activeLineDom);
+        const wantPart = activeLineDom.hasGrowing !== undefined
+          ? Boolean(activeLineDom.hasGrowing)
+          : activeLineDom.words.some(w => w.syllables.some(s => s.variant && s.variant.grows));
+        const prev = lyricDom[activeLineIdx - 1];
+        const next = lyricDom[activeLineIdx + 1];
+        if (activeLineDom.element) activeLineDom.element.classList.toggle('has-growing', wantPart);
+        if (prev && prev.element) prev.element.classList.toggle('part-up', wantPart);
+        if (next && next.element) next.element.classList.toggle('part-down', wantPart);
+      }
+      lastPartingLine = activeLineIdx;
+    }
+  } else if (lastPartingLine !== -1) {
+    // No active line: clear stray parting classes once instead of rescanning every frame.
+    const startClear = Math.max(0, lastPartingLine - 1);
+    const endClear = Math.min(lyricDom.length - 1, lastPartingLine + 1);
+    for (let i = startClear; i <= endClear; i++) {
+      const el = lyricDom[i] && lyricDom[i].element;
+      if (el) el.classList.remove('part-up', 'part-down', 'has-growing');
     }
     lastPartingLine = -1;
   }
@@ -9183,6 +9471,7 @@ function renderProgress(ms) {
   for (let lIdx = 0; lIdx < renderStart; lIdx++) {
     const lDom = lyricDom[lIdx];
     if (!lDom.isPassed) {
+      lDom.isFuture = false;
       for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
         const wDom = lDom.words[wIdx];
         for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
@@ -9202,6 +9491,7 @@ function renderProgress(ms) {
 
     if (isLineActive) {
       lDom.isPassed = false;
+      lDom.isFuture = false;
       // One continuous leading-edge position feeds every syllable on the line.
       const p = lDom.motion ? lineDistanceAt(lDom.motion, ms) : null;
 
@@ -9235,6 +9525,7 @@ function renderProgress(ms) {
       }
     } else if (ms >= line.endTimeMs) {
       if (!lDom.isPassed) {
+        lDom.isFuture = false;
         for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
           const wDom = lDom.words[wIdx];
           for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
@@ -9244,13 +9535,7 @@ function renderProgress(ms) {
         lDom.isPassed = true;
       }
     } else {
-      lDom.isPassed = false;
-      for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
-        const wDom = lDom.words[wIdx];
-        for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-          setSyllableState(wDom.syllables[sIdx], 'future', 0, null, null, lDom);
-        }
-      }
+      resetLineToFuture(lDom);
     }
   }
 
@@ -9298,11 +9583,11 @@ window.addEventListener('keydown', (e) => {
   const isBracketRight = e.ctrlKey && (e.key === ']' || e.key === '}' || e.code === 'BracketRight');
   const isZeroReset = e.ctrlKey && (e.key === '0' || e.code === 'Digit0' || e.key === '\\' || e.code === 'Backslash');
 
-  if (isBracketLeft) {
+  if (isBracketLeft && !globalHotkeysBound) {
     e.preventDefault();
     // Allow continuous hold to keep reducing latency without spamming
     window.adjustLatency(-50);
-  } else if (isBracketRight) {
+  } else if (isBracketRight && !globalHotkeysBound) {
     e.preventDefault();
     // Allow continuous hold to keep advancing latency without spamming
     window.adjustLatency(50);
@@ -9336,31 +9621,12 @@ window.addEventListener('keydown', (e) => {
     let pendingW = 0, pendingH = 0;
     let lastW = 0, lastH = 0, lastDispatch = 0, rafId = null;
 
-    handle.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dragging = true;
-      startX = e.screenX; startY = e.screenY;
-      startW = window.innerWidth; startH = window.innerHeight;
-      pendingW = startW; pendingH = startH;
-      lastW = startW; lastH = startH;
-      lastDispatch = 0;
-      document.body.classList.add('resizing', 'resizing-' + dir);
-    });
-
-    // The size is the only thing computed here. Which edge stays put is the
-    // host's job: pywebview's resize takes a fix point and applies position and
-    // size in a single SetWindowPos. Dispatching a move plus a resize from here
-    // used to mean two async calls per frame, and because the resize ran with
-    // the default fix point the window always grew from its top-left corner —
-    // grabbing any edge but the bottom-right resized as if that corner were
-    // anchored.
     const dispatch = () => {
       const api = window.pywebview && window.pywebview.api;
       if (api && api.resize_window) api.resize_window(pendingW, pendingH, dir);
     };
 
-    window.addEventListener('mousemove', (e) => {
+    const onMove = (e) => {
       if (!dragging) return;
       const dx = e.screenX - startX;
       const dy = e.screenY - startY;
@@ -9381,15 +9647,33 @@ window.addEventListener('keydown', (e) => {
           dispatch();
         });
       }
-    });
+    };
 
-    window.addEventListener('mouseup', () => {
+    const endDrag = () => {
       if (!dragging) return;
       dragging = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', endDrag);
+      window.removeEventListener('blur', endDrag);
       document.body.classList.remove('resizing', 'resizing-e', 'resizing-w', 'resizing-s', 'resizing-n', 'resizing-se', 'resizing-sw', 'resizing-ne', 'resizing-nw');
       dispatch();
       const api = window.pywebview && window.pywebview.api;
       if (api && api.save_window_size) api.save_window_size(pendingW, pendingH);
+    };
+
+    handle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = true;
+      startX = e.screenX; startY = e.screenY;
+      startW = window.innerWidth; startH = window.innerHeight;
+      pendingW = startW; pendingH = startH;
+      lastW = startW; lastH = startH;
+      lastDispatch = 0;
+      document.body.classList.add('resizing', 'resizing-' + dir);
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', endDrag);
+      window.addEventListener('blur', endDrag);
     });
   });
 })();
@@ -9426,8 +9710,8 @@ const BUILTIN_PROFILES = {
     isBuiltin: true,
     latencyOffsetMs: 0,
     layout: "compact",
-    lyricFont: "Inter",
-    uiFont: "Inter",
+    lyricFont: "system",
+    uiFont: "inter",
     beatLevel: 2,
     chromaLevel: 2,
     momentLevel: 2,
@@ -9454,8 +9738,8 @@ const BUILTIN_PROFILES = {
     isBuiltin: true,
     latencyOffsetMs: 0,
     layout: "compact",
-    lyricFont: "Inter",
-    uiFont: "Inter",
+    lyricFont: "system",
+    uiFont: "inter",
     beatLevel: 4,
     chromaLevel: 3,
     momentLevel: 3,
@@ -9481,8 +9765,8 @@ const BUILTIN_PROFILES = {
     isBuiltin: true,
     latencyOffsetMs: 0,
     layout: "compact",
-    lyricFont: "Inter",
-    uiFont: "Inter",
+    lyricFont: "system",
+    uiFont: "inter",
     beatLevel: 1,
     chromaLevel: 0,
     momentLevel: 0,
@@ -9508,8 +9792,8 @@ const BUILTIN_PROFILES = {
     isBuiltin: true,
     latencyOffsetMs: 180,
     layout: "compact",
-    lyricFont: "Inter",
-    uiFont: "Inter",
+    lyricFont: "system",
+    uiFont: "inter",
     beatLevel: 2,
     chromaLevel: 2,
     momentLevel: 2,
@@ -9536,8 +9820,8 @@ const BUILTIN_PROFILES = {
     isBuiltin: true,
     latencyOffsetMs: 0,
     layout: "split",
-    lyricFont: "Inter",
-    uiFont: "Inter",
+    lyricFont: "system",
+    uiFont: "inter",
     beatLevel: 2,
     chromaLevel: 2,
     momentLevel: 2,
@@ -9636,8 +9920,14 @@ const ProfileManager = {
           if (data && typeof data === 'object' && Object.keys(data).length > 0) {
             if (data.profiles) this.profiles = Object.assign({}, this.profiles, data.profiles);
             if (data.sourceMap) this.sourceMap = Object.assign({}, this.sourceMap, data.sourceMap);
-            if (data.activeProfileId && this.profiles[data.activeProfileId]) this.activeProfileId = data.activeProfileId;
             if (typeof data.autoSwitch === 'boolean') this.autoSwitch = data.autoSwitch;
+            if (data.activeProfileId && this.profiles[data.activeProfileId]) {
+              if (data.activeProfileId !== this.activeProfileId) {
+                this.applyProfile(data.activeProfileId, false);
+              } else {
+                this.activeProfileId = data.activeProfileId;
+              }
+            }
             this.renderPills();
             this.renderProfilesPanel();
           }
@@ -9926,10 +10216,9 @@ const ProfileManager = {
     const iconSvg = SOURCE_ICONS[src.icon] || SOURCE_ICONS[src.id] || SOURCE_ICONS.generic;
     const isLocked = !!this.lockedSourceKey;
 
-    // 1. Media Source Indicator & Pulsing Status Dot
+    // 1. Media Source Indicator
     const sourceCard = document.getElementById('sidebar-current-source');
     const iconEl = document.getElementById('sidebar-source-icon');
-    const dotEl = document.getElementById('sidebar-source-dot');
     if (iconEl) iconEl.innerHTML = iconSvg;
     if (sourceCard) {
       const trackText = (currentTrackMeta && currentTrackMeta.title)
@@ -9937,17 +10226,6 @@ const ProfileManager = {
         : (isPlaying ? 'Playing audio' : 'Waiting for track...');
       sourceCard.dataset.tooltip = `${src.name || 'Media Player'} • ${trackText}`;
       sourceCard.classList.toggle('is-locked', isLocked);
-    }
-    if (dotEl) {
-      let dotColor = '#1db954';
-      if (src.id === 'simpmusic') dotColor = '#ff4081';
-      else if (src.id === 'youtube') dotColor = '#ff0000';
-      else if (src.id === 'vlc') dotColor = '#ff8800';
-      else if (src.id === 'apple_music') dotColor = '#fc3c44';
-      else if (src.id === 'browser') dotColor = '#3b82f6';
-      else if (src.id === 'generic') dotColor = '#888888';
-      dotEl.style.background = isLocked ? '#ffb703' : dotColor;
-      dotEl.style.boxShadow = `0 0 6px ${isLocked ? '#ffb703' : dotColor}99`;
     }
 
     // 2. Functional Lock Toggle Button & Morphing Vector SVG
@@ -9963,17 +10241,7 @@ const ProfileManager = {
     if (lockLocked) lockLocked.hidden = !isLocked;
     if (lockUnlocked) lockUnlocked.hidden = isLocked;
 
-    // 3. Playback Transport Controls
-    const playBtn = document.getElementById('sidebar-btn-play');
-    if (playBtn) {
-      playBtn.classList.toggle('is-playing', isPlaying);
-      playBtn.innerHTML = isPlaying
-        ? '<svg class="sidebar-play-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'
-        : '<svg class="sidebar-play-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
-      playBtn.dataset.tooltip = isPlaying ? 'Pause (Space)' : 'Play (Space)';
-    }
-
-    // 4. Quick Action Buttons
+    // 3. Quick Action Buttons
     const tTrans = document.getElementById('sb-toggle-trans');
     if (tTrans) {
       tTrans.classList.toggle('active', !!showSecondary);
@@ -10022,60 +10290,6 @@ const ProfileManager = {
   },
 
   renderPills() {
-    const active = this.getActiveProfile();
-    const src = this.currentSource || {
-      id: 'generic',
-      name: 'Media Player',
-      icon: 'generic'
-    };
-
-    const iconSvg = SOURCE_ICONS[src.icon] || SOURCE_ICONS[src.id] || SOURCE_ICONS.generic;
-    let dotColor = '#1db954';
-    if (src.id === 'simpmusic') dotColor = '#ff4081';
-    else if (src.id === 'youtube') dotColor = '#ff0000';
-    else if (src.id === 'vlc') dotColor = '#ff8800';
-    else if (src.id === 'apple_music') dotColor = '#fc3c44';
-    else if (src.id === 'browser') dotColor = '#3b82f6';
-    else if (src.id === 'generic') dotColor = '#888888';
-
-    const isLocked = !!this.lockedSourceKey;
-
-    // 1. Float Pill
-    const pill = document.getElementById('source-pill');
-    if (pill) {
-      const iconEl = document.getElementById('source-pill-icon');
-      const srcEl = document.getElementById('source-pill-source');
-      const profEl = document.getElementById('source-pill-profile');
-      const lockEl = document.getElementById('source-pill-lock');
-      const dotEl = pill.querySelector('.source-pill-dot');
-      if (iconEl) iconEl.innerHTML = iconSvg;
-      if (srcEl) srcEl.textContent = src.name || 'Media Player';
-      if (profEl) profEl.textContent = active.name;
-      if (lockEl) lockEl.hidden = !isLocked;
-      if (dotEl) {
-        dotEl.style.background = isLocked ? '#ffb703' : dotColor;
-        dotEl.style.boxShadow = `0 0 6px ${isLocked ? '#ffb703' : dotColor}99`;
-      }
-    }
-
-    // 2. Side Panel Pill
-    const sidePill = document.getElementById('side-source-pill');
-    if (sidePill) {
-      const sideIconEl = document.getElementById('side-source-pill-icon');
-      const sideSrcEl = document.getElementById('side-source-pill-source');
-      const sideProfEl = document.getElementById('side-source-pill-profile');
-      const sideLockEl = document.getElementById('side-source-pill-lock');
-      const sideDotEl = sidePill.querySelector('.source-pill-dot');
-      if (sideIconEl) sideIconEl.innerHTML = iconSvg;
-      if (sideSrcEl) sideSrcEl.textContent = src.name || 'Media Player';
-      if (sideProfEl) sideProfEl.textContent = active.name;
-      if (sideLockEl) sideLockEl.hidden = !isLocked;
-      if (sideDotEl) {
-        sideDotEl.style.background = isLocked ? '#ffb703' : dotColor;
-        sideDotEl.style.boxShadow = `0 0 6px ${isLocked ? '#ffb703' : dotColor}99`;
-      }
-    }
-
     if (typeof this.renderSidebar === 'function') {
       this.renderSidebar();
     }
@@ -10137,12 +10351,13 @@ const ProfileManager = {
         this.switchAndLockSource(s.key, sName);
       };
 
+      const escTrack = s.title ? escapeHtml(s.title + (s.artist ? ' • ' + s.artist : '')) : (s.playing ? 'Playing' : 'Ready');
       card.innerHTML = `
         <div class="qp-source-left">
           <span class="qp-source-icon">${sIcon}</span>
           <div class="qp-source-meta">
-            <span class="qp-source-name">${sName}</span>
-            <span class="qp-source-track">${s.title ? (s.title + (s.artist ? ' • ' + s.artist : '')) : (s.playing ? 'Playing' : 'Ready')}</span>
+            <span class="qp-source-name">${escapeHtml(sName)}</span>
+            <span class="qp-source-track">${escTrack}</span>
           </div>
         </div>
         <div class="qp-source-status-badge">
@@ -10417,9 +10632,6 @@ function initCustomSelects() {
 
         // Dispatch change event to trigger underlying handlers
         sel.dispatchEvent(new Event('change', { bubbles: true }));
-        if (typeof sel.onchange === 'function') {
-          sel.onchange({ target: sel });
-        }
         initCustomSelects();
       });
 

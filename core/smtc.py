@@ -31,6 +31,7 @@ from core.timeline import (
 from core.vlc_source import VlcSource
 from core.resolver import resolve_artwork_url
 from core.session import select_session
+from core.source_detector import detect_source, source_to_dict
 
 
 # A discontinuity no larger than this is a move WITHIN the song — a scrub of the
@@ -168,6 +169,13 @@ class SmtcBridge:
         self._loaded_full = ""
         self._loaded_album = ""
         self._loaded_duration: float | None = None
+        self._inflight_core = ""
+        self._inflight_full = ""
+        self._fetch_task: asyncio.Task | None = None
+        self._fetch_retry_after = 0.0
+        self._last_playing = False
+        self.simpmusic_bridge = None
+        self._simpmusic_owning = False
         self._pending_full: str | None = None
         self._pending_since = 0.0
         self._current_title = ""
@@ -184,10 +192,14 @@ class SmtcBridge:
         # VLC 3.x never appears in GSMTC; when no media session exists we poll
         # its HTTP interface instead. Password comes from the environment
         # (VLC_HTTP_PASSWORD / VLC_HTTP_HOST / VLC_HTTP_PORT).
+        try:
+            vlc_port = int(os.getenv("VLC_HTTP_PORT", "8080"))
+        except (ValueError, TypeError):
+            vlc_port = 8080
         self.vlc = VlcSource(
             password=os.getenv("VLC_HTTP_PASSWORD", ""),
             host=os.getenv("VLC_HTTP_HOST", "127.0.0.1"),
-            port=int(os.getenv("VLC_HTTP_PORT", "8080")),
+            port=vlc_port,
         )
         # The whole VLC checkpoint is initialized HERE, not on the first pass of
         # run(): `_vlc_tick` reads both, and state that only exists once the loop
@@ -197,6 +209,16 @@ class SmtcBridge:
         # Also initialized here: a local-TTML change can arrive before the
         # listener loop has started, and it must not be lost.
         self.reload_requested = False
+
+    def set_simpmusic_bridge(self, bridge):
+        self.simpmusic_bridge = bridge
+
+    def has_other_playing_session(self) -> bool:
+        for item in self._last_available_sources:
+            src = item.get("source") or {}
+            if item.get("playing") and src.get("id") != "simpmusic" and src.get("group") != "simpmusic":
+                return True
+        return False
 
     # =========================================================================
     # Media Control Actions (Called from UI Buttons / Seeking)
@@ -387,7 +409,7 @@ class SmtcBridge:
                 # it never went to. The UI rolls its own optimistic move back on
                 # the same report.
                 self.clock.cancel_seek()
-            if was_playing:
+            if ok and was_playing:
                 # Only nudge playback if it was already playing — seeking while
                 # paused must never start the track. Some players flip to paused
                 # on a seek inside the current item, so re-assert play.
@@ -395,6 +417,7 @@ class SmtcBridge:
             self._report("seek", ok, f"target={int(target_ms)}ms",
                          verified=bool(self._timeline_published))
         except Exception as exc:
+            self.clock.cancel_seek()
             debug_log("[SMTC] seek failed:", exc)
             self._report("seek", False, f"target={int(target_ms)}ms {exc!r}")
 
@@ -457,7 +480,6 @@ class SmtcBridge:
         timeline if it says so; the diagnostics panel shows these three facts.
         Includes normalized source realization metadata for the profile & sync engine.
         """
-        from core.source_detector import detect_source, source_to_dict
         title = getattr(self, '_current_title', '')
         artist = getattr(self, '_current_artist', '')
         source_info = detect_source(app_id, title=title, artist=artist)
@@ -666,7 +688,11 @@ class SmtcBridge:
         # one). The loop treats it exactly like a track change: refetch, reload,
         # re-render — without waiting for the song to end.
         self.reload_requested = False
-        last_playing = False
+        self._last_playing = False
+        self._inflight_core = ""
+        self._inflight_full = ""
+        self._fetch_task = None
+        self._fetch_retry_after = 0.0
 
         while not self.shutdown_event.is_set():
             # The tick rate is the player's poll rate, not the UI's frame rate:
@@ -679,24 +705,39 @@ class SmtcBridge:
                 self.current_session = session
 
                 if session is None:
-                    vlc_state = self._vlc_tick(window)
+                    if self._simpmusic_owning:
+                        self._idle = False
+                        await asyncio.sleep(self.PAUSED_POLL_S)
+                        continue
+                    vlc_state = await self._vlc_tick_async(window)
                     if vlc_state is None:
                         if not self._idle:
-                            # Nothing is playing at all. Said once, not per tick:
-                            # the lyrics stay on screen, frozen, so the user keeps
-                            # their place in the song they were listening to.
-                            # (_pick_session has already dropped the followed
-                            # session and its clock.)
                             self._idle = True
+                            self._last_playing = False
+                            self._loaded_core = ""
+                            self._loaded_full = ""
+                            self._inflight_core = ""
+                            self._inflight_full = ""
+                            self._vlc_track_sig = ""
+                            self._vlc_last_playing = False
+                            self._pushed_duration = _UNPUSHED
                             window.evaluate_js("window.setPlaybackState(false);")
                             window.evaluate_js("window.setCoverArt(null);")
                         # Sleep longer when no media player is active
                         await asyncio.sleep(self.IDLE_POLL_S)
                         continue
                     self._idle = False
+                    self._loaded_core = ""
+                    self._loaded_full = ""
+                    self._inflight_core = ""
+                    self._inflight_full = ""
+                    self._last_playing = False
                     await asyncio.sleep(self.vlc.poll_interval(vlc_state))
                     continue
                 self._idle = False
+                if self._vlc_track_sig or self._vlc_last_playing:
+                    self._vlc_track_sig = ""
+                    self._vlc_last_playing = False
 
                 playing, rate = self._playback_state()
                 # A status read taken within the settle window of our own command
@@ -710,19 +751,8 @@ class SmtcBridge:
                 # serves the rest of the tick — the duration and the signature.
                 reading, sample = self._read_tick(playing=is_playing, rate=rate)
 
-                # 1. Update Play / Pause state in UI if changed. A pause is an
-                #    event the UI cannot see coming: its clock freezes wherever it
-                #    had reached, so the position that follows is a place to land
-                #    on exactly. A resume is the mirror image: the UI freezes on
-                #    pause, and by the time this side notices the resume and reads
-                #    the player's position, that position has already moved on by
-                #    however long the poll took. The clock ages the player's
-                #    resume-time snapshot to make up the difference, and the snap
-                #    is what hands the corrected position to the UI — landing on
-                #    it now instead of letting it ease in from the pause point
-                #    over the next second. On both edges, land.
-                if is_playing != last_playing:
-                    last_playing = is_playing
+                if is_playing != self._last_playing:
+                    self._last_playing = is_playing
                     self._force_snap = True
                     window.evaluate_js(f"window.setPlaybackState({str(is_playing).lower()});")
 
@@ -747,19 +777,7 @@ class SmtcBridge:
                 # instead of reusing the previous track's lyrics.
                 track_core = build_track_core(meta, app_id)
                 if track_core != self._loaded_core:
-                    # A song announces its own length again on a change, even when
-                    # that length is the value already on screen. A feed of
-                    # 60-second items is full of tracks whose total never moves,
-                    # and after the webview reloads this side's memory of what the
-                    # UI was told is all that is left — nothing else re-sends it.
                     self._pushed_duration = _UNPUSHED
-                # The length this player publishes, and the length of THIS track,
-                # are not the same thing: a browser publishes the duration a moment
-                # after the title, and a seek zeroes its whole timeline for as long
-                # as it stays paused (measured). So the last length published under
-                # this track's own core signature is remembered — a blank read then
-                # neither takes a known song's length away from the UI nor hands a
-                # new track the previous one's.
                 if published_duration is not None:
                     self._length_core, self._length_ms = track_core, published_duration
                 duration_ms = published_duration
@@ -769,74 +787,63 @@ class SmtcBridge:
                 track_sig = build_track_signature(meta, app_id)
 
                 # 2. The track's length, announced before the lyric work below:
-                #    the length is not the lyrics' business, and a lookup that keeps
-                #    throwing (the `continue` further down) must not hold it back.
-                #    `_publish_duration` keeps the full story of what that cost.
                 self._publish_duration(window, duration_ms)
 
-                # 3. Track Change Detected: Fetch new lyrics & stream album cover
+                # 3. Track Change Detected: launch non-blocking lyric fetch
+                fetch_active = self._fetch_task is not None and not self._fetch_task.done()
+                active_core = self._inflight_core if fetch_active else self._loaded_core
+                active_full = self._inflight_full if fetch_active else self._loaded_full
+
                 should_load = False
                 if self.reload_requested:
                     self.reload_requested = False
                     self._pending_full = None
+                    self._fetch_retry_after = 0.0
                     should_load = bool(title)
-                elif track_core != self._loaded_core:
-                    # Title or artist changed: a different song, whatever the
-                    # album says, and it loads immediately.
+                elif track_core != active_core:
                     self._pending_full = None
+                    self._fetch_retry_after = 0.0
                     should_load = bool(title)
-                elif track_sig != self._loaded_full:
-                    # Same title and artist; the album or the duration differs.
-                    # Players publish those seconds after the title (a browser
-                    # fills them in late), so most of the time this is metadata
-                    # catching up and reloading would restart the lyrics of a
-                    # song that never changed.
+                elif track_sig != active_full:
                     if self._metadata_only_refined(duration_ms):
                         self._loaded_full = track_sig
                         self._loaded_album = album
                         self._loaded_duration = duration_ms
+                        if fetch_active:
+                            self._inflight_full = track_sig
                         self._pending_full = None
                     elif self._pending_full != track_sig:
                         self._pending_full = track_sig
-                        self._pending_since = time.time()
-                    elif time.time() - self._pending_since >= self.TRACK_SETTLE_S:
+                        self._pending_since = time.monotonic()
+                    elif time.monotonic() - self._pending_since >= self.TRACK_SETTLE_S:
                         self._pending_full = None
                         should_load = True
                 else:
                     self._pending_full = None
 
-                if should_load:
-                    # NOTE: the signature is committed only AFTER the fetch
-                    # succeeds (below). Committing it here meant any throw in
-                    # between — a malformed API payload, an evaluate_js before
-                    # app.js was ready — was swallowed by the loop's except and
-                    # left the signature recorded, so the track never retried
-                    # and the UI sat on the loading spinner forever.
+                if should_load and time.monotonic() >= self._fetch_retry_after:
                     self.request_generation += 1
                     gen = self.request_generation
+                    self._inflight_core = track_core
+                    self._inflight_full = track_sig
 
-                    # The clock restarts with the lyrics: the player's next
-                    # snapshot belongs to the new song, and comparing it against
-                    # the old song's position would read as a monstrous seek.
+                    if self._fetch_task is not None and not self._fetch_task.done():
+                        self._fetch_task.cancel()
+
                     self.clock.reset()
                     self._force_snap = True
 
                     window.evaluate_js(f"window.showLoading({json.dumps(title)}, {json.dumps(artist)});")
 
-                    # 1. Instant low-res thumbnail: pushed right away so the header
-                    #    art and backdrop update with zero perceptible delay.
                     cover_data = await _get_thumbnail_base64(info)
                     window.evaluate_js(f"window.setCoverArt({json.dumps(cover_data)}, false);")
 
-                    # 2. Hi-res artwork resolves in a fire-and-forget background task,
-                    #    fully concurrent with the lyric fetch below — the lyrics never
-                    #    wait on the artwork, and the bloom upgrades in place when ready.
-                    async def _push_hires_artwork(t, a, gen):
+                    async def _push_hires_artwork(t, a, g):
                         try:
                             url = await self.event_loop.run_in_executor(
                                 None, resolve_artwork_url, t, a
                             )
-                            if url and gen == self.request_generation and not self.shutdown_event.is_set():
+                            if url and g == self.request_generation and not self.shutdown_event.is_set():
                                 window.evaluate_js(
                                     f"window.setCoverArt({json.dumps(url)}, true);"
                                 )
@@ -845,105 +852,94 @@ class SmtcBridge:
 
                     self.event_loop.create_task(_push_hires_artwork(title, artist, gen))
 
-                    try:
-                        lines, source, track_id, diagnostics = await self.event_loop.run_in_executor(
-                            None, fetch_lyrics, title, artist, duration_ms, album, metadata_source
+                    async def _fetch_and_load(
+                        f_title, f_artist, f_dur, f_album, f_meta_src,
+                        f_core, f_sig, f_app_id, f_gen,
+                    ):
+                        try:
+                            lines, source, track_id, diagnostics = await self.event_loop.run_in_executor(
+                                None, fetch_lyrics, f_title, f_artist, f_dur, f_album, f_meta_src
+                            )
+                        except asyncio.CancelledError:
+                            return
+                        except Exception as exc:
+                            debug_log("Lyrics fetch failed; will retry:", exc)
+                            if f_gen == self.request_generation:
+                                self._inflight_core = ""
+                                self._inflight_full = ""
+                                self._fetch_retry_after = time.monotonic() + 2.0
+                            return
+
+                        if (
+                            f_gen != self.request_generation
+                            or self.shutdown_event.is_set()
+                            or self.current_session is None
+                            or self._simpmusic_owning
+                        ):
+                            return
+
+                        cur_playing, cur_rate = self._playback_state()
+                        live_playing = self._effective_playing(cur_playing)
+                        live_reading, _live_sample = self._read_tick(playing=live_playing, rate=cur_rate)
+                        initial_elapsed_ms = (
+                            live_reading.position_ms
+                            if live_reading is not None and live_reading.position_ms is not None
+                            else 0.0
                         )
-                    except Exception as exc:
-                        # Do NOT commit the signature: a transient failure has to
-                        # retry instead of leaving the track stranded on the
-                        # spinner. The short sleep stops a persistently broken
-                        # track from hammering the network every tick.
-                        debug_log("Lyrics fetch failed; will retry:", exc)
-                        await asyncio.sleep(2.0)
-                        continue
-
-                    # Discard result if a newer song started while fetching
-                    if gen != self.request_generation or self.shutdown_event.is_set():
-                        continue
-
-                    # Read AFTER the fetch, so the lyrics open where the audio has
-                    # reached by the time they exist rather than where it was when
-                    # the change was noticed — a two-second lookup used to cost
-                    # two seconds of sync. The clock was reset just above, so this
-                    # reading belongs to the NEW song even if the player's own
-                    # timeline still lags for a moment.
-                    reading, _sample = self._read_tick(playing=is_playing, rate=rate)
-                    initial_elapsed_ms = (reading.position_ms
-                                          if reading is not None else None)
-                    if initial_elapsed_ms is None:
-                        # No timeline to read yet: open at the top rather than at
-                        # a position invented from nothing, and let the first real
-                        # sample land the playhead (see _push_playhead).
-                        initial_elapsed_ms = 0.0
-                    track_key = track_id or track_sig
-                    # Starting offset depends on where the lyrics came from: a
-                    # cached payload opens at the tuned baseline, a fresh fetch
-                    # at the wider one. The stored per-track value (if the user
-                    # has nudged this song before) still wins — and is reported as
-                    # such, because the UI's opt-in auto-latency may replace the
-                    # DEFAULT for this track but must never overwrite a value the
-                    # user chose.
-                    stored_offset = CACHE.get_latency(track_key, None)
-                    saved_offset = (stored_offset if stored_offset is not None
-                                    else default_latency_for(diagnostics.get("cache")))
-
-                    lines_json = json.dumps(lines)
-                    # Bridge payloads are serialized into a JS string; flag unusually large ones.
-                    if len(lines_json) > 2_000_000:
-                        debug_log(f"Large lyrics payload for '{title}': {len(lines_json)} chars")
-
-                    # Where the track is actually driven. Derived here rather than
-                    # in the UI because this side sees the payload before the UI
-                    # rewrites syllable durations, and because it is unit-testable
-                    # in Python. A failure must never cost the user their lyrics.
-                    try:
-                        beat_plan = build_beat_plan(lines)
-                    except Exception as exc:
-                        debug_log("Beat plan failed:", exc)
-                        beat_plan = None
-                    if beat_plan:
-                        debug_log(
-                            f"Beat plan: {beat_plan['bpm']} BPM, "
-                            f"{len(beat_plan['runs'])} pulse run(s), "
-                            f"coherence {beat_plan['stats']['coherence']}"
+                        track_key = track_id or f_sig
+                        stored_offset = CACHE.get_latency(track_key, None)
+                        saved_offset = (
+                            stored_offset if stored_offset is not None
+                            else default_latency_for(diagnostics.get("cache"))
                         )
 
-                    attr_dict = diagnostics.get("attribution") or {}
-                    attr_json = json.dumps(attr_dict)
-                    window.evaluate_js(
-                        f"window.loadLyrics("
-                        f"{lines_json}, "
-                        f"{json.dumps(title)}, "
-                        f"{json.dumps(artist)}, "
-                        f"{json.dumps(source)}, "
-                        f"{initial_elapsed_ms}, "
-                        f"{json.dumps(track_key)}, "
-                        f"{saved_offset}, "
-                        f"{json.dumps(beat_plan)}, "
-                        f"{json.dumps(stored_offset is None)});"
+                        lines_json = json.dumps(lines)
+                        if len(lines_json) > 2_000_000:
+                            debug_log(f"Large lyrics payload for '{f_title}': {len(lines_json)} chars")
+
+                        try:
+                            beat_plan = build_beat_plan(lines)
+                        except Exception as exc:
+                            debug_log("Beat plan failed:", exc)
+                            beat_plan = None
+                        if beat_plan:
+                            debug_log(
+                                f"Beat plan: {beat_plan['bpm']} BPM, "
+                                f"{len(beat_plan['runs'])} pulse run(s), "
+                                f"coherence {beat_plan['stats']['coherence']}"
+                            )
+
+                        attr_dict = diagnostics.get("attribution") or {}
+                        attr_json = json.dumps(attr_dict)
+                        window.evaluate_js(
+                            f"window.loadLyrics("
+                            f"{lines_json}, "
+                            f"{json.dumps(f_title)}, "
+                            f"{json.dumps(f_artist)}, "
+                            f"{json.dumps(source)}, "
+                            f"{initial_elapsed_ms}, "
+                            f"{json.dumps(track_key)}, "
+                            f"{saved_offset}, "
+                            f"{json.dumps(beat_plan)}, "
+                            f"{json.dumps(stored_offset is None)});"
+                        )
+                        window.evaluate_js(f"window.setAttribution({attr_json});")
+                        window.evaluate_js(f"window.setDiagnostics({json.dumps(diagnostics)});")
+                        self._last_playing = live_playing
+                        window.evaluate_js(f"window.setPlaybackState({str(live_playing).lower()});")
+                        self._push_transport_state(f_app_id, bool(self._timeline_published), f_dur)
+
+                        self._loaded_core = f_core
+                        self._loaded_full = f_sig
+                        self._loaded_album = f_album
+                        self._loaded_duration = f_dur
+
+                    self._fetch_task = self.event_loop.create_task(
+                        _fetch_and_load(
+                            title, artist, duration_ms, album, metadata_source,
+                            track_core, track_sig, app_id, gen,
+                        )
                     )
-                    window.evaluate_js(f"window.setAttribution({attr_json});")
-                    # Explains in the UI why these lyrics are syllable- or line-synced.
-                    window.evaluate_js(f"window.setDiagnostics({json.dumps(diagnostics)});")
-                    # Feeds the split-layout transport (elapsed / total / progress bar).
-                    # `null` means "this player publishes no duration" — the UI clears
-                    # the labels and disables the seek bar instead of showing the
-                    # previous track's length or a fabricated 0:00.
-                    window.evaluate_js(f"window.setPlaybackState({str(is_playing).lower()});")
-                    # What this player's transport can actually do, for the
-                    # diagnostics panel.
-                    self._push_transport_state(app_id, bool(self._timeline_published),
-                                               duration_ms)
-
-                    # Commit only once the track is actually on screen. A throw
-                    # in any bridge call above (e.g. before app.js has defined
-                    # loadLyrics) then retries rather than sticking on a track
-                    # whose signature was already recorded.
-                    self._loaded_core = track_core
-                    self._loaded_full = track_sig
-                    self._loaded_album = album
-                    self._loaded_duration = duration_ms
 
                 # 4. Push the playhead. This side is the clock: it is the only
                 #    one that has seen the player's snapshot, aged it to the
@@ -989,33 +985,15 @@ class SmtcBridge:
             return True
         return abs(float(current) - float(previous)) < self.DURATION_CHANGE_MS
 
-    def request_reload(self):
-        """
-        Asks the loop to reload the current track's lyrics.
-
-        Used when something other than the audio source changes what the lyrics
-        should be — binding or clearing a local TTML file, or removing one from
-        the library — so the change is visible immediately instead of on the
-        next song.
-        """
-        self.reload_requested = True
-
     def _session_app_id(self, session) -> str:
         try:
             return session.source_app_user_model_id or ""
         except Exception:
             return ""
 
-    def _vlc_tick(self, window):
-        """One VLC poll cycle when SMTC has no session. Returns the state or None.
-
-        Feeds the same JS entry points the SMTC path uses, so the overlay's
-        behaviour is identical no matter which source is live.
-        """
-        state = self.vlc.poll()
+    def _prepare_vlc_state(self, window, state):
         if state is None:
-            return None
-
+            return None, None, False, ""
         is_playing = state.playing
         if is_playing != self._vlc_last_playing:
             self._vlc_last_playing = is_playing
@@ -1023,12 +1001,10 @@ class SmtcBridge:
             window.evaluate_js(f"window.setPlaybackState({str(is_playing).lower()});")
 
         if not state.title:
-            return state  # radio/untitled stream: nothing to look up
+            return state, None, False, ""
 
         track_sig = f"vlc:::{state.title}:::{state.artist}:::{state.album}:::{int(state.length_ms or 0)}"
         if self.reload_requested:
-            # Same invalidation as the SMTC path: drop the remembered signature so
-            # the current track is refetched with the new local file in play.
             self.reload_requested = False
             self._vlc_track_sig = ""
         changed = track_sig != self._vlc_track_sig
@@ -1039,64 +1015,89 @@ class SmtcBridge:
             window.evaluate_js(f"window.showLoading({json.dumps(state.title)}, {json.dumps(state.artist)});")
             window.evaluate_js("window.setCoverArt(null);")
 
-        # One position read per poll, through the same clock the SMTC path uses.
-        # VLC reports whole seconds, so the sample is a bucket rather than a
-        # point; telling the clock that is what stops a coarsely reported second
-        # from pulling the lyrics back on every single poll. The read also opens
-        # a new track, so it happens before the lyrics are seeded with it.
         reading = None
         if state.position_ms is not None:
             reading = self.clock.observe(
                 state.position_ms, time.monotonic(), playing=is_playing,
                 duration_ms=state.length_ms, quantized_ms=self.VLC_QUANTIZED_MS)
+        return state, reading, changed, track_sig
 
+    def _finish_vlc_lyrics(self, window, state, reading, track_sig, lines, source, diagnostics):
+        if self.shutdown_event.is_set():
+            return
+        lines_json = json.dumps(lines)
+        stored_offset = CACHE.get_latency(track_sig, None)
+        saved_offset = (stored_offset if stored_offset is not None
+                        else default_latency_for(diagnostics.get("cache")))
+        seed_ms = (reading.position_ms
+                   if reading is not None and reading.position_ms is not None
+                   else 0)
+        try:
+            beat_plan = build_beat_plan(lines)
+        except Exception:
+            beat_plan = None
+        attr_dict = diagnostics.get("attribution") or {}
+        attr_json = json.dumps(attr_dict)
+        window.evaluate_js(
+            f"window.loadLyrics({lines_json}, {json.dumps(state.title)}, "
+            f"{json.dumps(state.artist)}, {json.dumps(source)}, "
+            f"{seed_ms}, {json.dumps(track_sig)}, "
+            f"{saved_offset}, {json.dumps(beat_plan)}, "
+            f"{json.dumps(stored_offset is None)});"
+        )
+        window.evaluate_js(f"window.setAttribution({attr_json});")
+        window.evaluate_js(f"window.setDiagnostics({json.dumps(diagnostics)});")
+        self._push_transport_state("VLC", True, state.length_ms)
+        window.evaluate_js(f"window.setPlaybackState({str(state.playing).lower()});")
+
+    def _finalize_vlc_tick(self, window, state, reading):
+        self._publish_duration(window, state.length_ms or None)
+        if reading is not None and reading.position_ms is not None:
+            self._push_playhead(reading)
+        return state
+
+    def _vlc_tick(self, window):
+        """Synchronous VLC poll cycle (retained for direct unit test invocation)."""
+        state = self.vlc.poll()
+        state, reading, changed, track_sig = self._prepare_vlc_state(window, state)
+        if state is None:
+            return None
+        if not state.title:
+            return state
         if changed:
             try:
                 lines, source, _tid, diagnostics = fetch_lyrics(
                     state.title, state.artist, state.length_ms, state.album, "filename")
-                if not self.shutdown_event.is_set():
-                    lines_json = json.dumps(lines)
-                    # Same cache-aware starting offset as the SMTC path, the same
-                    # per-track override, and the same default-vs-chosen flag (the
-                    # VLC path used to ignore both and always hand the UI the
-                    # baseline). VLC reports its own position, so it publishes a
-                    # live timeline and the UI's auto-latency stays out of the way.
-                    stored_offset = CACHE.get_latency(track_sig, None)
-                    saved_offset = (stored_offset if stored_offset is not None
-                                    else default_latency_for(diagnostics.get("cache")))
-                    seed_ms = (reading.position_ms
-                               if reading is not None and reading.position_ms is not None
-                               else 0)
-                    attr_dict = diagnostics.get("attribution") or {}
-                    attr_json = json.dumps(attr_dict)
-                    window.evaluate_js(
-                        f"window.loadLyrics({lines_json}, {json.dumps(state.title)}, "
-                        f"{json.dumps(state.artist)}, {json.dumps(source)}, "
-                        f"{seed_ms}, {json.dumps(track_sig)}, "
-                        f"{saved_offset}, null, "
-                        f"{json.dumps(stored_offset is None)});"
-                    )
-                    window.evaluate_js(f"window.setAttribution({attr_json});")
-                    window.evaluate_js(f"window.setDiagnostics({json.dumps(diagnostics)});")
-                    # VLC reports its own position and length, so its timeline is
-                    # live; the length can still be missing on a stream.
-                    self._push_transport_state("VLC", True, state.length_ms)
-                    window.evaluate_js(f"window.setPlaybackState({str(is_playing).lower()});")
+                self._finish_vlc_lyrics(window, state, reading, track_sig, lines, source, diagnostics)
             except Exception as exc:
                 debug_log("VLC lyric fetch failed:", exc)
-                self._vlc_track_sig = ""   # retry next tick
+                self._vlc_track_sig = ""
+        return self._finalize_vlc_tick(window, state, reading)
 
-        # Every poll, not just the one that loaded the track: VLC answers with no
-        # length at all until its status has been read once, so a length that
-        # appears a moment later used to reach the UI never — the push lived
-        # inside the track-changed branch. Ordering it after the load keeps the
-        # same promise the SMTC path makes (the length is the tick's own read),
-        # and ``_publish_duration`` skips it when nothing changed.
-        self._publish_duration(window, state.length_ms or None)
-
-        if reading is not None and reading.position_ms is not None:
-            self._push_playhead(reading)
-        return state
+    async def _vlc_tick_async(self, window):
+        """Non-blocking VLC poll cycle run inside the asyncio listener loop."""
+        loop = self.event_loop or asyncio.get_running_loop()
+        state = await loop.run_in_executor(None, self.vlc.poll)
+        if state is not None and not state.playing and not state.title:
+            return None
+        state, reading, changed, track_sig = self._prepare_vlc_state(window, state)
+        if state is None:
+            return None
+        if not state.title:
+            return state
+        if changed:
+            try:
+                lines, source, _tid, diagnostics = await loop.run_in_executor(
+                    None, fetch_lyrics,
+                    state.title, state.artist, state.length_ms, state.album, "filename"
+                )
+                if self._vlc_track_sig == track_sig:
+                    self._finish_vlc_lyrics(window, state, reading, track_sig, lines, source, diagnostics)
+            except Exception as exc:
+                debug_log("VLC lyric fetch failed:", exc)
+                if self._vlc_track_sig == track_sig:
+                    self._vlc_track_sig = ""
+        return self._finalize_vlc_tick(window, state, reading)
 
     async def _pick_session(self, manager):
         """
@@ -1134,7 +1135,6 @@ class SmtcBridge:
 
         descriptors = []
         available_sources = []
-        from core.source_detector import detect_source, source_to_dict
         for index, live in enumerate(sessions):
             app_id = self._session_app_id(live)
             info = None
@@ -1176,8 +1176,53 @@ class SmtcBridge:
             })
 
         previous = self.followed_key
+        other_smtc_playing = any(
+            d["playing"] and d["source"].id != "simpmusic" and d["source"].group != "simpmusic"
+            for d in descriptors
+        )
+        lock_targets_other = bool(
+            self.locked_source_key
+            and self.locked_source_key not in ("simpmusic",)
+            and "simpmusic" not in self.locked_source_key.lower()
+            and "brahmkshatriya" not in self.locked_source_key.lower()
+        )
+        simpmusic_owns = bool(
+            self.simpmusic_bridge is not None
+            and not lock_targets_other
+            and self.simpmusic_bridge.is_active_owner(other_smtc_playing=other_smtc_playing)
+        )
+        if simpmusic_owns:
+            if not self._simpmusic_owning:
+                self._simpmusic_owning = True
+                self.followed_key = ""
+                self.clock.reset()
+                self._force_snap = True
+                self._loaded_core = ""
+                self._loaded_full = ""
+                self._inflight_core = ""
+                self._inflight_full = ""
+            descriptors = [
+                d for d in descriptors
+                if d["source"].id != "simpmusic" and d["source"].group != "simpmusic"
+            ]
+        elif self._simpmusic_owning:
+            self._simpmusic_owning = False
+            self.followed_key = ""
+            self.clock.reset()
+            self._force_snap = True
+            self._loaded_core = ""
+            self._loaded_full = ""
+            self._inflight_core = ""
+            self._inflight_full = ""
+
+        self._last_available_sources = available_sources
+
+        if not descriptors:
+            return None
+
         chosen_key, self.followed_key, self.challenger_since = select_session(
-            descriptors, previous, self.challenger_since, time.time(),
+            descriptors, previous if not simpmusic_owns else self.followed_key,
+            self.challenger_since, time.monotonic(),
             pinned_app_id=self.pinned_app_id, quiet_s=self.HANDOVER_QUIET_S,
             locked_key=self.locked_source_key,
         )
@@ -1201,21 +1246,43 @@ class SmtcBridge:
                 return descriptor
         return None
 
+    def _run_on_loop(self, fn):
+        loop = self.event_loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(fn)
+        else:
+            fn()
+
     def lock_source(self, key_or_id: str | None):
         """Locks playback tracking to a specific media session or source app."""
-        self.locked_source_key = key_or_id.strip() if key_or_id else None
-        self.followed_key = ""
-        self.clock.reset()
-        self._force_snap = True
-        self.reload_requested = True
+        clean = key_or_id.strip() if key_or_id else None
+
+        def _apply():
+            self.locked_source_key = clean
+            self.followed_key = ""
+            self.clock.reset()
+            self._force_snap = True
+            self.reload_requested = True
+
+        self._run_on_loop(_apply)
 
     def unlock_source(self):
         """Unlocks source lock and returns to automatic player selection."""
-        self.locked_source_key = None
-        self.followed_key = ""
-        self.clock.reset()
-        self._force_snap = True
-        self.reload_requested = True
+        def _apply():
+            self.locked_source_key = None
+            self.followed_key = ""
+            self.clock.reset()
+            self._force_snap = True
+            self.reload_requested = True
+
+        self._run_on_loop(_apply)
+
+    def request_reload(self):
+        """Asks the loop to reload the current track's lyrics."""
+        def _apply():
+            self.reload_requested = True
+
+        self._run_on_loop(_apply)
 
     def get_available_sources(self) -> list:
         """Returns the list of currently detected active media sessions."""

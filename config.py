@@ -228,7 +228,7 @@ def validate_spicy_api_key(key: str | None) -> str:
     return clean
 
 
-def get_spicy_api_key(raise_on_invalid: bool = False) -> str:
+def get_spicy_api_key(raise_on_invalid: bool = False, check_cache: bool = True) -> str:
     """
     Returns the current Spicy Lyrics API key.
     Reads from os.environ first, then the SPICY_API_KEY module variable,
@@ -241,13 +241,14 @@ def get_spicy_api_key(raise_on_invalid: bool = False) -> str:
         ("environment", os.getenv("SPICY_API_KEY", "").strip()),
         ("variable", SPICY_API_KEY.strip() if SPICY_API_KEY else ""),
     ]
-    try:
-        from storage import CACHE
-        cached = CACHE.get_setting("spicy_api_key")
-        if cached and isinstance(cached, str):
-            candidates.append(("cache", cached.strip()))
-    except Exception:
-        pass
+    if check_cache:
+        try:
+            from storage import CACHE
+            cached = CACHE.get_setting("spicy_api_key")
+            if cached and isinstance(cached, str):
+                candidates.append(("cache", cached.strip()))
+        except Exception:
+            pass
 
     for source, k in candidates:
         if not k:
@@ -350,7 +351,7 @@ def set_spicy_api_key(key: str) -> dict:
 
 
 try:
-    SPICY_API_KEY = get_spicy_api_key()
+    SPICY_API_KEY = get_spicy_api_key(check_cache=False)
 except ValueError as exc:
     SPICY_API_KEY = ""
     print(f"[WARN] [Config] Rejected API key from environment: {exc}")

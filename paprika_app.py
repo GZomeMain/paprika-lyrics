@@ -161,12 +161,13 @@ def on_hotkey_click_through():
     api = WINDOW_API_REF
     if api is None:
         return
-    api.set_click_through(not CLICK_THROUGH_ENABLED)
-    if WINDOW_REF:
+    with api._click_lock:
+        applied = api.set_click_through(not CLICK_THROUGH_ENABLED)
+    if WINDOW_REF and not SHUTDOWN_SIGNAL.is_set():
         try:
             # setClickThrough(false) closes any settings panel left stranded
             # under click-through, so the UI comes back clean.
-            WINDOW_REF.evaluate_js(f"window.setClickThrough({str(CLICK_THROUGH_ENABLED).lower()});")
+            WINDOW_REF.evaluate_js(f"window.setClickThrough({str(bool(applied)).lower()});")
         except Exception:
             pass
 
@@ -178,8 +179,10 @@ def on_hotkey_peek():
     api = WINDOW_API_REF
     if api is None:
         return
-    timer = getattr(api, '_peek_timer', None)
-    if timer is not None and timer.is_alive():
+    with api._click_lock:
+        timer = getattr(api, '_peek_timer', None)
+        is_alive = timer is not None and timer.is_alive()
+    if is_alive:
         api.end_peek()
     else:
         api.start_peek()
@@ -202,6 +205,7 @@ class WindowApi:
         self._fs_style = None          # GWL_STYLE captured at fullscreen entry
         self._saved_geometry = None    # the windowed rect fullscreen comes back to
         self._peek_timer = None        # click-through peek timer, see start_peek
+        self._click_lock = threading.RLock()
         self._hover_fade = False       # the UI's setting: is the hover dip switched on
         self._hover_probe_thread = None
         self._hover_probe_stop = threading.Event()
@@ -463,7 +467,7 @@ class WindowApi:
     def save_latency(self, track_key: str, offset_ms: int):
         CACHE.set_latency(track_key, offset_ms)
 
-    def set_click_through(self, enabled: bool) -> bool:
+    def set_click_through(self, enabled: bool, _keep_peek: bool = False) -> bool:
         """
         Makes the overlay ignore mouse input so it can sit over a game or browser.
         Returns the state actually applied, which the UI mirrors back.
@@ -473,16 +477,19 @@ class WindowApi:
         """
         global CLICK_THROUGH_ENABLED
         enabled = bool(enabled)
-        if enabled and not HOTKEY_MANAGER.click_through_bound:
-            print(
-                "[Paprika Lyrics] Click-through refused: Ctrl+Shift+T is not registered by "
-                "this app, so it would be impossible to turn the mouse back on."
-            )
-            return False
+        with self._click_lock:
+            if not _keep_peek:
+                self._cancel_peek_timer()
+            if enabled and not HOTKEY_MANAGER.click_through_bound:
+                print(
+                    "[Paprika Lyrics] Click-through refused: Ctrl+Shift+T is not registered by "
+                    "this app, so it would be impossible to turn the mouse back on."
+                )
+                return False
 
-        CLICK_THROUGH_ENABLED = enabled
-        self._apply_click_through(enabled)
-        return CLICK_THROUGH_ENABLED
+            CLICK_THROUGH_ENABLED = enabled
+            self._apply_click_through(enabled)
+            return CLICK_THROUGH_ENABLED
 
     def _apply_click_through(self, enabled: bool):
         if native_window.set_click_through(self.window, enabled):
@@ -513,60 +520,49 @@ class WindowApi:
     # =====================================================================
     def start_peek(self) -> bool:
         """Ctrl+Shift+M: make a click-through overlay mouse-reachable for a while."""
-        if not CLICK_THROUGH_ENABLED:
-            return False
-        self._cancel_peek_timer()
-        # Turning click-through off cannot be refused — only enabling it is
-        # guarded by the escape hotkey — and set_click_through reports the state
-        # it applied, which is False here, so its return value is not a flag.
-        self.set_click_through(False)
-        # The UI closes an open settings sheet when click-through starts, so it
-        # has to hear about the state it is now in, not the one it asked for.
-        self._push_js("window.setClickThrough(false);")
-        self._peek_timer = threading.Timer(PEEK_SECONDS, self.end_peek)
-        self._peek_timer.daemon = True
-        self._peek_timer.start()
-        return True
+        with self._click_lock:
+            if not CLICK_THROUGH_ENABLED:
+                return False
+            self._cancel_peek_timer()
+            self.set_click_through(False, _keep_peek=True)
+            self._push_js("window.setClickThrough(false);")
+            self._peek_timer = threading.Timer(PEEK_SECONDS, self.end_peek)
+            self._peek_timer.daemon = True
+            self._peek_timer.start()
+            return True
 
     def end_peek(self) -> bool:
         """Puts click-through back when the peek is over (or is dismissed)."""
-        self._cancel_peek_timer()
-        if not self.set_click_through(True):
-            return False
-        self._push_js("window.setClickThrough(true);")
-        return True
+        with self._click_lock:
+            self._cancel_peek_timer()
+            if not self.set_click_through(True, _keep_peek=True):
+                return False
+            self._push_js("window.setClickThrough(true);")
+            return True
 
     def _cancel_peek_timer(self):
-        timer = getattr(self, '_peek_timer', None)
-        if timer is not None:
-            timer.cancel()
-            self._peek_timer = None
+        with self._click_lock:
+            timer = getattr(self, '_peek_timer', None)
+            if timer is not None:
+                timer.cancel()
+                self._peek_timer = None
 
-    # =====================================================================
-    # Hover probe
-    #
-    # A click-through window never receives a mouse message, so the page cannot
-    # tell whether the pointer is over the overlay — and the hover dip would be
-    # dead in exactly the mode where it is most useful, a mini player floating
-    # over a game. The operating system can still answer the question (see
-    # core.native_window.cursor_over_window), so while click-through is on and
-    # the dip is switched on, the host asks it and pushes the answer, the same way
-    # it pushes a forced always-on-top state. The opacity policy stays in the UI.
-    # =====================================================================
     def set_hover_fade(self, enabled: bool) -> bool:
         """The UI reports whether the hover dip is switched on. Returns it back."""
-        self._hover_fade = bool(enabled)
-        self._sync_hover_probe()
-        return self._hover_fade
+        with self._click_lock:
+            self._hover_fade = bool(enabled)
+            self._sync_hover_probe()
+            return self._hover_fade
 
     def _sync_hover_probe(self):
         """Runs the pointer probe exactly while click-through hides the pointer."""
-        wants = self._hover_fade and CLICK_THROUGH_ENABLED
-        if wants and self._hover_probe_thread is None:
-            self._hover_probe_stop.clear()
-            self._hover_probe_thread = self._spawn_detached(self._hover_probe)
-        elif not wants:
-            self._stop_hover_probe()
+        with self._click_lock:
+            wants = self._hover_fade and CLICK_THROUGH_ENABLED
+            if wants and self._hover_probe_thread is None:
+                self._hover_probe_stop.clear()
+                self._hover_probe_thread = self._spawn_detached(self._hover_probe)
+            elif not wants:
+                self._stop_hover_probe()
 
     def _stop_hover_probe(self):
         """
@@ -575,12 +571,14 @@ class WindowApi:
         The push matters: the last thing the UI was told may have been "inside",
         and leaving that cached would hold a dip that nothing is hovering over.
         """
-        if self._hover_probe_thread is None:
-            return
-        self._hover_probe_stop.set()
-        self._hover_probe_thread = None
-        self._hover_probe_inside = None
-        self._push_js("window.setHoverFadeInside(false);")
+        with self._click_lock:
+            if self._hover_probe_thread is None:
+                return
+            self._hover_probe_stop.set()
+            self._hover_probe_thread = None
+            self._hover_probe_inside = None
+        if not SHUTDOWN_SIGNAL.is_set():
+            self._push_js("window.setHoverFadeInside(false);")
 
     def _hover_probe(self):
         """Polls the pointer until the probe is stopped; one pass is _hover_probe_tick."""
@@ -644,27 +642,29 @@ class WindowApi:
         except (TypeError, ValueError):
             return self._alpha_target
         self._alpha_target = target
-        if not self._alpha_lock.acquire(blocking=False):
-            return target   # a fade is already running; it will pick this up
-        try:
-            while True:
-                current = self._alpha_current
-                goal = self._alpha_target
-                if abs(goal - current) < 0.008:
-                    break
-                step = FADE_STEP if goal > current else -FADE_STEP
-                if abs(goal - current) < FADE_STEP:
-                    step = goal - current
-                current += step
-                self._alpha_current = current
-                if not native_window.set_window_alpha(self.window, current):
-                    # No layered window available (or no HWND yet): keep the state
-                    # consistent so the next request does not spin here.
-                    self._alpha_current = goal
-                    break
-                time.sleep(FADE_STEP_SECONDS)
-        finally:
-            self._alpha_lock.release()
+        while True:
+            if not self._alpha_lock.acquire(blocking=False):
+                return target   # active fade loop will pick up the latest target
+            try:
+                while True:
+                    current = self._alpha_current
+                    goal = self._alpha_target
+                    if abs(goal - current) < 0.008:
+                        break
+                    step = FADE_STEP if goal > current else -FADE_STEP
+                    if abs(goal - current) < FADE_STEP:
+                        step = goal - current
+                    current += step
+                    self._alpha_current = current
+                    if not native_window.set_window_alpha(self.window, current):
+                        self._alpha_current = goal
+                        break
+                    time.sleep(FADE_STEP_SECONDS)
+            finally:
+                self._alpha_lock.release()
+            # Re-check in case another thread updated _alpha_target right as we broke
+            if abs(self._alpha_target - self._alpha_current) < 0.008:
+                break
         return self._alpha_target
 
     def _reapply_alpha(self):
@@ -684,7 +684,7 @@ class WindowApi:
 
     def _push_js(self, script: str):
         """Best-effort state push to the UI (used when the host changes state)."""
-        if not WINDOW_REF:
+        if not WINDOW_REF or SHUTDOWN_SIGNAL.is_set():
             return
         try:
             WINDOW_REF.evaluate_js(script)
@@ -787,6 +787,8 @@ class WindowApi:
                   else str(result.get("reason")))
         if result.get("ok"):
             SMTC_BRIDGE.request_reload()
+            if SIMPMUSIC_BRIDGE is not None:
+                SIMPMUSIC_BRIDGE.request_reload()
         return self._ttml_snapshot(title, artist, album, duration_ms, status)
 
     def ttml_set_enabled(self, enabled: bool, title: str, artist: str, album: str = "",
@@ -804,6 +806,8 @@ class WindowApi:
                   else "Using online lyrics for this song")
         if result.get("ok"):
             SMTC_BRIDGE.request_reload()
+            if SIMPMUSIC_BRIDGE is not None:
+                SIMPMUSIC_BRIDGE.request_reload()
         return self._ttml_snapshot(
             title, artist, album, duration_ms,
             status if result.get("ok") else str(result.get("reason")))
@@ -815,6 +819,8 @@ class WindowApi:
         if result.get("ok"):
             status = f"Removed {result.get('name')} (moved to .trash)"
             SMTC_BRIDGE.request_reload()
+            if SIMPMUSIC_BRIDGE is not None:
+                SIMPMUSIC_BRIDGE.request_reload()
         else:
             status = str(result.get("reason"))
         return self._ttml_snapshot(title, artist, album, duration_ms, status)
@@ -929,26 +935,32 @@ class WindowApi:
         snapshot["status"] = status
         return snapshot
 
+    def _simpmusic_owns_transport(self) -> bool:
+        if not SIMPMUSIC_BRIDGE:
+            return False
+        other_playing = SMTC_BRIDGE.has_other_playing_session() if SMTC_BRIDGE else False
+        return SIMPMUSIC_BRIDGE.is_active_owner(other_smtc_playing=other_playing)
+
     def toggle_playback(self):
-        if SIMPMUSIC_BRIDGE and (SIMPMUSIC_BRIDGE.is_connected or SIMPMUSIC_BRIDGE.is_docked):
+        if self._simpmusic_owns_transport():
             if SIMPMUSIC_BRIDGE.send_command("toggle_playback"):
                 return
         SMTC_BRIDGE.toggle_playback()
 
     def skip_next(self):
-        if SIMPMUSIC_BRIDGE and (SIMPMUSIC_BRIDGE.is_connected or SIMPMUSIC_BRIDGE.is_docked):
+        if self._simpmusic_owns_transport():
             if SIMPMUSIC_BRIDGE.send_command("next"):
                 return
         SMTC_BRIDGE.skip_next()
 
     def skip_previous(self):
-        if SIMPMUSIC_BRIDGE and (SIMPMUSIC_BRIDGE.is_connected or SIMPMUSIC_BRIDGE.is_docked):
+        if self._simpmusic_owns_transport():
             if SIMPMUSIC_BRIDGE.send_command("previous"):
                 return
         SMTC_BRIDGE.skip_previous()
 
     def seek_position(self, target_ms: float):
-        if SIMPMUSIC_BRIDGE and (SIMPMUSIC_BRIDGE.is_connected or SIMPMUSIC_BRIDGE.is_docked):
+        if self._simpmusic_owns_transport():
             if SIMPMUSIC_BRIDGE.send_command("seek", positionMs=target_ms):
                 return
         SMTC_BRIDGE.seek_position(target_ms)
@@ -1245,11 +1257,15 @@ class WindowApi:
             # If playback is active, trigger an immediate lyric reload so the song upgrades
             try:
                 SMTC_BRIDGE.request_reload()
+                if SIMPMUSIC_BRIDGE is not None:
+                    SIMPMUSIC_BRIDGE.request_reload()
             except Exception:
                 pass
         else:
             try:
                 SMTC_BRIDGE.request_reload()
+                if SIMPMUSIC_BRIDGE is not None:
+                    SIMPMUSIC_BRIDGE.request_reload()
             except Exception:
                 pass
 
@@ -1371,10 +1387,13 @@ if __name__ == '__main__':
     if not is_docked_launch and init_x is not None and init_y is not None:
         try:
             u32 = ctypes.windll.user32
-            max_x = u32.GetSystemMetrics(78)
-            max_y = u32.GetSystemMetrics(79)
-            if not (-2000 < init_x < max_x and -1000 < init_y < max_y):
-                init_x, init_y = None, None
+            min_x = u32.GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
+            min_y = u32.GetSystemMetrics(77)   # SM_YVIRTUALSCREEN
+            virt_w = u32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
+            virt_h = u32.GetSystemMetrics(79)  # SM_CYVIRTUALSCREEN
+            if virt_w > 0 and virt_h > 0:
+                if not (min_x <= init_x < min_x + virt_w and min_y <= init_y < min_y + virt_h):
+                    init_x, init_y = None, None
         except Exception:
             init_x, init_y = None, None
 
@@ -1437,7 +1456,15 @@ if __name__ == '__main__':
         api.save_profiles,
         api.lock_source,
         api.unlock_source,
-        api.get_available_sources
+        api.get_available_sources,
+        api.customization_get_state,
+        api.customization_save_state,
+        api.customization_list_presets,
+        api.customization_apply_preset,
+        api.customization_save_preset,
+        api.customization_delete_preset,
+        api.customization_export_preset,
+        api.customization_import_preset
     )
 
     docked_applied = threading.Event()
@@ -1481,6 +1508,7 @@ if __name__ == '__main__':
     window.events.shown += on_shown
     window.events.closed += on_closed
     HOTKEY_MANAGER.start()
+    SMTC_BRIDGE.set_simpmusic_bridge(SIMPMUSIC_BRIDGE)
     SIMPMUSIC_BRIDGE.set_window(window, api)
     SIMPMUSIC_BRIDGE.start()
     try:

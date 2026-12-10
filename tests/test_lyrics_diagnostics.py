@@ -142,17 +142,23 @@ class PipelineLatencyTest(unittest.TestCase):
             return [{'text': 'x', 'startTimeMs': 0, 'endTimeMs': 1, 'words': []}], "Spicy (test)"
 
         orig = (L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id,
-                L.CACHE.get_lyrics, L.CACHE.set_lyrics)
+                L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics)
         L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id = \
             slow_lrclib, fast_resolve, fake_fetch
+        L.get_spicy_api_key = lambda: "sl_pk_test"
         L.CACHE.get_lyrics = lambda *a, **k: None
         L.CACHE.set_lyrics = lambda *a, **k: None
+        with L._SPICY_COOLDOWN_LOCK:
+            orig_cooldown = L._SPICY_COOLDOWN_UNTIL
+            L._SPICY_COOLDOWN_UNTIL = 0.0
         try:
             lines, source, tid, diag = L.fetch_lyrics('T', 'A', 200_000)
         finally:
             release.set()
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = orig_cooldown
             (L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id,
-             L.CACHE.get_lyrics, L.CACHE.set_lyrics) = orig
+             L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics) = orig
 
         self.assertEqual(source, "Spicy (test)")
         self.assertEqual(fetch_calls, [("tid_123", [])])   # ref passed through
@@ -674,6 +680,103 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual(diag["attribution"]["songwriters"], ["Kevin R. Parker"])
         self.assertEqual(diag["attribution"]["maker"]["username"], "maker1")
         self.assertEqual(diag["attribution"]["uploader"]["username"], "up1")
+
+    def test_real_requests_response_429_triggers_cooldown(self):
+        import requests
+        import core.lyrics as L
+
+        orig_key = L.get_spicy_api_key
+        orig_get = L.http_get
+        calls = []
+
+        resp_429 = requests.Response()
+        resp_429.status_code = 429
+        resp_429.headers["Retry-After"] = "12"
+        resp_429._content = b'{"Body":{"error":"rate_limited","message":"Slow down"}}'
+
+        def mock_get(*a, **k):
+            calls.append(a[0])
+            return resp_429
+
+        L.get_spicy_api_key = lambda: "sl_pk_test_key"
+        L.http_get = mock_get
+        with L._SPICY_COOLDOWN_LOCK:
+            L._SPICY_COOLDOWN_UNTIL = 0.0
+        try:
+            self.assertFalse(bool(resp_429))  # requests.Response.__bool__ is False for >=400
+            self.assertEqual(L.fetch_spicy_with_id("track_real_429"), ([], None, None))
+            self.assertEqual(len(calls), 1)
+            # Cooldown must now be active despite bool(resp_429) == False
+            self.assertEqual(L.fetch_spicy_with_id("track_real_next"), ([], None, None))
+            self.assertEqual(len(calls), 1)
+        finally:
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = 0.0
+            L.get_spicy_api_key = orig_key
+            L.http_get = orig_get
+
+    def test_spicy_chain_short_circuits_without_key_or_during_cooldown(self):
+        import time as _time
+        import core.lyrics as L
+
+        resolve_calls = []
+        orig = (L.get_spicy_api_key, L.resolve_spotify_track_id,
+                L.fetch_lrclib, L.CACHE.get_lyrics, L.CACHE.set_lyrics)
+        with L._SPICY_COOLDOWN_LOCK:
+            orig_cooldown = L._SPICY_COOLDOWN_UNTIL
+
+        L.resolve_spotify_track_id = lambda *a, **k: resolve_calls.append((a, k)) or "tid"
+        L.fetch_lrclib = lambda *a, **k: []
+        L.CACHE.get_lyrics = lambda *a, **k: None
+        L.CACHE.set_lyrics = lambda *a, **k: None
+        try:
+            # 1) Keyless -> Spotify ID resolution must never run
+            L.get_spicy_api_key = lambda: ""
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = 0.0
+            L.fetch_lyrics("Song Keyless", "Artist", 200_000)
+            self.assertEqual(resolve_calls, [])
+
+            # 2) Key present, cooldown active -> Spotify ID resolution must still be skipped
+            L.get_spicy_api_key = lambda: "sl_pk_test"
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = _time.time() + 60.0
+            L.fetch_lyrics("Song Cooldown", "Artist", 200_000)
+            self.assertEqual(resolve_calls, [])
+        finally:
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = orig_cooldown
+            (L.get_spicy_api_key, L.resolve_spotify_track_id,
+             L.fetch_lrclib, L.CACHE.get_lyrics, L.CACHE.set_lyrics) = orig
+
+    def test_m7_empty_metadata_short_circuits_and_invalid_duration_tolerated(self):
+        import core.lyrics as L
+
+        lrclib_calls = []
+        orig_lrclib = L.fetch_lrclib
+        orig_get = L.http_get
+        orig_parse = L.parse_lrc
+        L.fetch_lrclib = lambda *a, **k: lrclib_calls.append((a, k)) or []
+        try:
+            res = L.fetch_lyrics("", "", 120_000)
+            self.assertEqual(res[:3], ([], "None", None))
+            self.assertEqual(lrclib_calls, [])
+        finally:
+            L.fetch_lrclib = orig_lrclib
+
+        class _Resp:
+            status_code = 200
+            def json(self):
+                return [{"syncedLyrics": "[00:01.00]Hi", "duration": "bad-float"}]
+
+        L.http_get = lambda *a, **k: _Resp()
+        L.parse_lrc = lambda txt: [{"text": "Hi", "startTimeMs": 1000.0, "endTimeMs": 2000.0, "words": []}]
+        try:
+            lines = L.fetch_lrclib("Song", "Artist", 180_000)
+            self.assertEqual(len(lines), 1)
+        finally:
+            L.http_get = orig_get
+            L.parse_lrc = orig_parse
 
 
 if __name__ == "__main__":

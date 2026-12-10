@@ -200,6 +200,22 @@ def read_font_meta(data: bytes) -> dict:
                 if comp_length != orig_length:
                     return b""      # deflated: only the stored tables are read
                 return data[offset:offset + comp_length]
+        elif data[:4] == b"ttcf":
+            # TrueType Collection header: read offset to the first font in the collection
+            if len(data) < 16:
+                return meta
+            num_fonts = struct.unpack_from(">I", data, 8)[0]
+            if num_fonts < 1:
+                return meta
+            first_offset = struct.unpack_from(">I", data, 12)[0]
+            sfnt = _sfnt_tables(data, offset=first_offset)
+
+            def table(tag: bytes) -> bytes:
+                entry = sfnt.get(tag)
+                if not entry:
+                    return b""
+                offset, length = entry
+                return data[offset:offset + length]
         else:
             sfnt = _sfnt_tables(data)
 
@@ -401,14 +417,15 @@ class FontLibrary:
 
     def data(self, rel: str) -> str:
         """A data URL for one file, or '' when it cannot be read."""
-        path = self._safe_path(rel)
-        if path is None:
-            return ""
-        try:
-            raw = path.read_bytes()
-        except Exception as exc:
-            debug_log("Font file could not be read for the overlay:", rel, exc)
-            return ""
+        with self._lock:
+            path = self._safe_path(rel)
+            if path is None:
+                return ""
+            try:
+                raw = path.read_bytes()
+            except Exception as exc:
+                debug_log("Font file could not be read for the overlay:", rel, exc)
+                return ""
         mime = MIME_TYPES.get(path.suffix.lower(), "application/octet-stream")
         return "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii"))
 
@@ -503,20 +520,29 @@ class FontLibrary:
         report = {"added": [], "skipped": [], "failed": []}
         with self._lock:
             self.ensure_dir()
-            for item in (entries or []):
-                if not isinstance(item, dict):
-                    continue
+            items = [it for it in (entries or []) if isinstance(it, dict)]
+            decoded: list[tuple[dict, bytes]] = []
+            wanted_sizes = set()
+            for item in items:
                 data_url = str(item.get("dataUrl") or "")
-                header, _comma, payload = data_url.partition(",")
+                _header, _comma, payload = data_url.partition(",")
                 try:
                     raw = base64.b64decode(payload, validate=False) if payload else b""
                 except Exception:
                     raw = b""
+                decoded.append((item, raw))
+                if raw:
+                    wanted_sizes.add(len(raw))
+            known = self._library_digests(wanted_sizes) if wanted_sizes else {}
+            for item, raw in decoded:
+                data_url = str(item.get("dataUrl") or "")
+                header, _comma, _payload = data_url.partition(",")
                 if not raw:
                     report["failed"].append({"name": str(item.get("name") or "font"),
                                              "reason": "no font data"})
                     continue
-                owner = self._library_digests({len(raw)}).get(hashlib.sha256(raw).hexdigest())
+                digest = hashlib.sha256(raw).hexdigest()
+                owner = known.get(digest)
                 if owner:
                     report["skipped"].append(owner)
                     continue
@@ -541,6 +567,7 @@ class FontLibrary:
                     report["failed"].append({"name": str(item.get("name") or stem),
                                              "reason": str(exc)})
                     continue
+                known[digest] = target.name
                 report["added"].append({"name": target.name})
             self._memo.clear()
         return report
@@ -573,7 +600,14 @@ class FontLibrary:
                 trash = self.directory / TRASH_DIR_NAME
                 trash.mkdir(parents=True, exist_ok=True)
                 stamp = time.strftime("%Y%m%d-%H%M%S")
-                path.replace(trash / f"{stamp}-{name}")
+                dest = trash / f"{stamp}-{name}"
+                if dest.exists():
+                    for idx in range(2, 1000):
+                        candidate = trash / f"{stamp}-{idx}-{name}"
+                        if not candidate.exists():
+                            dest = candidate
+                            break
+                path.replace(dest)
             except Exception as exc:
                 return {"ok": False, "reason": f"could not remove ({exc})", "name": name}
             self._memo.pop(str(rel), None)

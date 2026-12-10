@@ -601,6 +601,26 @@ class ApiKeyRejectionTest(unittest.TestCase):
             with mock.patch("storage.CACHE.get_setting", return_value=None):
                 self.assertEqual(config.get_spicy_api_key(), "")
 
+    def test_m2_non_dict_geometry_and_flush_persistence(self):
+        import tempfile
+        from pathlib import Path
+        import storage
+
+        with tempfile.TemporaryDirectory() as td:
+            fp = Path(td) / "cache.json"
+            fp.write_text('{"window": [1, 2]}', encoding="utf-8")
+            cm = storage.CacheManager(filepath=fp)
+            self.assertEqual(cm.get_window_geometry(), {})
+            self.assertEqual(cm.get_mini_size(), {})
+            fp2 = Path(td) / "cache2.json"
+            fp2.write_text('{"window": {"mini": "bad"}}', encoding="utf-8")
+            cm2 = storage.CacheManager(filepath=fp2)
+            self.assertEqual(cm2.get_mini_size(), {})
+            cm.set_setting("sample_key", "sample_val")
+            cm.flush()
+            reopened = storage.CacheManager(filepath=fp)
+            self.assertEqual(reopened.get_setting("sample_key"), "sample_val")
+
 
 if __name__ == "__main__":
     unittest.main()

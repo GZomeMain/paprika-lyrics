@@ -339,9 +339,12 @@
 
       switch (def.type) {
         case 'number': {
-          const num = Number(val);
-          if (isNaN(num)) {
+          if (typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) {
             return { valid: false, value: def.default, error: `Value for ${domainId}.${propKey} must be a number` };
+          }
+          const num = Number(val);
+          if (!Number.isFinite(num)) {
+            return { valid: false, value: def.default, error: `Value for ${domainId}.${propKey} must be a finite number` };
           }
           let clamped = num;
           if (def.min !== null && clamped < def.min) clamped = def.min;
@@ -351,7 +354,16 @@
         }
 
         case 'boolean': {
-          val = Boolean(val);
+          if (typeof val === 'string') {
+            const low = val.trim().toLowerCase();
+            if (low === 'false' || low === '0' || low === 'no' || low === 'off' || low === '') {
+              val = false;
+            } else {
+              val = true;
+            }
+          } else {
+            val = Boolean(val);
+          }
           break;
         }
 
@@ -1137,7 +1149,6 @@
       if (def.cssVar === '--cust-lyrics-font-size-scale') {
         const basePx = Math.round(30 * (typeof value === 'number' ? value : 1.0));
         this.setVariable('--cust-lyric-font-size', `${basePx}px`);
-        this.setVariable('--lyric-font-size', `${basePx}px`);
       }
       if (def.cssVar === '--cust-lyrics-font-weight') {
         this.setVariable('--cust-lyric-font-weight', String(value));
@@ -1775,9 +1786,10 @@
       }
 
       if (changes.length > 0 && this._events && !options.silent) {
-        this._events.emit('batch-change', { changes, state: this.get() });
+        const stateSnapshot = this.get();
+        this._events.emit('batch-change', { changes, state: stateSnapshot });
         for (const change of changes) {
-          const payload = { ...change, state: this.get() };
+          const payload = { ...change, state: stateSnapshot };
           this._events.emit(`change:${change.domain}:${change.property}`, payload);
           this._events.emit(`change:${change.domain}`, payload);
           this._events.emit('change', payload);
@@ -2014,19 +2026,30 @@
         if (obj && isObject(obj.preset)) {
           obj = obj.preset;
         }
-        if (!isObject(obj) || !obj.name || !obj.state) {
-          throw new Error('Invalid preset structure: requires name and state');
+        if (!isObject(obj) || typeof obj.name !== 'string' || !obj.name.trim() || !isObject(obj.state)) {
+          throw new Error('Invalid preset structure: requires non-empty name and object state');
         }
 
-        const id = obj.id || ('preset_' + Date.now().toString(36));
+        const cleanName = obj.name.trim();
+        let id = (typeof obj.id === 'string' && obj.id.trim())
+          ? obj.id.trim()
+          : ('preset_' + Date.now().toString(36));
+        if (BUILTIN_PRESETS[id] || this._userPresets.has(id)) {
+          const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'preset';
+          id = `user_${slug}_${Date.now().toString(36)}`;
+          while (BUILTIN_PRESETS[id] || this._userPresets.has(id)) {
+            id += '_1';
+          }
+        }
+
         const cleanState = this._registry.validateState(obj.state).cleanState;
 
         const preset = {
           id,
-          name: String(obj.name).trim(),
-          description: obj.description || 'Imported preset',
+          name: cleanName,
+          description: typeof obj.description === 'string' ? obj.description : 'Imported preset',
           builtIn: false,
-          author: obj.author || 'user',
+          author: typeof obj.author === 'string' ? obj.author : 'user',
           createdAt: obj.createdAt || new Date().toISOString(),
           state: cleanState
         };
@@ -2829,9 +2852,17 @@
   }
 
   function exportCustomizationPreset() {
-    const jsonStr = engine.exportJson();
-    if (!jsonStr) return;
     const currentId = engine.store.getCurrentPresetId();
+    let jsonStr = engine.exportPreset(currentId);
+    if (!jsonStr) {
+      const p = engine.getPreset(currentId);
+      jsonStr = JSON.stringify({
+        id: currentId || 'custom',
+        name: (p && p.name) || 'Custom Preset',
+        description: (p && p.description) || 'Exported customization preset',
+        state: engine.get()
+      }, null, 2);
+    }
     if (typeof Blob !== 'undefined' && typeof document !== 'undefined') {
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);

@@ -399,6 +399,13 @@ class BridgeGapsTest(unittest.TestCase):
         strength = [0.8] * 8 + [0.3] * 12
         self.assertEqual(_bridge_gaps(active, strength), 0)
 
+    def test_tiny_blips_do_not_bridge_across_quiet_scene(self):
+        # Isolated 2-slot active blips in a quiet scene must not bridge a gap.
+        active = self._active(20, [(2, 4), (10, 12)])
+        strength = [0.4] * 20
+        self.assertEqual(_bridge_gaps(active, strength), 0)
+        self.assertEqual(active[4:10], [False] * 6)
+
 
 class OccupancyBoundaryTest(unittest.TestCase):
     def test_exit_threshold_sits_below_enter(self):

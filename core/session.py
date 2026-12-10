@@ -79,8 +79,23 @@ def select_session(descriptors, pinned_key, challenger_since, now,
 
     # Manual lock overrides automatic arbitration and forces the overlay to keep the chosen session
     if locked_key:
-        match = next((d for d in descriptors
-                      if d["key"] == locked_key or d.get("app_id") == locked_key), None)
+        locked_app = locked_key.split("\u0001", 1)[0] if "\u0001" in locked_key else locked_key
+
+        def _src_matches(d) -> bool:
+            src = d.get("source")
+            if src is None:
+                return False
+            src_id = getattr(src, "id", None)
+            src_group = getattr(src, "group", None)
+            return src_id == locked_key or src_group == locked_key
+
+        match = next(
+            (d for d in descriptors
+             if d["key"] == locked_key or d.get("app_id") == locked_key or _src_matches(d)),
+            None,
+        )
+        if match is None and locked_app:
+            match = next((d for d in descriptors if d.get("app_id") == locked_app), None)
         if match:
             return match["key"], match["key"], None
 

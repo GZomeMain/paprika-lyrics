@@ -28,6 +28,7 @@ class CacheManager:
     def __init__(self, filepath: Path = CACHE_FILE):
         self.filepath = filepath
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         self._save_timer: threading.Timer | None = None
         # NOTE: expiry is pruned lazily (on access and at flush time). Pruning here
         # would turn a plain `import storage` into a cache-file rewrite.
@@ -56,12 +57,13 @@ class CacheManager:
             print(f"⚠️ [Storage] Failed to read cache, reinitializing: {exc}")
         return default_structure
 
-    def _save_atomic(self):
+    def _save_atomic(self, raw_json: str | None = None):
         """Atomic write: writes to temporary file first, then atomically replaces target."""
         tmp_file = self.filepath.with_suffix(".tmp")
         try:
+            payload = raw_json if raw_json is not None else json.dumps(self._data, indent=2)
             with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, indent=2)
+                f.write(payload)
             os.replace(tmp_file, self.filepath)
         except Exception as exc:
             print(f"⚠️ [Storage] Cache flush failed: {exc}")
@@ -82,7 +84,9 @@ class CacheManager:
                 self._save_timer = None
             # Drop anything that aged out while the app was running.
             self._prune_expired_lyrics(self._data)
-            self._save_atomic()
+            raw_json = json.dumps(self._data, indent=2)
+        with self._io_lock:
+            self._save_atomic(raw_json)
 
     def flush_sync(self) -> bool:
         """
@@ -342,7 +346,8 @@ class CacheManager:
     # =========================================================================
     def get_window_geometry(self) -> dict:
         with self._lock:
-            return dict(self._data.get("window", {}))
+            win = self._data.get("window")
+            return dict(win) if isinstance(win, dict) else {}
 
     def save_window_size(self, width: int, height: int):
         with self._lock:
@@ -371,8 +376,9 @@ class CacheManager:
 
     def get_mini_size(self) -> dict:
         with self._lock:
-            mini = self._data.get("window", {}).get("mini") or {}
-            return dict(mini)
+            win = self._data.get("window")
+            mini = win.get("mini") if isinstance(win, dict) else None
+            return dict(mini) if isinstance(mini, dict) else {}
 
     # =========================================================================
     # Persistent User Settings (Key-Value)

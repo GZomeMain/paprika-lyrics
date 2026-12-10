@@ -9,7 +9,7 @@ and Paprika Lyrics (Python / WebView2).
 from __future__ import annotations
 
 import json
-import logging
+import math
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,11 +35,69 @@ class SimpMusicBridge:
         self.server = None
         self.server_thread = None
         self.is_connected = False
+        self.is_playing = False
+        self.last_seen_at = 0.0
         self.last_track_sig = None
+        self._inflight_track_sig = None
+        self.live_position_ms = 0.0
+        self.live_is_playing = False
+        self.live_updated_at = 0.0
         self.request_generation = 0
+        self.last_track_meta = None
         self.is_docked = False
         self.parent_hwnd = None
         self._lock = threading.Lock()
+
+    def touch(self, playing: bool | None = None):
+        self.is_connected = True
+        self.last_seen_at = time.monotonic()
+        if playing is not None:
+            self.is_playing = bool(playing)
+
+    def mark_disconnected(self):
+        self.is_connected = False
+        self.is_playing = False
+        self.last_seen_at = 0.0
+
+    @staticmethod
+    def _coerce_int(val, default: int = 0) -> int:
+        if isinstance(val, bool):
+            return default
+        try:
+            return int(val)
+        except (ValueError, TypeError):
+            return default
+
+    @staticmethod
+    def _coerce_float(val, default: float = 0.0) -> float:
+        if isinstance(val, bool):
+            return default
+        try:
+            num = float(val)
+            return num if math.isfinite(num) else default
+        except (ValueError, TypeError):
+            return default
+
+    def request_reload(self):
+        with self._lock:
+            meta = dict(self.last_track_meta) if isinstance(self.last_track_meta, dict) else None
+            if meta is None:
+                return
+            self.last_track_sig = None
+            self._inflight_track_sig = None
+        self.handle_sync_track(meta)
+
+    def is_active_owner(self, ttl_s: float = 10.0, other_smtc_playing: bool = False) -> bool:
+        if self.is_docked:
+            return True
+        if not self.is_connected:
+            return False
+        if self.last_seen_at > 0.0 and (time.monotonic() - self.last_seen_at) > ttl_s:
+            self.mark_disconnected()
+            return False
+        if not self.is_playing and other_smtc_playing:
+            return False
+        return True
 
     def set_window(self, window, window_api):
         self.window = window
@@ -79,7 +137,7 @@ class SimpMusicBridge:
 
             def do_GET(self):
                 if self.path == "/ping":
-                    bridge_self.is_connected = True
+                    bridge_self.touch()
                     hwnd = hwnd_for(bridge_self.window) if bridge_self.window else 0
                     is_mini = getattr(bridge_self.window_api, "_mini", False) if bridge_self.window_api else False
                     is_fs = getattr(bridge_self.window_api, "_fullscreen", False) if bridge_self.window_api else False
@@ -95,10 +153,17 @@ class SimpMusicBridge:
                     self._send_json(404, {"error": "Not Found"})
 
             def do_POST(self):
-                content_length = int(self.headers.get("Content-Length", 0))
+                try:
+                    content_length = int(self.headers.get("Content-Length", 0))
+                except (ValueError, TypeError):
+                    content_length = -1
+                if content_length < 0 or content_length > 2_097_152:
+                    self._send_json(400, {"error": "Invalid Content-Length"})
+                    return
                 raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
                 try:
-                    data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    data = parsed if isinstance(parsed, dict) else {}
                 except Exception:
                     data = {}
 
@@ -113,9 +178,9 @@ class SimpMusicBridge:
                     self._send_json(200, {"status": "ok", "result": res})
                 elif self.path == "/shutdown":
                     bridge_self.shutdown_signal.set()
+                    self._send_json(200, {"status": "ok"})
                     if bridge_self.window:
                         bridge_self.window.destroy()
-                    self._send_json(200, {"status": "ok"})
                 else:
                     self._send_json(404, {"error": "Not Found"})
 
@@ -137,101 +202,152 @@ class SimpMusicBridge:
             self.server = None
 
     def handle_sync_track(self, data: dict):
-        title = data.get("title", "").strip()
-        artist = data.get("artist", "").strip()
-        album = data.get("album", "").strip()
-        duration_ms = int(data.get("durationMs", 0) or 0)
-        artwork_url = data.get("artworkUrl")
-        position_ms = float(data.get("positionMs", 0.0) or 0.0)
+        if not isinstance(data, dict):
+            return
+        title = (data.get("title") or "").strip() if isinstance(data.get("title"), str) else ""
+        artist = (data.get("artist") or "").strip() if isinstance(data.get("artist"), str) else ""
+        album = (data.get("album") or "").strip() if isinstance(data.get("album"), str) else ""
+        duration_ms = max(0, self._coerce_int(data.get("durationMs", 0), 0))
+        artwork_url = data.get("artworkUrl") if isinstance(data.get("artworkUrl"), str) else None
+        position_ms = max(0.0, self._coerce_float(data.get("positionMs", 0.0), 0.0))
         is_playing = bool(data.get("isPlaying", False))
 
         if not title and not artist:
             return
 
-        self.is_connected = True
+        self.touch(playing=is_playing)
         track_sig = f"{title}:{artist}:{duration_ms}"
+        pre_scripts = []
+        spawn_resolve = False
+        gen = 0
 
         with self._lock:
-            if track_sig != self.last_track_sig:
-                self.last_track_sig = track_sig
+            self.last_track_meta = {
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "durationMs": duration_ms,
+                "artworkUrl": artwork_url,
+                "positionMs": position_ms,
+                "isPlaying": is_playing,
+            }
+            self.live_position_ms = position_ms
+            self.live_is_playing = is_playing
+            self.live_updated_at = time.monotonic()
+
+            if track_sig != self.last_track_sig and track_sig != self._inflight_track_sig:
+                self._inflight_track_sig = track_sig
                 self.request_generation += 1
                 gen = self.request_generation
-
-                # Update UI immediately with spinner, cover art & duration
-                self._push_js(f"window.showLoading({json.dumps(title)}, {json.dumps(artist)});\n")
+                spawn_resolve = True
+                pre_scripts.append(f"window.showLoading({json.dumps(title)}, {json.dumps(artist)});\n")
                 if artwork_url:
-                    self._push_js(f"window.setCoverArt({json.dumps(artwork_url)}, false);\n")
+                    pre_scripts.append(f"window.setCoverArt({json.dumps(artwork_url)}, false);\n")
+                else:
+                    pre_scripts.append("window.setCoverArt(null);\n")
                 if duration_ms > 0:
-                    self._push_js(f"window.setTrackDuration({duration_ms});\n")
-                self._push_js(f"window.setPlaybackState({str(is_playing).lower()});\n")
+                    pre_scripts.append(f"window.setTrackDuration({duration_ms});\n")
+                else:
+                    pre_scripts.append("window.setTrackDuration(null);\n")
+                pre_scripts.append(f"window.setPlaybackState({str(is_playing).lower()});\n")
+            elif track_sig == self.last_track_sig:
+                pre_scripts.append(f"window.setPlaybackState({str(is_playing).lower()});\n")
+                pre_scripts.append(f"window.syncPlayhead({position_ms}, 'snap');\n")
+            else:
+                pre_scripts.append(f"window.setPlaybackState({str(is_playing).lower()});\n")
 
-                def _async_resolve():
-                    debug_log(f"[SimpMusicBridge] Fetching lyrics for '{title}' - '{artist}'...")
-                    try:
-                        lines, source, track_id, diagnostics = fetch_lyrics(
-                            title, artist, duration_ms, album, "SimpMusic"
-                        )
-                    except Exception as exc:
-                        debug_log("[SimpMusicBridge] fetch_lyrics error:", exc)
-                        lines, source, track_id, diagnostics = [], "None", track_sig, {}
+        for script in pre_scripts:
+            self._push_js(script)
 
+        if spawn_resolve:
+            def _async_resolve():
+                debug_log(f"[SimpMusicBridge] Fetching lyrics for '{title}' - '{artist}'...")
+                try:
+                    lines, source, track_id, diagnostics = fetch_lyrics(
+                        title, artist, duration_ms, album, "SimpMusic"
+                    )
+                    fetch_ok = True
+                except Exception as exc:
+                    debug_log("[SimpMusicBridge] fetch_lyrics error:", exc)
+                    lines, source, track_id, diagnostics = [], "None", track_sig, {}
+                    fetch_ok = False
+
+                with self._lock:
                     if gen != self.request_generation or self.shutdown_signal.is_set():
                         return
+                    if fetch_ok:
+                        self.last_track_sig = track_sig
+                    self._inflight_track_sig = None
+                    live_pos = self.live_position_ms
+                    live_playing = self.live_is_playing
+                    if live_playing and self.live_updated_at > 0.0:
+                        live_pos += (time.monotonic() - self.live_updated_at) * 1000.0
 
-                    track_key = track_id or track_sig
-                    stored_offset = CACHE.get_latency(track_key, None)
-                    saved_offset = (
-                        stored_offset if stored_offset is not None
-                        else default_latency_for(diagnostics.get("cache"))
-                    )
+                if not fetch_ok:
+                    return
 
-                    try:
-                        beat_plan = build_beat_plan(lines)
-                    except Exception:
-                        beat_plan = None
+                track_key = track_id or track_sig
+                stored_offset = CACHE.get_latency(track_key, None)
+                saved_offset = (
+                    stored_offset if stored_offset is not None
+                    else default_latency_for(diagnostics.get("cache"))
+                )
 
-                    lines_json = json.dumps(lines)
-                    attr_dict = diagnostics.get("attribution") or {}
-                    attr_json = json.dumps(attr_dict)
+                try:
+                    beat_plan = build_beat_plan(lines)
+                except Exception:
+                    beat_plan = None
 
-                    self._push_js(
-                        f"window.loadLyrics("
-                        f"{lines_json}, "
-                        f"{json.dumps(title)}, "
-                        f"{json.dumps(artist)}, "
-                        f"{json.dumps(source)}, "
-                        f"{position_ms}, "
-                        f"{json.dumps(track_key)}, "
-                        f"{saved_offset}, "
-                        f"{json.dumps(beat_plan)}, "
-                        f"{json.dumps(stored_offset is None)});\n"
-                    )
-                    self._push_js(f"window.setAttribution({attr_json});\n")
-                    self._push_js(f"window.setDiagnostics({json.dumps(diagnostics)});\n")
-                    self._push_js(f"window.setPlaybackState({str(is_playing).lower()});\n")
-                    self._push_js(f"window.syncPlayhead({position_ms}, 'snap');\n")
+                lines_json = json.dumps(lines)
+                attr_dict = diagnostics.get("attribution") or {}
+                attr_json = json.dumps(attr_dict)
 
-                threading.Thread(target=_async_resolve, daemon=True).start()
-            else:
-                self._push_js(f"window.setPlaybackState({str(is_playing).lower()});\n")
-                self._push_js(f"window.syncPlayhead({position_ms}, 'snap');\n")
+                self._push_js(
+                    f"window.loadLyrics("
+                    f"{lines_json}, "
+                    f"{json.dumps(title)}, "
+                    f"{json.dumps(artist)}, "
+                    f"{json.dumps(source)}, "
+                    f"{live_pos}, "
+                    f"{json.dumps(track_key)}, "
+                    f"{saved_offset}, "
+                    f"{json.dumps(beat_plan)}, "
+                    f"{json.dumps(stored_offset is None)});\n"
+                )
+                self._push_js(f"window.setAttribution({attr_json});\n")
+                self._push_js(f"window.setDiagnostics({json.dumps(diagnostics)});\n")
+                self._push_js(f"window.setPlaybackState({str(live_playing).lower()});\n")
+                self._push_js(f"window.syncPlayhead({live_pos}, 'snap');\n")
+
+            threading.Thread(target=_async_resolve, daemon=True).start()
 
     def handle_sync_playhead(self, data: dict):
-        self.is_connected = True
-        position_ms = float(data.get("positionMs", 0.0) or 0.0)
+        if not isinstance(data, dict):
+            return
+        position_ms = max(0.0, self._coerce_float(data.get("positionMs", 0.0), 0.0))
         is_playing = bool(data.get("isPlaying", False))
+        self.touch(playing=is_playing)
+        with self._lock:
+            self.live_position_ms = position_ms
+            self.live_is_playing = is_playing
+            self.live_updated_at = time.monotonic()
+            if isinstance(self.last_track_meta, dict):
+                self.last_track_meta["positionMs"] = position_ms
+                self.last_track_meta["isPlaying"] = is_playing
         self._push_js(f"window.setPlaybackState({str(is_playing).lower()});\n")
         self._push_js(f"window.syncPlayhead({position_ms}, 'soft');\n")
 
     def handle_window_action(self, data: dict) -> bool:
-        action = data.get("action", "")
-        self.is_connected = True
+        if not isinstance(data, dict):
+            return False
+        action = data.get("action", "") if isinstance(data.get("action"), str) else ""
+        self.touch()
         if action == "dock":
-            parent_hwnd = int(data.get("parentHwnd", 0))
-            x = int(data.get("x", 0))
-            y = int(data.get("y", 0))
-            w = int(data.get("width", 800))
-            h = int(data.get("height", 600))
+            parent_hwnd = self._coerce_int(data.get("parentHwnd", 0), 0)
+            x = self._coerce_int(data.get("x", 0), 0)
+            y = self._coerce_int(data.get("y", 0), 0)
+            w = max(50, self._coerce_int(data.get("width", 800), 800))
+            h = max(50, self._coerce_int(data.get("height", 600), 600))
             if parent_hwnd and self.window:
                 ok = dock_to_parent(self.window, parent_hwnd, x, y, w, h)
                 if ok:
@@ -239,26 +355,28 @@ class SimpMusicBridge:
                     self.parent_hwnd = parent_hwnd
                 return ok
         elif action == "resize":
-            x = int(data.get("x", 0))
-            y = int(data.get("y", 0))
-            w = int(data.get("width", 800))
-            h = int(data.get("height", 600))
+            x = self._coerce_int(data.get("x", 0), 0)
+            y = self._coerce_int(data.get("y", 0), 0)
+            w = max(50, self._coerce_int(data.get("width", 800), 800))
+            h = max(50, self._coerce_int(data.get("height", 600), 600))
             if self.is_docked and self.window:
                 return resize_docked(self.window, x, y, w, h)
             elif self.window_api:
                 self.window_api.resize_window(w, h)
                 return True
         elif action == "undock":
-            x = int(data.get("x", 100))
-            y = int(data.get("y", 100))
-            w = int(data.get("width", 900))
-            h = int(data.get("height", 600))
+            x = self._coerce_int(data.get("x", 100), 100)
+            y = self._coerce_int(data.get("y", 100), 100)
+            w = max(50, self._coerce_int(data.get("width", 900), 900))
+            h = max(50, self._coerce_int(data.get("height", 600), 600))
             ontop = bool(data.get("onTop", False))
             if self.window:
                 ok = undock_from_parent(self.window, x, y, w, h, ontop)
                 if ok:
                     self.is_docked = False
                     self.parent_hwnd = None
+                    if self.window_api and hasattr(self.window_api, "set_always_on_top"):
+                        self.window_api.set_always_on_top(ontop)
                 return ok
         elif action == "mini":
             if self.window_api:
@@ -294,4 +412,5 @@ class SimpMusicBridge:
                 return resp.status == 200
         except Exception as exc:
             debug_log("[SimpMusicBridge] send_command failed:", exc)
+            self.mark_disconnected()
             return False

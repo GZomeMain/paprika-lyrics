@@ -153,7 +153,8 @@ assert(custCss.includes('[data-artwork-shape="squircle"] .float-art-wrap::after'
 assert(custCss.includes('[data-artwork-shape="diamond"] .float-art-wrap::after'), 'FAIL: diamond float-art-wrap::after clipping missing');
 assert(custCss.includes('[data-artwork-shape="pill"] .float-art-wrap::after'), 'FAIL: pill float-art-wrap::after clipping missing');
 assert(custCss.includes('[data-artwork-shape="vinyl"] .float-art-wrap::after'), 'FAIL: vinyl float-art-wrap::after clipping missing');
-assert(custCss.includes('[data-artwork-shape="circle"] .art-controls'), 'FAIL: circle art-controls clipping missing');
+assert(custCss.includes('[data-artwork-shape="circle"] .tilt-gloss'), 'FAIL: circle .tilt-gloss clipping missing');
+assert(!custCss.includes('[data-artwork-shape="circle"] .art-controls'), 'FAIL: C14 .art-controls must not be clipped by circle shape');
 console.log('[PASS] Phase 4 Dark Overlay & Scrim Shape Clipping CSS rules verified');
 
 // Phase 4 Theme Ambient Tint Overlay
@@ -163,7 +164,7 @@ console.log('[PASS] Phase 4 Theme Atmospheric Background Tint Overlay CSS verifi
 
 // Phase 3 Kinetic & Breakdown Stasis
 assert(custCss.includes('.syllable-pop'), 'FAIL: .syllable-pop missing in CSS');
-assert(custCss.includes('.syllable-stretch'), 'FAIL: .syllable-stretch missing in CSS');
+assert(custCss.includes('--cust-lyrics-active-glow'), 'FAIL: active glow CSS var missing in CSS');
 assert(custCss.includes('.has-gradient-wipe'), 'FAIL: .has-gradient-wipe missing in CSS');
 assert(custCss.includes('.in-breakdown-stasis'), 'FAIL: .in-breakdown-stasis missing in CSS');
 assert(custCss.includes('.mini-ticker-mode'), 'FAIL: .mini-ticker-mode missing in CSS');
@@ -320,7 +321,7 @@ assert.strictEqual(elements['cust-aurora-mesh-state'].textContent, 'On');
 assert.strictEqual(elements['cust-artwork-spin-state'].textContent, 'Off');
 assert.strictEqual(elements['cust-orientation-select'].value, 'horizontal');
 assert.strictEqual(elements['cust-artwork-shape-select'].value, 'rounded');
-assert.strictEqual(elements['cust-lyrics-dock-select'].value, 'center');
+assert.strictEqual(elements['cust-lyrics-dock-select'].value, 'left');
 // Phase 5 controls initial state
 assert.strictEqual(elements['slider-cust-secondary-scale'].value, 75);
 assert.strictEqual(elements['badge-cust-secondary-scale'].textContent, '75%');
