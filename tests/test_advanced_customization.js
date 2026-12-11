@@ -947,12 +947,13 @@ assert(!custCssContent.includes('--cust-lyrics-font-family: var(--lyric-font-fam
 assert(custCssContent.includes('calc(var(--lyric-font-size, var(--lyric-zoom, 30px)) * var(--cust-lyrics-font-size-scale, 1.0)'), 'C12: lead .line font-size must scale off --lyric-font-size');
 assert(!fs.readFileSync(path.join(__dirname, '../ui/customization.js'), 'utf-8').includes("this.setVariable('--lyric-font-size'"), 'C12: customization.js must not inject --lyric-font-size inline');
 
-// C13: Single blur on .cover-art-blur and preserved backdrop scrim
+// C13: No double-blur, no live filter: blur() on .cover-art-blur, and preserved backdrop scrim
 const ambientStart = custCssContent.indexOf('.ambient-backdrop {');
 const ambientEnd = custCssContent.indexOf('}', ambientStart) + 1;
 const ambientRuleBlock = custCssContent.slice(ambientStart, ambientEnd);
 assert(!ambientRuleBlock.includes('filter: blur('), 'C13: .ambient-backdrop must not double-blur');
-assert(custCssContent.includes('.cover-art-blur {\n  filter: blur(') || custCssContent.includes('.cover-art-blur {\r\n  filter: blur('), 'C13: blur modulation must live on .cover-art-blur');
+assert(!custCssContent.includes('url(#vfx-posterize)'), 'C13: customization.css must not attach live #vfx-posterize SVG filter');
+assert(!custCssContent.includes('var(--cust-bg-beat-brightness'), 'C13: beat brightness must use compositor-only overlay instead of live filter invalidation');
 assert(!custCssContent.includes('.ambient-backdrop::after'), 'C13: customization.css must not clobber .ambient-backdrop::after gradient scrim');
 
 // H22: Compact @media rules win after .latency-rail-inner overrides

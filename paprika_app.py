@@ -126,7 +126,7 @@ PEEK_SECONDS = 8
 # How often the pointer is read on behalf of a click-through window: fast enough
 # that the hover dip tracks the pointer, slow enough that one GetCursorPos per
 # tick is nothing next to the window's own painting.
-HOVER_PROBE_SECONDS = 0.1
+HOVER_PROBE_SECONDS = 0.18
 
 # How long Windows' own move loop is given to take a posted drag gesture before
 # the host drives the move instead. Long enough for the posted message to be
@@ -583,11 +583,33 @@ class WindowApi:
     def _hover_probe(self):
         """Polls the pointer until the probe is stopped; one pass is _hover_probe_tick."""
         while not self._hover_probe_stop.is_set():
+            minimized_or_hidden = False
+            try:
+                is_hidden_fn = getattr(native_window, "is_window_minimized_or_hidden", None)
+                if callable(is_hidden_fn) and is_hidden_fn(self.window):
+                    minimized_or_hidden = True
+            except Exception:
+                minimized_or_hidden = False
+            if minimized_or_hidden:
+                if self._hover_probe_inside:
+                    self._hover_probe_inside = False
+                    self._push_js("window.setHoverFadeInside(false);")
+                self._hover_probe_stop.wait(max(HOVER_PROBE_SECONDS, 0.5))
+                continue
             self._hover_probe_tick()
             self._hover_probe_stop.wait(HOVER_PROBE_SECONDS)
 
     def _hover_probe_tick(self) -> bool:
         """Pushes the pointer's state to the UI when it changed. Returns it."""
+        try:
+            is_hidden_fn = getattr(native_window, "is_window_minimized_or_hidden", None)
+            if callable(is_hidden_fn) and is_hidden_fn(self.window):
+                if self._hover_probe_inside:
+                    self._hover_probe_inside = False
+                    self._push_js("window.setHoverFadeInside(false);")
+                return False
+        except Exception:
+            pass
         inside = native_window.cursor_over_window(self.window)
         if inside == self._hover_probe_inside:
             return inside
@@ -1228,15 +1250,20 @@ class WindowApi:
                             config.set_spicy_api_key("")
                         except Exception:
                             pass
+                        from core.lyrics import classify_spicy_auth_error
+                        _, hint = classify_spicy_auth_error(resp.status_code, err_code, err_msg)
                         detail = f" ({err_code}: {err_msg})" if err_code and err_msg else (f" ({err_msg or err_code})" if (err_msg or err_code) else "")
+                        msg = f"Key rejected by Spicy Lyrics (HTTP {resp.status_code}){detail}."
+                        if hint:
+                            msg = f"{msg} {hint}"
                         return {
                             "ok": False,
                             "success": False,
                             "key_set": False,
                             "verified": False,
                             "masked": "",
-                            "error": f"Key rejected by Spicy Lyrics (HTTP {resp.status_code}){detail}.",
-                            "status": f"Key rejected by Spicy Lyrics (HTTP {resp.status_code}){detail}.",
+                            "error": msg,
+                            "status": msg,
                         }
                     elif resp.status_code in (200, 404):
                         status_msg = "Key saved & verified! Syllable-sync enabled."

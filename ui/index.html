@@ -19,9 +19,10 @@
 
     <div class="ambient-backdrop">
       <div class="theme-ambient-tint" id="theme-ambient-tint" aria-hidden="true"></div>
-      <!-- Dynamic cover-art layers are created and cross-faded by app.js. The
-           artwork IS the background; the scrim over it is a ::after, and the
-           grain is the last layer. -->
+      <div class="backdrop-beat-bloom" id="backdrop-beat-bloom" aria-hidden="true"></div>
+      <!-- Dynamic cover-art layers are baked offscreen onto compact 256x256
+           canvases and cross-faded by app.js. The scrim over it is a ::after,
+           and the grain is the last layer. -->
       <div class="noise-overlay"></div>
     </div>
 
@@ -51,24 +52,6 @@
           <feBlend in="rg-c" in2="blue-c" mode="screen" result="full-c" />
           <!-- Mask strictly with the original image alpha to preserve pristine rounded corners with zero edge roughness -->
           <feComposite in="full-c" in2="SourceGraphic" operator="in" />
-        </filter>
-
-        <!-- SVG Filter for Dynamic Background Posterization (Discrete Color Quantization & Anti-Vibration Blend) -->
-        <filter id="vfx-posterize" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
-          <!-- Step 1: Discrete color quantization of the input artwork -->
-          <feComponentTransfer id="posterize-transfer" in="SourceGraphic" result="quantized">
-            <feFuncR id="posterize-r" type="identity" />
-            <feFuncG id="posterize-g" type="identity" />
-            <feFuncB id="posterize-b" type="identity" />
-            <feFuncA id="posterize-a" type="identity" />
-          </feComponentTransfer>
-
-          <!-- Step 2: Sub-pixel gaussian anti-scintillation to eliminate edge chatter / vibration during drift -->
-          <feGaussianBlur id="posterize-smooth" in="quantized" stdDeviation="0" result="smooth-quantized" />
-
-          <!-- Step 3: Arithmetic composite cross-fading seamlessly between SourceGraphic (blurry) and posterized layers -->
-          <feComposite id="posterize-composite" in="smooth-quantized" in2="SourceGraphic"
-                       operator="arithmetic" k1="0" k2="0" k3="1" k4="0" />
         </filter>
       </defs>
     </svg>
@@ -758,8 +741,9 @@
                 </div>
                 <div class="spicy-key-feedback" id="spicy-key-feedback" role="status" aria-live="polite"></div>
                 <div class="spicy-key-hint">
-                  Unlocks studio-quality syllable (word-by-word) synced lyrics using a publishable key (<code>sl_pk_…</code>; secret keys <code>sl_sk_…</code> are rejected). Add Paprika Lyrics from the
-                  <a href="https://developers.spicylyrics.org/catalog" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics Catalog</a> to get your key.
+                  Unlocks word-by-word (syllable-synced) lyrics using an approved publishable key (<code>sl_pk_…</code>; secret keys <code>sl_sk_…</code> are rejected). Spicy Lyrics is closing its App Catalog and moving client keys to approved apps &amp; the browser SDK — see
+                  <a href="https://developers.spicylyrics.org/docs/moving-to-the-sdk" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Developer Portal</a> and
+                  <a href="https://developers.spicylyrics.org/terms" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Terms</a>. Without a key, Paprika uses LRCLIB and local <code>.ttml</code> files.
                 </div>
               </div>
             </section>
@@ -1799,10 +1783,12 @@
                 </button>
                 <div class="sp-hint sp-credits-empty-hint" id="sp-credits-empty-hint" style="display: none;">No individual contributor metadata provided for this track.</div>
                 <div class="sp-credits-footer-links">
-                  <p class="sp-hint">Lyrics and synchronized timings provided via <a href="https://developers.spicylyrics.org" class="sp-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics API</a>, community contributors, Apple Music, Spotify, and LRCLIB.</p>
+                  <p class="sp-hint">Paprika Lyrics is an unofficial, independent desktop app. Lyrics and synchronized timings are provided via <a href="https://developers.spicylyrics.org" class="sp-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics API</a>, community contributors, Apple Music, Spotify, and LRCLIB.</p>
                   <div class="sp-credits-actions">
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://spicylyrics.org');">Spicy Lyrics</button>
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://developers.spicylyrics.org');">API Portal</button>
+                    <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://developers.spicylyrics.org/terms');">Terms</button>
+                    <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://developers.spicylyrics.org/privacy');">Privacy</button>
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://lrclib.net');">LRCLIB</button>
                   </div>
                 </div>

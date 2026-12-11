@@ -106,6 +106,9 @@ class SmtcBridge:
     # the words moving.
     PLAYING_POLL_S = 0.25
     PAUSED_POLL_S = 0.25
+    PAUSED_BACKOFF_POLL_S = 0.5
+    PAUSED_BACKOFF_AFTER_S = 5.0
+    SYNC_IGNORE_MS = 50.0
     IDLE_POLL_S = 1.2
 
     # While a player that says it is PLAYING has blanked its timeline — the
@@ -206,6 +209,11 @@ class SmtcBridge:
         # has started makes the tick uncallable (and untestable) on its own.
         self._vlc_track_sig = ""
         self._vlc_last_playing = False
+        self._paused_since: float | None = None
+        self._last_pushed_pos_ms: float | None = None
+        self._last_pushed_wall: float = 0.0
+        self._last_pushed_playing: bool | None = None
+        self._last_pushed_rate: float = 1.0
         # Also initialized here: a local-TTML change can arrive before the
         # listener loop has started, and it must not be lost.
         self.reload_requested = False
@@ -652,6 +660,25 @@ class SmtcBridge:
             live_ms = None
         if live_ms is None:
             live_ms = reading.position_ms
+
+        now_mono = time.monotonic()
+        cur_playing = bool(getattr(self.clock, "playing", self._last_playing))
+        cur_rate = float(getattr(self.clock, "rate", 1.0) or 1.0)
+        if (
+            mode == "soft"
+            and self._last_pushed_pos_ms is not None
+            and cur_playing == self._last_pushed_playing
+            and cur_rate == self._last_pushed_rate
+        ):
+            elapsed_ms = (now_mono - self._last_pushed_wall) * 1000.0 * cur_rate if cur_playing else 0.0
+            projected_ms = self._last_pushed_pos_ms + elapsed_ms
+            if abs(live_ms - projected_ms) < self.SYNC_IGNORE_MS:
+                return
+
+        self._last_pushed_pos_ms = float(live_ms)
+        self._last_pushed_wall = now_mono
+        self._last_pushed_playing = cur_playing
+        self._last_pushed_rate = cur_rate
         self._push_js(f"window.syncPlayhead({live_ms:.1f}, "
                       f"{json.dumps(mode)});")
 
@@ -721,6 +748,8 @@ class SmtcBridge:
                             self._vlc_track_sig = ""
                             self._vlc_last_playing = False
                             self._pushed_duration = _UNPUSHED
+                            self._paused_since = None
+                            self._last_pushed_pos_ms = None
                             window.evaluate_js("window.setPlaybackState(false);")
                             window.evaluate_js("window.setCoverArt(null);")
                         # Sleep longer when no media player is active
@@ -831,6 +860,7 @@ class SmtcBridge:
                         self._fetch_task.cancel()
 
                     self.clock.reset()
+                    self._last_pushed_pos_ms = None
                     self._force_snap = True
 
                     window.evaluate_js(f"window.showLoading({json.dumps(title)}, {json.dumps(artist)});")
@@ -910,23 +940,22 @@ class SmtcBridge:
                             )
 
                         attr_dict = diagnostics.get("attribution") or {}
-                        attr_json = json.dumps(attr_dict)
-                        window.evaluate_js(
-                            f"window.loadLyrics("
-                            f"{lines_json}, "
-                            f"{json.dumps(f_title)}, "
-                            f"{json.dumps(f_artist)}, "
-                            f"{json.dumps(source)}, "
-                            f"{initial_elapsed_ms}, "
-                            f"{json.dumps(track_key)}, "
-                            f"{saved_offset}, "
-                            f"{json.dumps(beat_plan)}, "
-                            f"{json.dumps(stored_offset is None)});"
-                        )
-                        window.evaluate_js(f"window.setAttribution({attr_json});")
-                        window.evaluate_js(f"window.setDiagnostics({json.dumps(diagnostics)});")
+                        bundle_json = json.dumps({
+                            "lines": lines,
+                            "title": f_title,
+                            "artist": f_artist,
+                            "source": source,
+                            "elapsedMs": initial_elapsed_ms,
+                            "trackKey": track_key,
+                            "savedOffset": saved_offset,
+                            "beatPlan": beat_plan,
+                            "offsetIsDefault": stored_offset is None,
+                            "attribution": attr_dict,
+                            "diagnostics": diagnostics,
+                            "playing": bool(live_playing),
+                        })
+                        window.evaluate_js(f"window.applyTrackBundle({bundle_json});")
                         self._last_playing = live_playing
-                        window.evaluate_js(f"window.setPlaybackState({str(live_playing).lower()});")
                         self._push_transport_state(f_app_id, bool(self._timeline_published), f_dur)
 
                         self._loaded_core = f_core
@@ -955,11 +984,24 @@ class SmtcBridge:
                 if reading is not None and reading.position_ms is not None:
                     self._push_playhead(reading)
 
+                if is_playing:
+                    self._paused_since = None
+                    paused_poll = self.PAUSED_POLL_S
+                else:
+                    now_mono = time.monotonic()
+                    if self._paused_since is None:
+                        self._paused_since = now_mono
+                    paused_poll = (
+                        self.PAUSED_BACKOFF_POLL_S
+                        if (now_mono - self._paused_since) >= self.PAUSED_BACKOFF_AFTER_S
+                        else self.PAUSED_POLL_S
+                    )
+
                 sleep_duration = (self.BLANK_POLL_S
                                   if (sample is not None and not sample.published
                                       and is_playing)
                                   else (self.PLAYING_POLL_S if is_playing
-                                        else self.PAUSED_POLL_S))
+                                        else paused_poll))
 
             except Exception as exc:
                 # Catch disconnected sessions when a player is closed — but say
@@ -1011,6 +1053,7 @@ class SmtcBridge:
         if changed:
             self._vlc_track_sig = track_sig
             self.clock.reset()
+            self._last_pushed_pos_ms = None
             self._force_snap = True
             window.evaluate_js(f"window.showLoading({json.dumps(state.title)}, {json.dumps(state.artist)});")
             window.evaluate_js("window.setCoverArt(null);")
@@ -1037,18 +1080,22 @@ class SmtcBridge:
         except Exception:
             beat_plan = None
         attr_dict = diagnostics.get("attribution") or {}
-        attr_json = json.dumps(attr_dict)
-        window.evaluate_js(
-            f"window.loadLyrics({lines_json}, {json.dumps(state.title)}, "
-            f"{json.dumps(state.artist)}, {json.dumps(source)}, "
-            f"{seed_ms}, {json.dumps(track_sig)}, "
-            f"{saved_offset}, {json.dumps(beat_plan)}, "
-            f"{json.dumps(stored_offset is None)});"
-        )
-        window.evaluate_js(f"window.setAttribution({attr_json});")
-        window.evaluate_js(f"window.setDiagnostics({json.dumps(diagnostics)});")
+        bundle_json = json.dumps({
+            "lines": lines,
+            "title": state.title,
+            "artist": state.artist,
+            "source": source,
+            "elapsedMs": seed_ms,
+            "trackKey": track_sig,
+            "savedOffset": saved_offset,
+            "beatPlan": beat_plan,
+            "offsetIsDefault": stored_offset is None,
+            "attribution": attr_dict,
+            "diagnostics": diagnostics,
+            "playing": bool(state.playing),
+        })
+        window.evaluate_js(f"window.applyTrackBundle({bundle_json});")
         self._push_transport_state("VLC", True, state.length_ms)
-        window.evaluate_js(f"window.setPlaybackState({str(state.playing).lower()});")
 
     def _finalize_vlc_tick(self, window, state, reading):
         self._publish_duration(window, state.length_ms or None)

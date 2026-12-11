@@ -65,26 +65,23 @@ assert(
 );
 console.log('PASS: Default backdrop blur is reduced to 14px (shapes and compositions recognizable)');
 
-// Assert cover-art-blur preserves generous overscan
+// Assert cover-art-blur uses tight bounds without oversized CSS inset
 assert(
-  css.includes('inset: calc(-3.5 * var(--bg-blur) - 24px);'),
-  'FAIL: .cover-art-blur must retain calc(-3.5 * var(--bg-blur) - 24px) overscan margins'
+  !css.includes('inset: calc(-3.5 * var(--bg-blur) - 24px);'),
+  'FAIL: .cover-art-blur must not use oversized calc(-3.5 * var(--bg-blur) - 24px) inset'
 );
-console.log('PASS: Generous overscan margins calc(-3.5 * var(--bg-blur) - 24px) strictly preserved');
+console.log('PASS: .cover-art-blur uses tight viewport bounds (offscreen padded pre-blur)');
 
-// Assert cover-art-blur filter references url(#vfx-posterize)
+// Assert live url(#vfx-posterize) is removed from CSS and offscreen baking is active
 assert(
-  css.includes('url(#vfx-posterize)'),
-  'FAIL: .cover-art-blur filter must incorporate url(#vfx-posterize)'
+  !css.includes('url(#vfx-posterize)'),
+  'FAIL: .cover-art-blur must not run live url(#vfx-posterize) SVG filter'
 );
-console.log('PASS: .cover-art-blur applies url(#vfx-posterize)');
-
-// Assert SVG filter defs exists in index.html
-assert(html.includes('id="vfx-posterize"'), 'FAIL: #vfx-posterize filter not found in index.html');
-assert(html.includes('id="posterize-transfer"'), 'FAIL: #posterize-transfer component transfer missing');
-assert(html.includes('id="posterize-r"') && html.includes('id="posterize-g"') && html.includes('id="posterize-b"'),
-  'FAIL: #posterize-r, g, b feFunc color channels missing');
-console.log('PASS: SVG Discrete Color Quantization Filter declared with RGB channel transfer');
+assert(
+  js.includes('function bakeCoverArtCanvas') && js.includes('COVER_BAKE_SIZE = 256'),
+  'FAIL: offscreen 256x256 cover baking and quantization must exist in app.js'
+);
+console.log('PASS: Offscreen 256x256 blur & quantization replaces live SVG posterize filter');
 
 
 // --- 3. Visuals Tab Background Controls Section ---
@@ -180,11 +177,11 @@ assert(
 );
 console.log('PASS: ProfileManager saves, syncs and applies background settings across player profiles');
 
-// Assert non-clipping bounds on SVG filter
+// Assert live #vfx-posterize filter is removed from index.html
 assert(
-  html.includes('id="vfx-posterize"') && html.includes('x="-50%"') && html.includes('width="200%"'),
-  'FAIL: #vfx-posterize filter must have generous subregion bounds (x="-50%" width="200%") to prevent drift clipping'
+  !html.includes('id="vfx-posterize"'),
+  'FAIL: #vfx-posterize SVG filter must be removed from index.html'
 );
-console.log('PASS: SVG posterize filter has generous subregion bounds to avoid GPU edge clipping');
+console.log('PASS: Live #vfx-posterize SVG filter removed in favor of offscreen 256x256 baking');
 
 console.log('\n>>> ALL BACKGROUND & UNIFIED LATENCY TESTS PASSED SUCCESSFULLY! <<<');

@@ -33,6 +33,7 @@ except ImportError:  # pragma: no cover - winsdk is Windows-only
 if HAS_WINSDK:
     import core.smtc as smtc_mod
     from core import smtc as _smtc  # noqa: F401  (ensures the module is loadable)
+    from core.timeline import Reading
 
 # Pure (no I/O), so these import on every platform.
 from core.timeline import Reading
@@ -167,6 +168,15 @@ class FakeWindow:
 
     def transport_states(self):
         return self.payloads("window.setTransportState(")
+
+    def loads(self):
+        out = []
+        for script in self.scripts:
+            if script.startswith("window.applyTrackBundle("):
+                out.append(json.loads(script[len("window.applyTrackBundle("):-2]))
+            elif script.startswith("window.loadLyrics("):
+                out.append({"raw": script})
+        return out
 
 
 def make_bridge(session=None, window=None, vlc_configured=False):
@@ -686,8 +696,7 @@ class VlcTrackChangeTest(unittest.TestCase):
     def test_the_lyrics_reach_the_ui_for_the_new_track(self):
         bridge = self._bridge()
         self._tick(bridge, "Song A", "Artist", 100000, [])
-        self.assertTrue([s for s in bridge.window.scripts
-                         if s.startswith("window.loadLyrics(")])
+        self.assertTrue(bridge.window.loads())
 
     def test_an_untagged_stream_is_not_looked_up(self):
         # VLC reports only the filename for an untagged stream, so there is
@@ -703,7 +712,7 @@ class VlcTrackChangeTest(unittest.TestCase):
         # only available to it because the bridge says which of the two it sent, so
         # the flag is pinned here — if it silently went missing, auto-latency would
         # start clobbering offsets the user had already tuned.
-        def last_load_script(stored):
+        def last_load_bundle(stored):
             bridge = self._bridge()
             bridge.vlc.state = VlcState(title="Song A", artist="Artist", length_ms=1000)
 
@@ -715,14 +724,13 @@ class VlcTrackChangeTest(unittest.TestCase):
             with mock.patch.object(smtc_mod, "fetch_lyrics", fake_fetch), \
                  mock.patch.object(smtc_mod, "CACHE", fake_cache):
                 bridge._vlc_tick(bridge.window)
-            return [s for s in bridge.window.scripts
-                    if s.startswith("window.loadLyrics(")][-1]
+            return bridge.window.loads()[-1]
 
-        self.assertTrue(
-            last_load_script(1200).rstrip().endswith("false);"),
+        self.assertIs(
+            last_load_bundle(1200).get("offsetIsDefault"), False,
             "a stored offset must reach the UI as the user's own, not as a default")
-        self.assertTrue(
-            last_load_script(None).rstrip().endswith("true);"),
+        self.assertIs(
+            last_load_bundle(None).get("offsetIsDefault"), True,
             "an absent offset must reach the UI as a default the UI may replace")
 
     def test_a_length_vlc_reports_late_reaches_the_ui(self):
@@ -1038,7 +1046,31 @@ class BrowserSyncTest(unittest.TestCase):
         self.assertNotIn("snap", modes)
         self.assertNotIn("glide", modes)
         self.assertTrue(all(mode in ("soft", "hold") for mode in modes), modes)
-        self.assertIn("soft", modes, modes)
+
+    def test_soft_push_skips_within_sync_ignore_and_pushes_on_real_drift(self):
+        bridge = make_bridge(None, FakeWindow())
+        bridge.clock.playing = True
+        bridge.clock.rate = 1.0
+        bridge.clock.anchor_ms = 10_000.0
+        bridge.clock.anchor_at = 100.0
+        with mock.patch.object(smtc_mod.time, "monotonic", return_value=100.0):
+            bridge._push_playhead(Reading(position_ms=10_000.0, discontinuity=True))
+        self.assertEqual(len(bridge.window.syncs()), 1)
+
+        # Within SYNC_IGNORE_MS (50ms) of projected 1x anchor -> soft push elided
+        bridge.clock.anchor_ms = 10_265.0
+        bridge.clock.anchor_at = 100.25
+        with mock.patch.object(smtc_mod.time, "monotonic", return_value=100.25):
+            bridge._push_playhead(Reading(position_ms=10_265.0, discontinuity=False))
+        self.assertEqual(len(bridge.window.syncs()), 1)
+
+        # >= SYNC_IGNORE_MS (50ms) drift -> soft push emitted
+        bridge.clock.anchor_ms = 10_650.0
+        bridge.clock.anchor_at = 100.50
+        with mock.patch.object(smtc_mod.time, "monotonic", return_value=100.50):
+            bridge._push_playhead(Reading(position_ms=10_650.0, discontinuity=False))
+        self.assertEqual(len(bridge.window.syncs()), 2)
+        self.assertEqual(bridge.window.syncs()[-1][1], "soft")
 
     def test_a_player_that_claims_playing_with_a_frozen_timeline_is_held(self):
         # Measured on this machine: a session reports PLAYING while its timeline
@@ -1166,8 +1198,7 @@ class BrowserSyncTest(unittest.TestCase):
             self.assertAlmostEqual(push["value"], push["truth"], delta=300.0)
         # The UI is told to land on it rather than glide there.
         self.assertEqual(later[0]["mode"], "snap")
-        titles = [s for s in window.scripts if s.startswith("window.loadLyrics(")]
-        self.assertEqual(len(titles), 2)
+        self.assertEqual(len(window.loads()), 2)
 
     def test_a_duration_that_arrives_late_does_not_restart_the_lyrics(self):
         # A browser publishes the title first and the length seconds later. That
@@ -1179,8 +1210,7 @@ class BrowserSyncTest(unittest.TestCase):
             (1.2, lambda: setattr(session, "duration_ms", 245_000.0)),
             (1.5, None),
         ])
-        loads = [s for s in window.scripts if s.startswith("window.loadLyrics(")]
-        self.assertEqual(len(loads), 1)
+        self.assertEqual(len(window.loads()), 1)
         # ...and the length it announced late still reaches the overlay. Reported:
         # "even for apps which do publish the timeline, the app doesn't give the
         # song length" — the duration used to be pushed only at load time, so a
@@ -1219,8 +1249,7 @@ class BrowserSyncTest(unittest.TestCase):
         _bridge, window, _pushes = self._drive(session, [(1.6, None)],
                                                fetch=exploding_fetch)
         self.assertEqual(window.durations()[-1], 180_000.0)
-        self.assertFalse([s for s in window.scripts
-                          if s.startswith("window.loadLyrics(")],
+        self.assertFalse(window.loads(),
                          "the lyrics were loaded even though the lookup failed")
 
     def test_a_new_track_re_announces_a_length_the_ui_already_had(self):
@@ -1244,8 +1273,7 @@ class BrowserSyncTest(unittest.TestCase):
             (0.8, lambda: setattr(session, "duration_ms", 260_000.0)),
             (1.6, None),
         ])
-        loads = [s for s in window.scripts if s.startswith("window.loadLyrics(")]
-        self.assertEqual(len(loads), 2)
+        self.assertEqual(len(window.loads()), 2)
 
 
 @unittest.skipUnless(HAS_WINSDK, "winsdk is required for the SMTC bridge")
@@ -1381,9 +1409,9 @@ class Phase2BridgeRegressionTest(unittest.TestCase):
              mock.patch.object(smtc_mod, "resolve_artwork_url", return_value=None):
             bridge._vlc_tick(bridge.window)
 
-        load_scripts = [s for s in bridge.window.scripts if s.startswith("window.loadLyrics(")]
-        self.assertEqual(len(load_scripts), 1)
-        self.assertIn(json.dumps(expected_plan), load_scripts[0])
+        load_bundles = bridge.window.loads()
+        self.assertEqual(len(load_bundles), 1)
+        self.assertEqual(load_bundles[0].get("beatPlan"), expected_plan)
 
     def test_do_seek_exception_cancels_pending_seek(self):
         class ExplodingSeekSession(FakeSession):

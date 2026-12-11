@@ -108,7 +108,7 @@
         idleScale: 0.965,
         nearOpacity: 0.45,
         nearScale: 0.98,
-        nearBlur: 1,
+        nearBlur: 0,
         midOpacity: 0.22,
         midScale: 0.955,
         farOpacity: 0.10,
@@ -1006,17 +1006,33 @@
         if (el && el.style) {
           if (target.id === 'lyrics-active') {
             if (typeof el.style.setProperty === 'function') {
-              el.style.setProperty('--cust-beat-scale', '1');
-              el.style.setProperty('--cust-beat-tilt-x', '0deg');
-              el.style.setProperty('--cust-beat-tilt-y', '0deg');
+              if (target._lastBeatScale !== '1') {
+                el.style.setProperty('--cust-beat-scale', '1');
+                target._lastBeatScale = '1';
+              }
+              if (target._lastTiltX !== '0deg') {
+                el.style.setProperty('--cust-beat-tilt-x', '0deg');
+                target._lastTiltX = '0deg';
+              }
+              if (target._lastTiltY !== '0deg') {
+                el.style.setProperty('--cust-beat-tilt-y', '0deg');
+                target._lastTiltY = '0deg';
+              }
             }
           } else if (target.id === 'ambient-bloom') {
-            if (typeof el.style.setProperty === 'function') {
-              el.style.setProperty('--cust-bg-beat-brightness', '1');
+            if (target._lastBloomOp !== '0') {
+              el.style.opacity = '0';
+              target._lastBloomOp = '0';
             }
           } else {
-            el.style.transform = '';
-            el.style.filter = '';
+            if (target._lastTf !== '') {
+              el.style.transform = '';
+              target._lastTf = '';
+            }
+            if (target._lastFilter !== '') {
+              el.style.filter = '';
+              target._lastFilter = '';
+            }
           }
         }
       }
@@ -1059,8 +1075,8 @@
         phase: -1 // counter-tilt for coordinated kinetic balance
       });
 
-      // 5. Ambient Bloom Target (composes via CSS var --cust-bg-beat-brightness without fighting backdrop-beat-pulse)
-      this.subscribeTarget('ambient-bloom', '.ambient-backdrop, .cover-art-blur', {
+      // 5. Ambient Bloom Target (compositor-only opacity overlay without invalidating backdrop blur/filter)
+      this.subscribeTarget('ambient-bloom', '#backdrop-beat-bloom', {
         impulseStrength: 0.55,
         actions: ['glow-bloom'],
         maxScale: 0.0,
@@ -1143,6 +1159,11 @@
       this._activeLyricEl = el;
       const target = this.targets.get('lyrics-active');
       if (target) {
+        if (target.element !== el) {
+          target._lastBeatScale = '';
+          target._lastTiltX = '';
+          target._lastTiltY = '';
+        }
         target.element = el;
       }
     }
@@ -1285,17 +1306,33 @@
             if (isLyricsActive) {
               // Preserve applyDepthOfField() inline transform & filter; reset only beat CSS vars
               if (typeof el.style.setProperty === 'function') {
-                el.style.setProperty('--cust-beat-scale', '1');
-                el.style.setProperty('--cust-beat-tilt-x', '0deg');
-                el.style.setProperty('--cust-beat-tilt-y', '0deg');
+                if (target._lastBeatScale !== '1') {
+                  el.style.setProperty('--cust-beat-scale', '1');
+                  target._lastBeatScale = '1';
+                }
+                if (target._lastTiltX !== '0deg') {
+                  el.style.setProperty('--cust-beat-tilt-x', '0deg');
+                  target._lastTiltX = '0deg';
+                }
+                if (target._lastTiltY !== '0deg') {
+                  el.style.setProperty('--cust-beat-tilt-y', '0deg');
+                  target._lastTiltY = '0deg';
+                }
               }
             } else if (isAmbientBloom) {
-              if (typeof el.style.setProperty === 'function') {
-                el.style.setProperty('--cust-bg-beat-brightness', '1');
+              if (target._lastBloomOp !== '0') {
+                el.style.opacity = '0';
+                target._lastBloomOp = '0';
               }
             } else {
-              el.style.transform = '';
-              el.style.filter = '';
+              if (target._lastTf !== '') {
+                el.style.transform = '';
+                target._lastTf = '';
+              }
+              if (target._lastFilter !== '') {
+                el.style.filter = '';
+                target._lastFilter = '';
+              }
             }
           }
         } else {
@@ -1308,25 +1345,29 @@
             if (isLyricsActive) {
               // Compose beat impulses via CSS custom properties without clobbering DoF transform/filter
               if (typeof el.style.setProperty === 'function') {
-                el.style.setProperty(
-                  '--cust-beat-scale',
-                  (hasScale && Math.abs(target.scaleDisp) > 0.0001) ? (1 + target.scaleDisp).toFixed(4) : '1'
-                );
-                el.style.setProperty(
-                  '--cust-beat-tilt-x',
-                  (hasTilt && Math.abs(target.tiltDispY) > 0.02) ? `${(-target.tiltDispY).toFixed(2)}deg` : '0deg'
-                );
-                el.style.setProperty(
-                  '--cust-beat-tilt-y',
-                  (hasTilt && Math.abs(target.tiltDispX) > 0.02) ? `${target.tiltDispX.toFixed(2)}deg` : '0deg'
-                );
+                const nextScale = (hasScale && Math.abs(target.scaleDisp) > 0.0001) ? (1 + target.scaleDisp).toFixed(4) : '1';
+                if (target._lastBeatScale !== nextScale) {
+                  el.style.setProperty('--cust-beat-scale', nextScale);
+                  target._lastBeatScale = nextScale;
+                }
+                const nextTiltX = (hasTilt && Math.abs(target.tiltDispY) > 0.02) ? `${(-target.tiltDispY).toFixed(2)}deg` : '0deg';
+                if (target._lastTiltX !== nextTiltX) {
+                  el.style.setProperty('--cust-beat-tilt-x', nextTiltX);
+                  target._lastTiltX = nextTiltX;
+                }
+                const nextTiltY = (hasTilt && Math.abs(target.tiltDispX) > 0.02) ? `${target.tiltDispX.toFixed(2)}deg` : '0deg';
+                if (target._lastTiltY !== nextTiltY) {
+                  el.style.setProperty('--cust-beat-tilt-y', nextTiltY);
+                  target._lastTiltY = nextTiltY;
+                }
               }
             } else if (isAmbientBloom) {
-              if (typeof el.style.setProperty === 'function') {
-                const brightness = (target.actions.includes('glow-bloom') && target.bloomDisp > 0.02)
-                  ? (1 + Math.min(0.06, target.bloomDisp * 0.08)).toFixed(3)
-                  : '1';
-                el.style.setProperty('--cust-bg-beat-brightness', brightness);
+              const bloomOp = (target.actions.includes('glow-bloom') && target.bloomDisp > 0.02)
+                ? Math.min(0.35, target.bloomDisp * 0.45).toFixed(3)
+                : '0';
+              if (target._lastBloomOp !== bloomOp) {
+                el.style.opacity = bloomOp;
+                target._lastBloomOp = bloomOp;
               }
             } else {
               let tf = '';
@@ -1337,10 +1378,18 @@
                 tf += `perspective(800px) rotateX(${(-target.tiltDispY).toFixed(2)}deg) rotateY(${target.tiltDispX.toFixed(2)}deg) `;
               }
 
-              if (tf) el.style.transform = tf.trim();
+              const nextTf = tf ? tf.trim() : '';
+              if (nextTf && target._lastTf !== nextTf) {
+                el.style.transform = nextTf;
+                target._lastTf = nextTf;
+              }
 
               if (target.actions.includes('glow-bloom') && target.bloomDisp > 0.05) {
-                el.style.filter = `brightness(${(1 + target.bloomDisp * 0.25).toFixed(3)})`;
+                const nextFilter = `brightness(${(1 + target.bloomDisp * 0.25).toFixed(3)})`;
+                if (target._lastFilter !== nextFilter) {
+                  el.style.filter = nextFilter;
+                  target._lastFilter = nextFilter;
+                }
               }
             }
           }
@@ -1718,7 +1767,21 @@
       if ((fromEvent && changed) || (this._currentParticleType !== null && this._currentParticleType !== this.options.particleType)) {
         this.reseed();
       }
+      if (this.options.particleType === 'none' || this.options.particleCount <= 0) {
+        this._clearSpriteCache();
+      }
       this._currentParticleType = this.options.particleType;
+    }
+
+    _clearSpriteCache() {
+      if (!this._spriteCache || this._spriteCache.size === 0) return;
+      for (const canvas of this._spriteCache.values()) {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+      this._spriteCache.clear();
     }
 
     registerParticleType(name, typeDef) {
@@ -2207,7 +2270,10 @@
 
     reseed(width, height) {
       this.pool.clear();
-      if (this.options.particleType === 'none') return;
+      if (this.options.particleType === 'none' || (this.options.particleCount ?? 60) <= 0) {
+        this._clearSpriteCache();
+        return;
+      }
       const targetCount = Math.min(Math.max(0, this.options.particleCount ?? 60), this.pool.capacity);
       for (let i = 0; i < targetCount; i++) {
         this.spawnParticle(width, height, true);
@@ -2272,8 +2338,11 @@
     }
 
     render(ctx, width, height, dt) {
-      if (this.options.particleType === 'none' || !ctx) {
+      if (this.options.particleType === 'none' || (this.options.particleCount ?? 60) <= 0 || !ctx) {
         if (this.pool.count > 0) this.pool.clear();
+        if (this.options.particleType === 'none' || (this.options.particleCount ?? 60) <= 0) {
+          this._clearSpriteCache();
+        }
         return;
       }
       if (this.attachedAirPipeline && this.options.particleType === 'motes') {

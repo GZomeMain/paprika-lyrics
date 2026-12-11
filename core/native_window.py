@@ -619,6 +619,26 @@ def follow_drag(window, user32=None, sleep=None, clock=None) -> bool:
     return moved
 
 
+def is_window_minimized_or_hidden(window, user32=None) -> bool:
+    """
+    Returns True when a real Win32 window handle exists and is currently
+    minimized (IsIconic) or hidden (not IsWindowVisible). Returns False when no
+    native handle is present (e.g. headless test doubles).
+    """
+    hwnd = _hwnd_of(window)
+    if not hwnd:
+        return False
+    user32 = user32 or ctypes.windll.user32
+    try:
+        if hasattr(user32, "IsWindowVisible") and not user32.IsWindowVisible(hwnd):
+            return True
+        if hasattr(user32, "IsIconic") and user32.IsIconic(hwnd):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def cursor_over_window(window, user32=None) -> bool:
     """
     Whether the pointer is inside the window's rectangle right now.

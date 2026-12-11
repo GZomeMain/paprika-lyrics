@@ -14,12 +14,16 @@ const appJs = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf-8');
 // --- Test 1: Zoomed Background Drift Expansion ---
 console.log('\n--- 1. Zoomed Background Drift Expansion ---');
 
-// Assert inset overscan is widened to protect edges during multi-quadrant travel
+// Assert tight 100% bounds (no oversized -3.5 * var(--bg-blur) inset or 2.28x GPU bloat)
 assert(
-  styleCss.includes('calc(-3.5 * var(--bg-blur) - 24px)'),
-  'FAIL: .cover-art-blur inset overscan must be widened to prevent edge exposure during multi-quadrant pan'
+  !styleCss.includes('calc(-3.5 * var(--bg-blur) - 24px)'),
+  'FAIL: .cover-art-blur must not use oversized -3.5 * var(--bg-blur) inset'
 );
-console.log('PASS: .cover-art-blur has generous overscan margins (-3.5 * var(--bg-blur))');
+assert(
+  styleCss.includes('inset: 0;') && styleCss.includes('object-fit: fill;'),
+  'FAIL: .cover-art-blur must use tight 100% viewport bounds with pre-blurred offscreen canvas'
+);
+console.log('PASS: .cover-art-blur uses tight 100% bounds backed by padded offscreen pre-blur');
 
 // Assert cover-bloom-drift keyframe has multi-quadrant waypoints
 const driftStart = styleCss.indexOf('@keyframes cover-bloom-drift');
@@ -42,11 +46,11 @@ const hasNegY = /,\s*-\d+(\.\d+)?%/.test(driftContent);
 const hasPosY = /,\s*\+?\d+(\.\d+)?%/.test(driftContent);
 
 assert(hasNegX && hasPosX && hasNegY && hasPosY, 'FAIL: drift must traverse all 4 quadrants (both negative & positive X and Y)');
-console.log('PASS: drift translates across all 4 quadrants (X: -7.5% to +7.8%, Y: -6.4% to +7.2%)');
+console.log('PASS: drift translates across all 4 quadrants with edge-safe zoom margin');
 
-// Assert scale baseline is elevated (~2.25 to 2.42)
-assert(/scale\(calc\(2\.[2-4]\d/.test(driftContent), 'FAIL: scale baseline should be 2.25x+ for safe pan-and-scan');
-console.log('PASS: scale baseline is elevated to 2.25–2.42 for seamless coverage');
+// Assert scale baseline stays in tight 1.16-1.24 edge-safe band (no 2.28x bloat)
+assert(/scale\(calc\(1\.[12]\d/.test(driftContent), 'FAIL: scale baseline should be 1.16x-1.24x for edge-safe pan without 2.28x surface bloat');
+console.log('PASS: scale baseline is 1.17-1.24 for seamless coverage without oversized GPU textures');
 
 
 // --- Test 2: Frosted Noise Shader ---

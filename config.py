@@ -371,7 +371,7 @@ SPICY_PROBE_TRACK_ID = "0VjIjW4GlUZAMYd2vXMi3b"
 #
 # Not to be confused with PARSER_VERSION below: that one versions the CACHED
 # PAYLOAD FORMAT and exists to invalidate caches, not to describe the release.
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.3.5"
 
 # Operational Constants
 # Bumped to 10: LRCLIB fallback lines now carry musical word timing (BPM/
@@ -473,6 +473,6 @@ def warn_missing_api_key():
         print(
             "[Config] SPICY_API_KEY is not set. Syllable-level lyrics from the Spicy "
             "Lyrics API will be unavailable and the app will fall back to LRCLIB.\n"
-            "         Add Paprika Lyrics from https://developers.spicylyrics.org/catalog "
-            "to get a publishable key (sl_pk_...) and set it in Settings (Ctrl + ,) or .env."
+            "         If you have an approved publishable key (sl_pk_...), set it in "
+            "Settings (Ctrl + ,) or .env (see https://developers.spicylyrics.org)."
         )

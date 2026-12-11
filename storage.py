@@ -61,7 +61,7 @@ class CacheManager:
         """Atomic write: writes to temporary file first, then atomically replaces target."""
         tmp_file = self.filepath.with_suffix(".tmp")
         try:
-            payload = raw_json if raw_json is not None else json.dumps(self._data, indent=2)
+            payload = raw_json if raw_json is not None else json.dumps(self._data, separators=(",", ":"))
             with open(tmp_file, "w", encoding="utf-8") as f:
                 f.write(payload)
             os.replace(tmp_file, self.filepath)
@@ -84,7 +84,7 @@ class CacheManager:
                 self._save_timer = None
             # Drop anything that aged out while the app was running.
             self._prune_expired_lyrics(self._data)
-            raw_json = json.dumps(self._data, indent=2)
+            raw_json = json.dumps(self._data, separators=(",", ":"))
         with self._io_lock:
             self._save_atomic(raw_json)
 

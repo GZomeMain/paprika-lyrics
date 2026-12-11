@@ -235,8 +235,7 @@ body.static-lyrics #lyrics-container .line {
 }
 
 .cover-art-blur {
-  filter: blur(var(--cust-bg-blur, var(--bg-blur, 20px))) saturate(185%) brightness(calc(var(--bg-brightness, 0.74) * var(--cust-bg-beat-brightness, 1))) contrast(var(--bg-contrast, 1.28)) url(#vfx-posterize);
-  transition: opacity 1.4s ease, filter 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 1.4s ease;
 }
 
 /* ===========================================================================
@@ -314,7 +313,7 @@ body.beat-live .cover-art-wrap {
 }
 
 [data-color-mode="monochrome"] .ambient-backdrop .cover-art-blur {
-  filter: blur(var(--cust-bg-blur, 20px)) grayscale(1) brightness(0.65) contrast(1.25);
+  filter: grayscale(1) brightness(0.82);
 }
 
 [data-color-mode="monochrome"] .theme-ambient-tint {
@@ -1215,8 +1214,8 @@ html.reduce-motion #lyrics-container .line.scroll-spring-near,
 }
 
 body.in-breakdown-stasis .cover-art-blur {
-  filter: blur(calc(var(--cust-bg-blur, var(--bg-blur, 20px)) * 1.6)) saturate(155%) brightness(calc(var(--bg-brightness, 0.74) * 0.65)) contrast(var(--bg-contrast, 1.28)) url(#vfx-posterize);
-  transition: filter 2.4s cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0.58;
+  transition: opacity 2.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .moment-veil {

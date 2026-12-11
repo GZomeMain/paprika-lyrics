@@ -65,7 +65,10 @@ assert(diagPanelHtml.includes('id="sp-credits-empty-hint"'), 'sp-credits-empty-h
 // External Platform Links & Buttons
 assert(diagPanelHtml.includes('https://spicylyrics.org'), 'Spicy Lyrics link must exist');
 assert(diagPanelHtml.includes('https://developers.spicylyrics.org'), 'API Portal link must exist');
+assert(diagPanelHtml.includes('https://developers.spicylyrics.org/terms'), 'Terms link must exist');
+assert(diagPanelHtml.includes('https://developers.spicylyrics.org/privacy'), 'Privacy link must exist');
 assert(diagPanelHtml.includes('https://lrclib.net'), 'LRCLIB link must exist');
+assert(!html.includes('developers.spicylyrics.org/catalog'), 'Obsolete /catalog link must not remain in UI');
 
 // Settings Footer Attribution
 assert(html.includes('class="sp-foot-attribution"'), 'Settings footer attribution must exist');
@@ -283,11 +286,28 @@ const mockContainerUnk = {
   children: [],
   appendChild(child) { this.children.push(child); }
 };
-appendLyricsCredits(mockContainerUnk, { provider: 'unknown' }, '');
+appendLyricsCredits(mockContainerUnk, { provider: 'unknown', maker: { username: 'ignored', id: '1' } }, '');
 const unkBlock = mockContainerUnk.children[0];
 const unkAttrBlock = unkBlock.children.find(c => c.className === 'lyrics-credits-attribution');
 const unkProvEl = unkAttrBlock.children.find(c => c.className === 'lyrics-credit-provider');
 assert.strictEqual(unkProvEl.textContent, 'Unknown', 'Unknown provider must display "Unknown" in song credits');
+assert(!unkAttrBlock.children.some(c => (c.innerHTML || '').includes('ignored')), 'Unknown provider must not render contributor attribution');
+
+// Same maker and uploader in appendLyricsCredits must credit both roles
+const mockContainerSame = {
+  children: [],
+  appendChild(child) { this.children.push(child); }
+};
+appendLyricsCredits(mockContainerSame, {
+  provider: 'spicy_lyrics',
+  maker: { username: 'same_user', id: '42' },
+  uploader: { username: 'same_user', id: '42' }
+}, 'spicy_lyrics');
+const sameBlock = mockContainerSame.children[0];
+const sameAttrBlock = sameBlock.children.find(c => c.className === 'lyrics-credits-attribution');
+const sameItem = sameAttrBlock.children.find(c => c.className === 'lyrics-credit-item');
+assert(sameItem && sameItem.innerHTML.includes('Made &amp; uploaded by') && sameItem.innerHTML.includes('@same_user'),
+  'Identical maker and uploader must credit both roles cleanly');
 
 console.log('[PASS] appendLyricsCredits properly renders "Spicy Lyrics", songwriters, maker, and "Unknown"');
 

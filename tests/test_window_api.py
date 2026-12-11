@@ -663,6 +663,18 @@ class TtmlApiTest(unittest.TestCase):
             self.assertIn("origin_not_allowed", denied_res["error"])
             self.assertFalse(self.api.get_spicy_api_key()["set"])
 
+        # HTTP 403 sdk_only surfaces browser-SDK / approval guidance
+        with mock.patch("core.resolver.http_get") as mock_get:
+            mock_get.return_value = mock.Mock(
+                status_code=403,
+                json=lambda: {"Body": {"error": "sdk_only", "message": "Client keys require SDK"}},
+            )
+            sdk_res = self.api.set_spicy_api_key("sl_pk_sdkonly9999")
+            self.assertFalse(sdk_res["ok"])
+            self.assertIn("sdk_only", sdk_res["error"])
+            self.assertIn("hi@spicylyrics.org", sdk_res["error"])
+            self.assertFalse(self.api.get_spicy_api_key()["set"])
+
         self.bridge.reset_mock()
         clear_res = self.api.set_spicy_api_key("")
         self.assertTrue(clear_res["ok"])

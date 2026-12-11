@@ -557,7 +557,16 @@ function applyFacePreview(face, nameEl, subEl) {
     nameEl.classList.add('is-unreadable');
     subEl.textContent = 'Could not be read as a font';
   };
-  if (fontFaceState.get(face.id) === 'failed') { failed(); return; }
+  const state = fontFaceState.get(face.id);
+  if (state === 'failed') { failed(); return; }
+  if (state === 'ready') {
+    nameEl.style.fontFamily = stack;
+    return;
+  }
+  // Only load custom font data URLs into document.fonts when actively selected;
+  // avoids preloading megabyte-scale data URLs for every unused preview row.
+  const isSelected = face.id === lyricFontName || face.id === uiFontName;
+  if (!isSelected) return;
   ensureFontFace(face.id).then((ok) => {
     if (!ok) { failed(); return; }
     nameEl.style.fontFamily = stack;
@@ -1687,6 +1696,17 @@ const POSTERIZE_STYLES = ['off', 'silk', 'pop', 'graphic'];
 const POSTERIZE_LABELS = { off: 'Off', silk: 'Silkscreen', pop: 'Pop Art', graphic: 'Graphic' };
 let bgJitter = Settings.get('bgJitter', 'off') === 'on';
 let posterizeAnimRaf = null;
+let effectiveBgBlurPx = 38;
+const COVER_BAKE_SIZE = 256;
+const COVER_BAKE_PAD = 32;
+let currentCoverLayer = null;
+let coverBakeScratch = null;
+let coverBakeScratchCtx = null;
+let coverBakeSmooth = null;
+let coverBakeSmoothCtx = null;
+let lastBakedCoverImage = null;
+let coverRebakeRaf = null;
+let coverLayerToken = 0;
 
 function applyEffectiveBgBlur(posterizeVal, baseBlurVal) {
   const p = Math.max(0, Math.min(100, parseInt(posterizeVal, 10) || 0));
@@ -1696,11 +1716,13 @@ function applyEffectiveBgBlur(posterizeVal, baseBlurVal) {
   const ambientBlur = Math.max(38, base);
   const t = p / 100;
   const effectivePx = Math.round(ambientBlur * (1 - t) + base * t);
+  effectiveBgBlurPx = effectivePx;
 
   document.documentElement.style.setProperty('--bg-blur', `${effectivePx}px`);
   for (const ab of document.querySelectorAll('.ambient-backdrop')) {
     ab.style.setProperty('--bg-blur', `${effectivePx}px`);
   }
+  scheduleCoverRebake();
   return effectivePx;
 }
 
@@ -1713,58 +1735,10 @@ window.applyBgBlur = applyBgBlur;
 
 function applyPosterizeFilter(val) {
   val = Math.max(0, Math.min(100, parseInt(val, 10) || 0));
-  const r = document.getElementById('posterize-r');
-  const g = document.getElementById('posterize-g');
-  const b = document.getElementById('posterize-b');
-  const blend = document.getElementById('posterize-composite');
-  const smooth = document.getElementById('posterize-smooth');
 
   // Dynamically modulate effective background blur alongside posterize transition
   applyEffectiveBgBlur(val, sliderBgBlur);
-
-  if (!r || !g || !b || !blend) return;
-
-  if (val === 0) {
-    // 100% Blurry Effect: identity quantization & zero posterize blend
-    r.setAttribute('type', 'identity');
-    g.setAttribute('type', 'identity');
-    b.setAttribute('type', 'identity');
-    r.removeAttribute('tableValues');
-    g.removeAttribute('tableValues');
-    b.removeAttribute('tableValues');
-    blend.setAttribute('k2', '0');
-    blend.setAttribute('k3', '1');
-    if (smooth) smooth.setAttribute('stdDeviation', '0');
-    return;
-  }
-
-  // Continuous blend factor from 0.0 (smooth blur) to 1.0 (full posterize)
-  const t = val / 100;
-  const k2 = t.toFixed(3);
-  const k3 = (1 - t).toFixed(3);
-  blend.setAttribute('k2', k2);
-  blend.setAttribute('k3', k3);
-
-  // Anti-scintillation sub-pixel smoothing (eliminates vibrating/chattering edges during drift unless user enables edge vibration)
-  if (smooth) {
-    if (bgJitter) {
-      smooth.setAttribute('stdDeviation', '0');
-    } else {
-      const stdDev = (0.55 + 0.25 * t).toFixed(2);
-      smooth.setAttribute('stdDeviation', stdDev);
-    }
-  }
-
-  // Smoothly adapt quantization steps from soft 11-step gradations to 4-step graphic blocks
-  const steps = Math.max(3, Math.round(12 - t * 8));
-  const tableValues = Array.from({ length: steps }, (_, i) => (i / (steps - 1)).toFixed(3)).join(' ');
-
-  r.setAttribute('type', 'discrete');
-  g.setAttribute('type', 'discrete');
-  b.setAttribute('type', 'discrete');
-  r.setAttribute('tableValues', tableValues);
-  g.setAttribute('tableValues', tableValues);
-  b.setAttribute('tableValues', tableValues);
+  scheduleCoverRebake();
 }
 window.applyPosterizeFilter = applyPosterizeFilter;
 
@@ -1786,6 +1760,7 @@ function applyBgContrast(val) {
   for (const ab of document.querySelectorAll('.ambient-backdrop')) {
     ab.style.setProperty('--bg-contrast', c);
   }
+  scheduleCoverRebake();
 }
 window.applyBgContrast = applyBgContrast;
 
@@ -1796,6 +1771,7 @@ function applyBgDim(val) {
   for (const ab of document.querySelectorAll('.ambient-backdrop')) {
     ab.style.setProperty('--bg-brightness', b);
   }
+  scheduleCoverRebake();
 }
 window.applyBgDim = applyBgDim;
 
@@ -2199,6 +2175,13 @@ function alignBeatToGrid(ms) {
   document.body.style.setProperty('--beat-lead-ms', `${delay.toFixed(0)}ms`);
 }
 
+let lastBeatStrengthStr = '';
+function setBodyBeatStrength(body, valStr) {
+  if (!body || !body.style || lastBeatStrengthStr === valStr) return;
+  lastBeatStrengthStr = valStr;
+  body.style.setProperty('--beat-strength', valStr);
+}
+
 function stopBeatEngine() {
   beatPlanIndex = 0;
   beatPhaseIndex = 0;
@@ -2208,7 +2191,7 @@ function stopBeatEngine() {
   setBeatPhase(null);
   const body = document.body;
   body.classList.remove('beat-on', 'beat-bold', 'beat-live');
-  body.style.setProperty('--beat-strength', '0');
+  setBodyBeatStrength(body, '0');
   if (window.audioDspClock) window.audioDspClock.reset();
 }
 
@@ -2246,7 +2229,7 @@ function updateBeatEnvelope(dt) {
     beatCurrentStrength = 0;
     beatGateOpen = false;
     if (body.classList.contains('beat-live')) {
-      body.style.setProperty('--beat-strength', '0');
+      setBodyBeatStrength(body, '0');
       body.classList.remove('beat-live');
       setBeatPhase(null);
     }
@@ -2258,7 +2241,7 @@ function updateBeatEnvelope(dt) {
   if (Math.abs(diff) <= 0.004 && beatTargetStrength === 0) {
     beatCurrentStrength = 0;
     if (body.classList.contains('beat-live')) {
-      body.style.setProperty('--beat-strength', '0');
+      setBodyBeatStrength(body, '0');
       body.classList.remove('beat-live');
       setBeatPhase(null);
     }
@@ -2270,7 +2253,7 @@ function updateBeatEnvelope(dt) {
   const tauMs = diff > 0 ? 1400 : 850;
   const alpha = Math.min(1, clampedMs / tauMs);
   beatCurrentStrength += diff * alpha;
-  body.style.setProperty('--beat-strength', Math.max(0, beatCurrentStrength).toFixed(3));
+  setBodyBeatStrength(body, Math.max(0, beatCurrentStrength).toFixed(3));
   return Math.abs(diff) < 0.004;
 }
 
@@ -2280,7 +2263,7 @@ function updateBeatLive(ms) {
     beatTargetStrength = 0;
     beatCurrentStrength = 0;
     beatGateOpen = false;
-    body.style.setProperty('--beat-strength', '0');
+    setBodyBeatStrength(body, '0');
     if (body.classList.contains('beat-live')) body.classList.remove('beat-live');
     setBeatPhase(null);
     return;
@@ -2304,7 +2287,7 @@ function updateBeatLive(ms) {
       // Start at 0 strength so frame 1 of .beat-live has zero jump;
       // updateBeatEnvelope() swells --beat-strength in smoothly.
       beatCurrentStrength = 0;
-      body.style.setProperty('--beat-strength', '0');
+      setBodyBeatStrength(body, '0');
       alignBeatToGrid(ms);
       body.classList.add('beat-live');
     }
@@ -2359,6 +2342,11 @@ function setChromaOffset(px) {
   }
 }
 
+let lastBeatScaleStr = '';
+let lastLampBeatSpringStr = '';
+let cachedBeatStageEls = null;
+let cachedArtLightEls = null;
+
 function updateBeatSprings(dt) {
   const clampedDt = Math.min(0.045, (dt || 16.6) / 1000);
   if (clampedDt <= 0) return true;
@@ -2386,15 +2374,34 @@ function updateBeatSprings(dt) {
     setChromaOffset(0);
   }
 
-  // Publish spring scale and lamp glow to CSS variables
+  // Scope --beat-scale and --lamp-beat-spring directly onto .tilt-stage / .art-light
+  // (instead of :root) and skip writes when formatted values are unchanged.
   const scaleMult = (sliderBeat / 100) * 0.9;
   const artScale = (sliderArt / 100);
   const currentScale = 1 + (beatSpringPos * 0.020 + subSpringPos * 0.006) * scaleMult * artScale;
   const lampSpring = (beatSpringPos * 0.25 + subSpringPos * 0.08) * scaleMult * artScale;
 
-  const root = document.documentElement;
-  root.style.setProperty('--beat-scale', currentScale.toFixed(4));
-  root.style.setProperty('--lamp-beat-spring', lampSpring.toFixed(3));
+  const scaleStr = currentScale.toFixed(4);
+  if (scaleStr !== lastBeatScaleStr) {
+    lastBeatScaleStr = scaleStr;
+    if (!cachedBeatStageEls || cachedBeatStageEls.length === 0) {
+      cachedBeatStageEls = document.querySelectorAll('.tilt-stage');
+    }
+    for (let i = 0; i < cachedBeatStageEls.length; i++) {
+      cachedBeatStageEls[i].style.setProperty('--beat-scale', scaleStr);
+    }
+  }
+
+  const lampStr = lampSpring.toFixed(3);
+  if (lampStr !== lastLampBeatSpringStr) {
+    lastLampBeatSpringStr = lampStr;
+    if (!cachedArtLightEls || cachedArtLightEls.length === 0) {
+      cachedArtLightEls = document.querySelectorAll('.art-light');
+    }
+    for (let i = 0; i < cachedArtLightEls.length; i++) {
+      cachedArtLightEls[i].style.setProperty('--lamp-beat-spring', lampStr);
+    }
+  }
 
   const settled = Math.abs(beatSpringPos) < 0.001 && Math.abs(beatSpringVel) < 0.004 &&
                   Math.abs(subSpringPos) < 0.001 && Math.abs(subSpringVel) < 0.004;
@@ -2553,10 +2560,15 @@ function momentAt(ms) {
   return (ms >= moment.ms && ms <= moment.endMs) ? moment : null;
 }
 
+let lastMomentStrengthStr = '';
+
 function releaseMomentGrade() {
   const body = document.body;
   body.classList.remove('moment-live', 'moment-attack');
-  body.style.removeProperty('--moment-strength');
+  if (lastMomentStrengthStr !== '') {
+    lastMomentStrengthStr = '';
+    body.style.removeProperty('--moment-strength');
+  }
   momentLast = null;
 }
 
@@ -2599,7 +2611,11 @@ function updateMoment(ms) {
     }
   }
   const depth = (sliderMoments / 100) * 0.70;
-  body.style.setProperty('--moment-strength', (moment.strength * depth).toFixed(2));
+  const momentStr = (moment.strength * depth).toFixed(2);
+  if (momentStr !== lastMomentStrengthStr) {
+    lastMomentStrengthStr = momentStr;
+    body.style.setProperty('--moment-strength', momentStr);
+  }
   body.classList.toggle('moment-attack', moment.kind === 'drop');
   body.classList.add('moment-live');
 }
@@ -2748,6 +2764,16 @@ class AirParticlePool {
 // 3: 8-Point Celestial Cross Star (major cardinal diffraction rays with diagonal micro-glints)
 
 const _airSpriteCache = new Map();
+function clearAirSpriteCache() {
+  if (_airSpriteCache.size === 0) return;
+  for (const canvas of _airSpriteCache.values()) {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+  _airSpriteCache.clear();
+}
 function _getAirSpriteCanvas(kind, r, g, b) {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
   const qr = r & 0xf8;
@@ -3075,6 +3101,9 @@ class AirParticlePipeline {
     this.coverPixelGrid = null;
     this.setupDone = false;
     this.resizeObserver = null;
+    this.lastRenderAt = 0;
+    this._accumDt = 0;
+    this._renderedPausedFrame = false;
   }
 
   init() {
@@ -3119,9 +3148,10 @@ class AirParticlePipeline {
 
     this.width = newW;
     this.height = newH;
-    this.dpr = Math.min(2.0, window.devicePixelRatio || 1);
-    this.canvas.width = Math.round(newW * this.dpr);
-    this.canvas.height = Math.round(newH * this.dpr);
+    // Cap fx-canvas DPR at 1.0: particles are soft/blurred and do not need 2x backing RAM.
+    this.dpr = 1;
+    this.canvas.width = Math.round(newW);
+    this.canvas.height = Math.round(newH);
 
     const p = this.pool;
     if (oldW > 0 && oldH > 0 && p.count > 0 && (Math.abs(oldW - newW) > 2 || Math.abs(oldH - newH) > 2)) {
@@ -3453,6 +3483,10 @@ class AirParticlePipeline {
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
         this.pool.clear();
       }
+      clearAirSpriteCache();
+      this._accumDt = 0;
+      this.lastRenderAt = 0;
+      this._renderedPausedFrame = false;
       return;
     }
 
@@ -3466,10 +3500,26 @@ class AirParticlePipeline {
       if (this.width <= 0 || this.height <= 0) return;
     }
 
+    // Pause particle redraws when playback is paused (after rendering a settled frame).
+    if (!isPlaying) {
+      if (this._renderedPausedFrame) return;
+      this._renderedPausedFrame = true;
+    } else {
+      this._renderedPausedFrame = false;
+    }
+
+    // Throttle fx-canvas updates/redraws to ~30fps.
+    this._accumDt += (dt || 16.6);
+    if (isPlaying && this.lastRenderAt > 0 && (now - this.lastRenderAt) < 32) {
+      return;
+    }
+    this.lastRenderAt = now;
+    const clampedDt = Math.min(50, this._accumDt || dt || 16.6);
+    this._accumDt = 0;
+
     const ctx = this.ctx;
     const p = this.pool;
     const targetCount = sliderParticles;
-    const clampedDt = Math.min(50, dt || 16.6);
 
     let stasisSpeedMult = 1.0;
     if (window.customizationModules && window.customizationModules.stasis) {
@@ -3495,6 +3545,8 @@ class AirParticlePipeline {
       const custType = custVisuals.options ? custVisuals.options.particleType : 'motes';
 
       if (custType === 'none') {
+        if (this.pool.count > 0) this.pool.clear();
+        clearAirSpriteCache();
         ctx.restore();
         return;
       }
@@ -3969,8 +4021,7 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
   const isSpicyLyrics = (
     provider === 'spicy_lyrics' ||
     provider === 'spicy' ||
-    provider === 'community' ||
-    Boolean(maker || uploader)
+    provider === 'community'
   );
 
   const isSameUser = Boolean(
@@ -3996,7 +4047,8 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
       makerItem.className = 'lyrics-credit-item';
       const uname = formatCreditUsername(maker.username || maker.id);
       const mUrl = maker.url || (maker.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(maker.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(maker.username)));
-      makerItem.innerHTML = `Made by <a class="lyrics-credit-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+      const rolePrefix = isSameUser ? 'Made &amp; uploaded by' : 'Made by';
+      makerItem.innerHTML = `${rolePrefix} <a class="lyrics-credit-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
       rowEl.appendChild(makerItem);
     }
 
@@ -4080,6 +4132,16 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
     provSpan.className = 'lyrics-credit-provider';
     provSpan.textContent = 'Unknown';
     rowEl.appendChild(provSpan);
+
+    const dot = document.createElement('span');
+    dot.className = 'lyrics-credit-dot';
+    dot.textContent = '·';
+    rowEl.appendChild(dot);
+
+    const descSpan = document.createElement('span');
+    descSpan.className = 'lyrics-credit-desc';
+    descSpan.textContent = 'Source unknown';
+    rowEl.appendChild(descSpan);
   } else {
     const provSpan = document.createElement('span');
     provSpan.className = 'lyrics-credit-provider';
@@ -4114,8 +4176,7 @@ function renderCornerAttribution() {
   const isSpicyLyrics = (
     provider === 'spicy_lyrics' ||
     provider === 'spicy' ||
-    provider === 'community' ||
-    Boolean(maker || uploader)
+    provider === 'community'
   );
 
   const isSameUser = Boolean(
@@ -4249,7 +4310,10 @@ window.setDiagnostics = function(diag) {
 const RESOLVE_LABELS = {
   'no-key': 'Spicy skipped \u00b7 no API key',
   'no-track-id': 'no Spotify track id found',
-  'no-lyrics': 'Spicy has no lyrics for this track'
+  'no-lyrics': 'Spicy has no lyrics for this track',
+  'key-sdk-only': 'Spicy key requires browser SDK / approval',
+  'key-not-approved': 'Spicy key / app not approved',
+  'key-refused': 'Spicy key rejected or disabled'
 };
 
 function renderDiagnostics() {
@@ -5751,7 +5815,127 @@ window.addEventListener('wheel', (e) => {
 // The low-res GSMTC thumbnail arrives instantly; a hi-res version is resolved
 // in a background task and upgrades both without blocking the lyrics.
 // =========================================================
-let currentCoverLayer = null;
+
+function cleanupCoverLayer(el) {
+  if (!el) return;
+  try {
+    if (el.style) el.style.backgroundImage = 'none';
+    if (el.tagName === 'CANVAS') {
+      el.width = 0;
+      el.height = 0;
+    }
+    if (typeof el.remove === 'function') el.remove();
+  } catch (e) {}
+}
+
+function bakeCoverArtCanvas(canvas, image) {
+  if (!canvas || !image || typeof canvas.getContext !== 'function') return;
+  if (canvas.width !== COVER_BAKE_SIZE) canvas.width = COVER_BAKE_SIZE;
+  if (canvas.height !== COVER_BAKE_SIZE) canvas.height = COVER_BAKE_SIZE;
+  const ctx = canvas.getContext('2d', { willReadFrequently: sliderBgPosterize > 0 });
+  if (!ctx) return;
+
+  // Prepare padded scratch canvas so Gaussian blur near edges samples clamped border colors,
+  // avoiding dark edge erosion without any oversized CSS inset layer.
+  const paddedSize = COVER_BAKE_SIZE + COVER_BAKE_PAD * 2;
+  if (!coverBakeScratch) {
+    coverBakeScratch = document.createElement('canvas');
+    coverBakeScratch.width = paddedSize;
+    coverBakeScratch.height = paddedSize;
+    coverBakeScratchCtx = coverBakeScratch.getContext('2d');
+  }
+  if (coverBakeScratchCtx) {
+    coverBakeScratchCtx.clearRect(0, 0, paddedSize, paddedSize);
+    coverBakeScratchCtx.drawImage(image, 0, 0, paddedSize, paddedSize);
+    coverBakeScratchCtx.drawImage(image, COVER_BAKE_PAD, COVER_BAKE_PAD, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
+  }
+
+  let blurPx = effectiveBgBlurPx;
+  const custBlurRaw = document.documentElement && document.documentElement.style
+    ? parseFloat(document.documentElement.style.getPropertyValue('--cust-bg-blur'))
+    : NaN;
+  if (Number.isFinite(custBlurRaw) && custBlurRaw >= 0 && sliderBgPosterize === 0) {
+    blurPx = custBlurRaw;
+  }
+  const blurRadius = Math.min(28, Math.max(0.5, blurPx * (COVER_BAKE_SIZE / 960)));
+  const brightness = Math.max(0.2, Math.min(1.5, (sliderBgDim || 74) / 100));
+  const contrast = Math.max(0.8, Math.min(2.0, (sliderBgContrast || 128) / 100));
+
+  ctx.save();
+  ctx.clearRect(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
+  if ('filter' in ctx) {
+    ctx.filter = `blur(${blurRadius.toFixed(2)}px) saturate(185%) brightness(${brightness.toFixed(2)}) contrast(${contrast.toFixed(2)})`;
+  }
+  if (coverBakeScratch) {
+    ctx.drawImage(
+      coverBakeScratch,
+      COVER_BAKE_PAD, COVER_BAKE_PAD, COVER_BAKE_SIZE, COVER_BAKE_SIZE,
+      0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE
+    );
+  } else {
+    ctx.drawImage(image, 0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
+  }
+  if ('filter' in ctx) ctx.filter = 'none';
+  ctx.restore();
+
+  // Optional offscreen posterization: discrete color quantization + optional anti-scintillation smooth
+  const pVal = Math.max(0, Math.min(100, parseInt(sliderBgPosterize, 10) || 0));
+  if (pVal > 0) {
+    const t = pVal / 100;
+    const steps = Math.max(3, Math.round(12 - t * 8));
+    const invSpan = 1 / (steps - 1);
+    const lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) {
+      const quantized = Math.round((v / 255) * (steps - 1)) * invSpan * 255;
+      lut[v] = Math.round(quantized * t + v * (1 - t));
+    }
+    try {
+      const imgData = ctx.getImageData(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = lut[d[i]];
+        d[i + 1] = lut[d[i + 1]];
+        d[i + 2] = lut[d[i + 2]];
+      }
+      ctx.putImageData(imgData, 0, 0);
+
+      if (!bgJitter) {
+        if (!coverBakeSmooth) {
+          coverBakeSmooth = document.createElement('canvas');
+          coverBakeSmooth.width = COVER_BAKE_SIZE;
+          coverBakeSmooth.height = COVER_BAKE_SIZE;
+          coverBakeSmoothCtx = coverBakeSmooth.getContext('2d');
+        }
+        if (coverBakeSmoothCtx) {
+          coverBakeSmoothCtx.clearRect(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
+          coverBakeSmoothCtx.drawImage(canvas, 0, 0);
+          ctx.save();
+          if ('filter' in ctx) {
+            ctx.filter = `blur(${(0.55 + 0.25 * t).toFixed(2)}px)`;
+          }
+          ctx.clearRect(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
+          ctx.drawImage(coverBakeSmooth, 0, 0);
+          if ('filter' in ctx) ctx.filter = 'none';
+          ctx.restore();
+        }
+      }
+    } catch (e) {
+      // Cross-origin tainted image without CORS headers skips pixel posterization gracefully.
+    }
+  }
+}
+
+function scheduleCoverRebake() {
+  if (!currentCoverLayer || !lastBakedCoverImage || currentCoverLayer.tagName !== 'CANVAS') return;
+  if (coverRebakeRaf !== null) return;
+  coverRebakeRaf = requestAnimationFrame(() => {
+    coverRebakeRaf = null;
+    if (currentCoverLayer && lastBakedCoverImage && currentCoverLayer.tagName === 'CANVAS') {
+      bakeCoverArtCanvas(currentCoverLayer, lastBakedCoverImage);
+    }
+  });
+}
+window.scheduleCoverRebake = scheduleCoverRebake;
 const trackArtEl = document.getElementById('track-art');
 
 const sideArtEl = document.getElementById('side-art');
@@ -6034,6 +6218,12 @@ window.setCoverArt = function(url, isHiRes) {
   if (!url) {
     ++headerArtToken;
     ++accentToken;
+    ++coverLayerToken;
+    lastBakedCoverImage = null;
+    if (coverRebakeRaf !== null) {
+      cancelAnimationFrame(coverRebakeRaf);
+      coverRebakeRaf = null;
+    }
     window._coverPixelGrid = null;
     if (window.airPipeline) {
       window.airPipeline.setCoverPixelGrid(null);
@@ -6049,7 +6239,7 @@ window.setCoverArt = function(url, isHiRes) {
       const el = currentCoverLayer;
       currentCoverLayer = null;
       el.classList.remove('active');
-      setTimeout(() => el.remove(), 1600);
+      setTimeout(() => cleanupCoverLayer(el), 1600);
     }
     if (trackArtEl) trackArtEl.classList.remove('visible');
     if (sideArtEl) sideArtEl.classList.remove('visible');
@@ -6067,24 +6257,39 @@ window.setCoverArt = function(url, isHiRes) {
 
   if (!backdrop) return;
 
-  const layer = document.createElement('div');
-  layer.className = 'cover-art-blur';
-  // JSON.stringify, not bare interpolation: the URL comes from a third-party
-  // artwork lookup (iTunes/Deezer), and a quote or a paren in it would break out
-  // of the url("...") and let whatever follows be read as more CSS. Quoting it
-  // escapes the string instead of ending it.
-  layer.style.backgroundImage = `url(${JSON.stringify(url)})`;
-  backdrop.insertBefore(layer, backdrop.firstChild);
+  const token = ++coverLayerToken;
+  const img = new Image();
+  let triedWithoutCors = false;
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    if (token !== coverLayerToken) return;
+    lastBakedCoverImage = img;
+    const layer = document.createElement('canvas');
+    layer.className = 'cover-art-blur';
+    layer.width = COVER_BAKE_SIZE;
+    layer.height = COVER_BAKE_SIZE;
+    bakeCoverArtCanvas(layer, img);
+    backdrop.insertBefore(layer, backdrop.firstChild);
 
-  // Double rAF so the initial (0 opacity) frame paints before we fade in.
-  requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add('active')));
+    // Double rAF so the initial (0 opacity) frame paints before we fade in.
+    requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add('active')));
 
-  const previous = currentCoverLayer;
-  currentCoverLayer = layer;
-  if (previous) {
-    previous.classList.remove('active');
-    setTimeout(() => previous.remove(), 1600);
-  }
+    const previous = currentCoverLayer;
+    currentCoverLayer = layer;
+    if (previous) {
+      previous.classList.remove('active');
+      setTimeout(() => cleanupCoverLayer(previous), 1600);
+    }
+  };
+  img.onerror = () => {
+    if (token !== coverLayerToken) return;
+    if (!triedWithoutCors) {
+      triedWithoutCors = true;
+      img.removeAttribute('crossorigin');
+      img.src = url;
+    }
+  };
+  img.src = url;
 };
 
 // ---------- Revamped Quick Controls Style Bar ----------
@@ -7087,6 +7292,33 @@ function scrollToActiveCluster(indices) {
   const lastLine = lyricDom[indices[indices.length - 1]];
   if (!firstLine || !lastLine || !firstLine.element || !lastLine.element) return;
 
+  // Read layout geometry BEFORE mutating scroll cascade classes/animations to avoid forced synchronous reflow.
+  const isVerticalCol = (typeof document !== 'undefined') &&
+    (document.documentElement.getAttribute('data-orientation') === 'vertical-column');
+  if (isVerticalCol) {
+    const clusterLeft = firstLine.element.offsetLeft;
+    const clusterRight = lastLine.element.offsetLeft + lastLine.element.clientWidth;
+    const clusterCenterX = (clusterLeft + clusterRight) / 2;
+    targetScrollY = Math.max(0, clusterCenterX - (container.clientWidth / 2));
+  } else if (typeof container.getBoundingClientRect === 'function' && typeof firstLine.element.getBoundingClientRect === 'function') {
+    const cRect = container.getBoundingClientRect();
+    const fRect = firstLine.element.getBoundingClientRect();
+    const lRect = lastLine.element.getBoundingClientRect();
+    if (cRect.height > 0 && fRect.height > 0) {
+      const clusterCenter = (fRect.top + lRect.bottom) / 2;
+      const cCenter = cRect.top + (cRect.height / 2);
+      targetScrollY = Math.max(0, container.scrollTop + (clusterCenter - cCenter));
+    } else {
+      const clusterTop = firstLine.element.offsetTop;
+      const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
+      targetScrollY = Math.max(0, ((clusterTop + clusterBottom) / 2) - (container.clientHeight / 2));
+    }
+  } else {
+    const clusterTop = firstLine.element.offsetTop;
+    const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
+    targetScrollY = Math.max(0, ((clusterTop + clusterBottom) / 2) - (container.clientHeight / 2));
+  }
+
   const primaryIdx = indices[0];
   if (primaryIdx !== activeScrollLineIdx) {
     activeScrollLineIdx = primaryIdx;
@@ -7095,36 +7327,6 @@ function scrollToActiveCluster(indices) {
     }
   }
 
-  const isVerticalCol = (typeof document !== 'undefined') &&
-    (document.documentElement.getAttribute('data-orientation') === 'vertical-column');
-  if (isVerticalCol) {
-    const clusterLeft = firstLine.element.offsetLeft;
-    const clusterRight = lastLine.element.offsetLeft + lastLine.element.clientWidth;
-    const clusterCenterX = (clusterLeft + clusterRight) / 2;
-    targetScrollY = Math.max(0, clusterCenterX - (container.clientWidth / 2));
-    wakeRenderLoop();
-    return;
-  }
-
-  // Calculate target scroll using relative client bounding rects for sub-pixel centering precision
-  if (typeof container.getBoundingClientRect === 'function' && typeof firstLine.element.getBoundingClientRect === 'function') {
-    const cRect = container.getBoundingClientRect();
-    const fRect = firstLine.element.getBoundingClientRect();
-    const lRect = lastLine.element.getBoundingClientRect();
-    if (cRect.height > 0 && fRect.height > 0) {
-      const clusterCenter = (fRect.top + lRect.bottom) / 2;
-      const cCenter = cRect.top + (cRect.height / 2);
-      targetScrollY = Math.max(0, container.scrollTop + (clusterCenter - cCenter));
-      wakeRenderLoop();
-      return;
-    }
-  }
-
-  const clusterTop = firstLine.element.offsetTop;
-  const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
-  const clusterCenter = (clusterTop + clusterBottom) / 2;
-
-  targetScrollY = Math.max(0, clusterCenter - (container.clientHeight / 2));
   wakeRenderLoop();
 }
 
@@ -7133,18 +7335,23 @@ function updateLineDepthOfField(activeIndices) {
   if (!lyricDom || lyricDom.length === 0) return;
 
   if (window.customizationModules && window.customizationModules.typography) {
+    // Read active lyric rect BEFORE applyDepthOfField() mutates classes/tabIndex/transform.
+    let activeEl = null;
+    let activeRect = null;
+    if (window.customizationModules.reactive && activeIndices) {
+      const primaryIdx = Array.isArray(activeIndices) ? activeIndices[0] : activeIndices;
+      if (primaryIdx !== undefined && lyricDom[primaryIdx]) {
+        activeEl = lyricDom[primaryIdx].element;
+        if (activeEl && window.customizationModules.visuals && typeof activeEl.getBoundingClientRect === 'function') {
+          activeRect = activeEl.getBoundingClientRect();
+        }
+      }
+    }
     if (window.customizationModules.typography.applyDepthOfField(lyricDom, activeIndices)) {
-      if (window.customizationModules.reactive && activeIndices) {
-        const primaryIdx = Array.isArray(activeIndices) ? activeIndices[0] : activeIndices;
-        if (primaryIdx !== undefined && lyricDom[primaryIdx]) {
-          const el = lyricDom[primaryIdx].element;
-          window.customizationModules.reactive.setActiveLyricElement(el);
-          if (window.customizationModules.visuals && typeof el.getBoundingClientRect === 'function') {
-            const rect = el.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              window.customizationModules.visuals.setActiveLyricPosition(rect.left + rect.width / 2, rect.top + rect.height / 2);
-            }
-          }
+      if (activeEl && window.customizationModules.reactive) {
+        window.customizationModules.reactive.setActiveLyricElement(activeEl);
+        if (activeRect && activeRect.width > 0 && activeRect.height > 0 && window.customizationModules.visuals) {
+          window.customizationModules.visuals.setActiveLyricPosition(activeRect.left + activeRect.width / 2, activeRect.top + activeRect.height / 2);
         }
       }
       return;
@@ -7221,6 +7428,10 @@ function updateLineDepthOfField(activeIndices) {
 
 let lastFrameDeltaMs = 16.6;
 function tick() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    renderLoopActive = false;
+    return;
+  }
   const now = performance.now();
   const delta = now - lastTick;
   lastTick = now;
@@ -7333,9 +7544,16 @@ function reportRenderLoopError(err) {
 // Idempotent: safe to call from any event path, as often as it likes.
 function wakeRenderLoop() {
   if (renderLoopActive) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
   renderLoopActive = true;
   lastTick = performance.now();
   requestAnimationFrame(tick);
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) wakeRenderLoop();
+  });
 }
 
 // The loop starts active; wakeRenderLoop() keeps every later wake-up correct.
@@ -7503,15 +7721,21 @@ function setCharFill(sylDom, idx, frac) {
   if (!hc) return;
   const safe = Number.isFinite(frac) ? frac : 0;
   const f = Math.max(0, Math.min(1, safe));
+  const fills = sylDom.charFills || (sylDom.charFills = []);
+  const prev = fills[idx];
   if (f >= 1) {
-    if (hc.classList.contains('letter-fill')) {
+    if (prev !== 1 || hc.classList.contains('letter-fill')) {
       hc.classList.remove('letter-fill');
       hc.style.removeProperty('--lfill');
+      fills[idx] = 1;
     }
     return;
   }
-  hc.classList.add('letter-fill');
-  hc.style.setProperty('--lfill', `${(f * 100).toFixed(2)}%`);
+  if (prev === undefined || (f === 0 && prev !== 0) || Math.abs(f - prev) >= 0.005) {
+    hc.classList.add('letter-fill');
+    hc.style.setProperty('--lfill', `${(f * 100).toFixed(2)}%`);
+    fills[idx] = f;
+  }
 }
 
 // =========================================================
@@ -8147,6 +8371,17 @@ function pickVariant(lDom, sylDom, sIdx) {
 // =========================================================
 // Traveling Sine Wave Vibrato Engine
 // =========================================================
+const _sylMotionCtx = {
+  e: 0,
+  e0: 0,
+  p: 0.5,
+  t: 0,
+  d: 250,
+  k: 0,
+  n: 1,
+  parity: 0
+};
+
 function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null) {
   if (sylDom.state !== state) {
     sylDom.element.classList.remove('future', 'singing', 'passed');
@@ -8185,8 +8420,11 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
   if (fillPct !== null) {
     // --fill is a unitless 0..1 fraction; the CSS mask does the padding math.
     const fill = Math.max(0, Math.min(1, fillPct / 100));
-    // Skip redundant writes: each one invalidates the mask and forces a repaint.
-    if (sylDom.fill !== fill) {
+    const prevFill = sylDom.fill;
+    // Quantize intermediate writes (< 0.005 delta) while preserving exact 0 and 1 endpoints.
+    if (prevFill === undefined ||
+        ((fill === 0 || fill === 1) && prevFill !== fill) ||
+        Math.abs(fill - prevFill) >= 0.005) {
       sylDom.highlightEl.style.setProperty('--fill', fill.toFixed(4));
       sylDom.fill = fill;
     }
@@ -8242,19 +8480,16 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     const t = (typeof ms === 'number') ? ms : performance.now();
     const p = progress !== null ? progress : 0.5;
 
-    // Amplitude is tied to duration so quick syllables stay crisp instead of
-    // jittering, and faded by `envelope` so a variant eases in and out instead
-    // of snapping on at full strength when the timestamp hits.
-    const ctx = {
-      e: envelope * Math.min(1, dur / 520),
-      e0: envelope,
-      p: p,
-      t: t,
-      d: dur,
-      k: 0,
-      n: sylDom.numChars || 1,
-      parity: sylDom.parity || 0
-    };
+    // Reuse hoisted _sylMotionCtx to eliminate per-frame object allocations.
+    const ctx = _sylMotionCtx;
+    ctx.e = envelope * Math.min(1, dur / 520);
+    ctx.e0 = envelope;
+    ctx.p = p;
+    ctx.t = t;
+    ctx.d = dur;
+    ctx.k = 0;
+    ctx.n = sylDom.numChars || 1;
+    ctx.parity = sylDom.parity || 0;
 
     // The style dial scales every variant uniformly, and the section drive
     // nudges it with the song's envelope, so the pools never have to know about
@@ -8913,6 +9148,8 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     cachedIntroDotsEl = dotsEl;
     cachedIntroDotsDisplay = '';
 
+    ensureLyricsDelegation(container);
+
     lyricDom = lyrics.map((line, lIdx) => {
       const lineDiv = document.createElement('div');
       lineDiv.className = 'line'
@@ -8926,50 +9163,7 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
       // transport. updateLineDepthOfField sets the active line back to 0.
       lineDiv.tabIndex = -1;
       lineDiv.setAttribute('role', 'button');
-      const activateLine = (e) => {
-        e.stopPropagation();
-        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
-        e.preventDefault();
-        const targetSeekMs = Math.max(0, line.startTimeMs - latencyOffsetMs);
-        glideUntilMs = 0;
-        playheadMs = targetSeekMs;
-        renderMs = targetSeekMs;
-        targetDriftMs = 0;
-        anchorPosMs = targetSeekMs;
-        anchorWallMs = performance.now();
-        // Open the guard window: bridge readings for the next ~900 ms are
-        // pre-seek echoes of the old position, not corrections.
-        lastUserSeekAt = performance.now();
-        userScrolledRecently = false;
-        lastDisplayedSecond = -1;
-        lastSideFillSecond = -1;
-        lastArtFillSecond = -1;
-        resetAllLines();
-        activeLineIdx = lIdx;
-        lastActiveSig = String(lIdx);
-        updateLineDepthOfField([lIdx]);
-        scrollToActiveCluster([lIdx]);
-        updateTimer(targetSeekMs);
-        renderProgress(targetSeekMs + latencyOffsetMs);
-        wakeRenderLoop();
-        if (window.pywebview && window.pywebview.api) {
-          window.pywebview.api.seek_position(targetSeekMs);
-        }
-      };
-      // Only the words are a seek target. A line is a full-width block with
-      // generous leading plus a 28px margin, so most of its box has no glyphs on
-      // it — and seeking from a click in that empty band is what made the space
-      // right below the track-details strip feel like it belonged to the lyrics
-      // (the card's leading sat over the first line's blank top). Anything that
-      // is not inside a word group, or the translation line, is not a seek.
-      lineDiv.onclick = (e) => {
-        if (line.isStatic) return;
-        const target = e.target;
-        const onWord = !!(target && target.closest && target.closest('.word-group, .line-secondary'));
-        if (!onWord) return;
-        activateLine.call(lineDiv, e);
-      };
-      lineDiv.onkeydown = activateLine;
+      lineDiv.setAttribute('data-line-idx', String(lIdx));
 
       const wordsDom = line.words.map((w, wIdx) => {
         const wordSpan = document.createElement('span');
@@ -9144,6 +9338,99 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
       container.appendChild(box);
       fadeInView();
     }
+  }
+};
+
+function activateLineByIndex(lIdx) {
+  const line = lyrics[lIdx];
+  if (!line) return;
+  const targetSeekMs = Math.max(0, line.startTimeMs - latencyOffsetMs);
+  glideUntilMs = 0;
+  playheadMs = targetSeekMs;
+  renderMs = targetSeekMs;
+  targetDriftMs = 0;
+  anchorPosMs = targetSeekMs;
+  anchorWallMs = performance.now();
+  // Open the guard window: bridge readings for the next ~900 ms are
+  // pre-seek echoes of the old position, not corrections.
+  lastUserSeekAt = performance.now();
+  userScrolledRecently = false;
+  lastDisplayedSecond = -1;
+  lastSideFillSecond = -1;
+  lastArtFillSecond = -1;
+  resetAllLines();
+  activeLineIdx = lIdx;
+  lastActiveSig = String(lIdx);
+  scrollToActiveCluster([lIdx]);
+  updateLineDepthOfField([lIdx]);
+  updateTimer(targetSeekMs);
+  renderProgress(targetSeekMs + latencyOffsetMs);
+  wakeRenderLoop();
+  if (window.pywebview && window.pywebview.api) {
+    window.pywebview.api.seek_position(targetSeekMs);
+  }
+}
+
+function ensureLyricsDelegation(targetContainer) {
+  if (!targetContainer || targetContainer._lyricsDelegationBound) return;
+  if (typeof targetContainer.addEventListener !== 'function') return;
+  targetContainer._lyricsDelegationBound = true;
+
+  // Only the words are a seek target. A line is a full-width block with
+  // generous leading plus a 28px margin, so most of its box has no glyphs on
+  // it. Delegating on #lyrics-container avoids 3 closures per line.
+  targetContainer.addEventListener('click', (e) => {
+    const target = e.target;
+    const lineEl = target && target.closest ? target.closest('.line') : null;
+    if (!lineEl) return;
+    const rawIdx = typeof lineEl.getAttribute === 'function' ? lineEl.getAttribute('data-line-idx') : null;
+    const lIdx = rawIdx !== null ? parseInt(rawIdx, 10) : NaN;
+    const line = Number.isFinite(lIdx) ? lyrics[lIdx] : null;
+    if (!line || line.isStatic) return;
+    const onWord = !!(target.closest && target.closest('.word-group, .line-secondary'));
+    if (!onWord) return;
+    e.stopPropagation();
+    e.preventDefault();
+    activateLineByIndex(lIdx);
+  });
+
+  targetContainer.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const target = e.target;
+    const lineEl = target && target.closest ? target.closest('.line') : null;
+    if (!lineEl) return;
+    const rawIdx = typeof lineEl.getAttribute === 'function' ? lineEl.getAttribute('data-line-idx') : null;
+    const lIdx = rawIdx !== null ? parseInt(rawIdx, 10) : NaN;
+    const line = Number.isFinite(lIdx) ? lyrics[lIdx] : null;
+    if (!line) return;
+    e.stopPropagation();
+    e.preventDefault();
+    activateLineByIndex(lIdx);
+  });
+}
+
+window.applyTrackBundle = function(bundle) {
+  if (!bundle || typeof bundle !== 'object') return;
+  window.loadLyrics(
+    bundle.lines,
+    bundle.title,
+    bundle.artist,
+    bundle.source,
+    bundle.elapsedMs,
+    bundle.trackKey,
+    bundle.savedOffset,
+    bundle.beatPlan,
+    bundle.offsetIsDefault,
+    bundle.attribution
+  );
+  if (bundle.attribution !== undefined && typeof window.setAttribution === 'function') {
+    window.setAttribution(bundle.attribution);
+  }
+  if (bundle.diagnostics !== undefined && typeof window.setDiagnostics === 'function') {
+    window.setDiagnostics(bundle.diagnostics);
+  }
+  if (bundle.playing !== undefined && typeof window.setPlaybackState === 'function') {
+    window.setPlaybackState(Boolean(bundle.playing));
   }
 };
 
@@ -9361,8 +9648,8 @@ function renderProgress(ms) {
       resetAllLines();
       lastActiveSig = "-1";
       activeLineIdx = -1;
-      updateLineDepthOfField([]);
       scrollToActiveCluster([0]);
+      updateLineDepthOfField([]);
     }
     lastRenderEnd = 0;
     return;
@@ -9408,9 +9695,9 @@ function renderProgress(ms) {
     if (activeChanged) {
       lastActiveSig = sig;
       activeLineIdx = currentActiveIndices[0];
-      updateLineDepthOfField(currentActiveIndices);
       // Background vocals never steal the scroll anchor while a lead line is active.
       scrollToActiveCluster(leadActiveIndices.length > 0 ? leadActiveIndices : currentActiveIndices);
+      updateLineDepthOfField(currentActiveIndices);
     }
     if (activeChanged || lastPartingLine !== activeLineIdx) {
       // Clear previous parting line & its neighbours when moving to a new active line
@@ -10736,6 +11023,99 @@ window.toggleQuickAddProfileInput = function(e) {
   }
 };
 
+function activateLineByIndex(lIdx) {
+  const line = lyrics[lIdx];
+  if (!line) return;
+  const targetSeekMs = Math.max(0, line.startTimeMs - latencyOffsetMs);
+  glideUntilMs = 0;
+  playheadMs = targetSeekMs;
+  renderMs = targetSeekMs;
+  targetDriftMs = 0;
+  anchorPosMs = targetSeekMs;
+  anchorWallMs = performance.now();
+  // Open the guard window: bridge readings for the next ~900 ms are
+  // pre-seek echoes of the old position, not corrections.
+  lastUserSeekAt = performance.now();
+  userScrolledRecently = false;
+  lastDisplayedSecond = -1;
+  lastSideFillSecond = -1;
+  lastArtFillSecond = -1;
+  resetAllLines();
+  activeLineIdx = lIdx;
+  lastActiveSig = String(lIdx);
+  scrollToActiveCluster([lIdx]);
+  updateLineDepthOfField([lIdx]);
+  updateTimer(targetSeekMs);
+  renderProgress(targetSeekMs + latencyOffsetMs);
+  wakeRenderLoop();
+  if (window.pywebview && window.pywebview.api) {
+    window.pywebview.api.seek_position(targetSeekMs);
+  }
+}
+
+function ensureLyricsDelegation(targetContainer) {
+  if (!targetContainer || targetContainer._lyricsDelegationBound) return;
+  if (typeof targetContainer.addEventListener !== 'function') return;
+  targetContainer._lyricsDelegationBound = true;
+
+  // Only the words are a seek target. A line is a full-width block with
+  // generous leading plus a 28px margin, so most of its box has no glyphs on
+  // it. Delegating on #lyrics-container avoids 3 closures per line.
+  targetContainer.addEventListener('click', (e) => {
+    const target = e.target;
+    const lineEl = target && target.closest ? target.closest('.line') : null;
+    if (!lineEl) return;
+    const rawIdx = typeof lineEl.getAttribute === 'function' ? lineEl.getAttribute('data-line-idx') : null;
+    const lIdx = rawIdx !== null ? parseInt(rawIdx, 10) : NaN;
+    const line = Number.isFinite(lIdx) ? lyrics[lIdx] : null;
+    if (!line || line.isStatic) return;
+    const onWord = !!(target.closest && target.closest('.word-group, .line-secondary'));
+    if (!onWord) return;
+    e.stopPropagation();
+    e.preventDefault();
+    activateLineByIndex(lIdx);
+  });
+
+  targetContainer.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const target = e.target;
+    const lineEl = target && target.closest ? target.closest('.line') : null;
+    if (!lineEl) return;
+    const rawIdx = typeof lineEl.getAttribute === 'function' ? lineEl.getAttribute('data-line-idx') : null;
+    const lIdx = rawIdx !== null ? parseInt(rawIdx, 10) : NaN;
+    const line = Number.isFinite(lIdx) ? lyrics[lIdx] : null;
+    if (!line) return;
+    e.stopPropagation();
+    e.preventDefault();
+    activateLineByIndex(lIdx);
+  });
+}
+
+window.applyTrackBundle = function(bundle) {
+  if (!bundle || typeof bundle !== 'object') return;
+  window.loadLyrics(
+    bundle.lines,
+    bundle.title,
+    bundle.artist,
+    bundle.source,
+    bundle.elapsedMs,
+    bundle.trackKey,
+    bundle.savedOffset,
+    bundle.beatPlan,
+    bundle.offsetIsDefault,
+    bundle.attribution
+  );
+  if (bundle.attribution !== undefined && typeof window.setAttribution === 'function') {
+    window.setAttribution(bundle.attribution);
+  }
+  if (bundle.diagnostics !== undefined && typeof window.setDiagnostics === 'function') {
+    window.setDiagnostics(bundle.diagnostics);
+  }
+  if (bundle.playing !== undefined && typeof window.setPlaybackState === 'function') {
+    window.setPlaybackState(Boolean(bundle.playing));
+  }
+};
+
 window.onQuickAddKeyDown = function(e) {
   if (e.key === 'Enter') {
     e.preventDefault();
@@ -10768,6 +11148,99 @@ window.promptNewProfile = function() {
       input.value = '';
       input.focus();
     }
+  }
+};
+
+function activateLineByIndex(lIdx) {
+  const line = lyrics[lIdx];
+  if (!line) return;
+  const targetSeekMs = Math.max(0, line.startTimeMs - latencyOffsetMs);
+  glideUntilMs = 0;
+  playheadMs = targetSeekMs;
+  renderMs = targetSeekMs;
+  targetDriftMs = 0;
+  anchorPosMs = targetSeekMs;
+  anchorWallMs = performance.now();
+  // Open the guard window: bridge readings for the next ~900 ms are
+  // pre-seek echoes of the old position, not corrections.
+  lastUserSeekAt = performance.now();
+  userScrolledRecently = false;
+  lastDisplayedSecond = -1;
+  lastSideFillSecond = -1;
+  lastArtFillSecond = -1;
+  resetAllLines();
+  activeLineIdx = lIdx;
+  lastActiveSig = String(lIdx);
+  scrollToActiveCluster([lIdx]);
+  updateLineDepthOfField([lIdx]);
+  updateTimer(targetSeekMs);
+  renderProgress(targetSeekMs + latencyOffsetMs);
+  wakeRenderLoop();
+  if (window.pywebview && window.pywebview.api) {
+    window.pywebview.api.seek_position(targetSeekMs);
+  }
+}
+
+function ensureLyricsDelegation(targetContainer) {
+  if (!targetContainer || targetContainer._lyricsDelegationBound) return;
+  if (typeof targetContainer.addEventListener !== 'function') return;
+  targetContainer._lyricsDelegationBound = true;
+
+  // Only the words are a seek target. A line is a full-width block with
+  // generous leading plus a 28px margin, so most of its box has no glyphs on
+  // it. Delegating on #lyrics-container avoids 3 closures per line.
+  targetContainer.addEventListener('click', (e) => {
+    const target = e.target;
+    const lineEl = target && target.closest ? target.closest('.line') : null;
+    if (!lineEl) return;
+    const rawIdx = typeof lineEl.getAttribute === 'function' ? lineEl.getAttribute('data-line-idx') : null;
+    const lIdx = rawIdx !== null ? parseInt(rawIdx, 10) : NaN;
+    const line = Number.isFinite(lIdx) ? lyrics[lIdx] : null;
+    if (!line || line.isStatic) return;
+    const onWord = !!(target.closest && target.closest('.word-group, .line-secondary'));
+    if (!onWord) return;
+    e.stopPropagation();
+    e.preventDefault();
+    activateLineByIndex(lIdx);
+  });
+
+  targetContainer.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const target = e.target;
+    const lineEl = target && target.closest ? target.closest('.line') : null;
+    if (!lineEl) return;
+    const rawIdx = typeof lineEl.getAttribute === 'function' ? lineEl.getAttribute('data-line-idx') : null;
+    const lIdx = rawIdx !== null ? parseInt(rawIdx, 10) : NaN;
+    const line = Number.isFinite(lIdx) ? lyrics[lIdx] : null;
+    if (!line) return;
+    e.stopPropagation();
+    e.preventDefault();
+    activateLineByIndex(lIdx);
+  });
+}
+
+window.applyTrackBundle = function(bundle) {
+  if (!bundle || typeof bundle !== 'object') return;
+  window.loadLyrics(
+    bundle.lines,
+    bundle.title,
+    bundle.artist,
+    bundle.source,
+    bundle.elapsedMs,
+    bundle.trackKey,
+    bundle.savedOffset,
+    bundle.beatPlan,
+    bundle.offsetIsDefault,
+    bundle.attribution
+  );
+  if (bundle.attribution !== undefined && typeof window.setAttribution === 'function') {
+    window.setAttribution(bundle.attribution);
+  }
+  if (bundle.diagnostics !== undefined && typeof window.setDiagnostics === 'function') {
+    window.setDiagnostics(bundle.diagnostics);
+  }
+  if (bundle.playing !== undefined && typeof window.setPlaybackState === 'function') {
+    window.setPlaybackState(Boolean(bundle.playing));
   }
 };
 

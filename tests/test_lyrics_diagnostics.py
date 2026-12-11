@@ -622,9 +622,80 @@ class AttributionTest(unittest.TestCase):
             self.assertIsNotNone(attr["uploader"])
             self.assertEqual(attr["uploader"]["username"], "uploader_one")
             self.assertEqual(attr["uploader"]["url"], "https://spicylyrics.org/uid/u1")
+
+            # 4. Non-community / unknown sources must never attach UploadAttribution
+            apple_body = dict(sample_body, source="apple_music", UploadAttribution={
+                "Maker": {"id": "m1", "username": "maker_one"},
+                "Uploader": {"id": "u1", "username": "uploader_one"},
+            })
+            L.http_get = lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: {"Body": apple_body})
+            _, _, apple_attr = L.fetch_spicy_with_id("test_id")
+            self.assertEqual(apple_attr["provider"], "apple_music")
+            self.assertIsNone(apple_attr["maker"])
+            self.assertIsNone(apple_attr["uploader"])
+
+            unk_body = dict(sample_body, source="", UploadAttribution={
+                "Maker": {"id": "m1", "username": "maker_one"},
+            })
+            L.http_get = lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: {"Body": unk_body})
+            _, _, unk_attr = L.fetch_spicy_with_id("test_id")
+            self.assertEqual(unk_attr["provider"], "unknown")
+            self.assertIsNone(unk_attr["maker"])
+            self.assertIsNone(unk_attr["uploader"])
         finally:
             L.get_spicy_api_key = orig_key
             L.http_get = orig_get
+
+    def test_403_policy_codes_map_to_specific_resolve_notes(self):
+        import core.lyrics as L
+        from types import SimpleNamespace
+
+        orig = (
+            L.TTML_LIBRARY,
+            L.CACHE.get_lyrics,
+            L.CACHE.set_lyrics,
+            L.fetch_lrclib,
+            L.resolve_spotify_track_id,
+            L.get_spicy_api_key,
+            L.http_get,
+        )
+        L.TTML_LIBRARY = SimpleNamespace(resolve=lambda *a, **k: None)
+        L.CACHE.get_lyrics = lambda *a, **k: None
+        L.CACHE.set_lyrics = lambda *a, **k: None
+        L.fetch_lrclib = lambda *a, **k: [{"text": "line", "startTimeMs": 1, "endTimeMs": 2, "words": []}]
+        L.resolve_spotify_track_id = lambda *a, **k: "tid_123"
+        L.get_spicy_api_key = lambda: "sl_pk_policy_test"
+
+        try:
+            for code, expected_note in (
+                ("sdk_only", "key-sdk-only"),
+                ("approved_only", "key-not-approved"),
+                ("not_approved", "key-not-approved"),
+                ("key_refused", "key-refused"),
+            ):
+                L.http_get = lambda *a, _c=code, **k: SimpleNamespace(
+                    status_code=403,
+                    json=lambda: {"Body": {"error": _c, "message": "Denied"}},
+                )
+                _, source, _, diag = L.fetch_lyrics("Song", "Artist", 200_000)
+                self.assertEqual(source, "LRCLIB")
+                self.assertEqual(diag["resolve"], expected_note)
+
+            # A subsequent 404 clears the prior auth rejection state
+            L.http_get = lambda *a, **k: SimpleNamespace(status_code=404, json=lambda: {})
+            _, _, _, diag_404 = L.fetch_lyrics("Song", "Artist", 200_000)
+            self.assertEqual(diag_404["resolve"], "no-lyrics")
+        finally:
+            L._set_last_auth_reject("", None)
+            (
+                L.TTML_LIBRARY,
+                L.CACHE.get_lyrics,
+                L.CACHE.set_lyrics,
+                L.fetch_lrclib,
+                L.resolve_spotify_track_id,
+                L.get_spicy_api_key,
+                L.http_get,
+            ) = orig
 
     def test_rate_limit_and_503_retry_after_backoff(self):
         import core.lyrics as L

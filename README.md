@@ -10,11 +10,12 @@ Bring an Apple Music-style, beautifully animated karaoke lyric experience to wha
 
 [![CI](https://github.com/GZomeMain/paprika-lyrics/actions/workflows/ci.yml/badge.svg)](https://github.com/GZomeMain/paprika-lyrics/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/GZomeMain/paprika-lyrics?color=purple&label=Release)](https://github.com/GZomeMain/paprika-lyrics/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/GZomeMain/paprika-lyrics/total?color=purple&label=Downloads)](https://github.com/GZomeMain/paprika-lyrics/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%20%E2%80%93%203.13-blue.svg)](https://www.python.org/)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements)
 
-[**⬇️ Download Latest Release (v0.3.3)**](https://github.com/GZomeMain/paprika-lyrics/releases/latest) · [Quick Start](#-quick-start) · [Features](#-features) · [Supported Players](#-supported-players) · [Controls](#️-controls--shortcuts) · [Architecture & Specs](#-architecture--under-the-hood)
+[**⬇️ Download Latest Release (v0.3.5)**](https://github.com/GZomeMain/paprika-lyrics/releases/latest) · [Quick Start](#-quick-start) · [Features](#-features) · [Supported Players](#-supported-players) · [Controls](#️-controls--shortcuts) · [Architecture & Specs](#-architecture--under-the-hood)
 
 <br>
 
@@ -82,9 +83,9 @@ Prebuilt binaries for 64-bit Windows are published under [**Releases**](https://
 > **Windows SmartScreen Note:** Because releases are open-source and unsigned, Windows Defender SmartScreen might show a protective prompt on first run (*"Windows protected your PC"*). Click **More info → Run anyway** to launch.
 
 > [!WARNING]
-> **Spicy Lyrics API Notice:**
-> Syllable-level (word-by-word) lyrics from the Spicy Lyrics provider require a **publishable client key** (`sl_pk_...`) configured in **Settings (<kbd>Ctrl</kbd> + <kbd>,</kbd>) → Lyrics** or via your `.env` (`SPICY_API_KEY`). Secret keys (`sl_sk_...`) are strictly rejected in desktop clients per Spicy Lyrics Developer Terms.
-> To get your client key without creating a developer application, add **Paprika Lyrics** from the [**Spicy Lyrics App Catalog**](https://developers.spicylyrics.org/catalog). *(In the meantime or without a key, Paprika works out-of-the-box using line-synced lyrics via LRCLIB, and supports custom syllable-synced `.ttml` files placed in the `ttml/` folder).*
+> **Spicy Lyrics API Notice (Updated 2026-12-07):**
+> Syllable-level (word-by-word) lyrics from the Spicy Lyrics provider require an approved **publishable key** (`sl_pk_...`) configured in **Settings (<kbd>Ctrl</kbd> + <kbd>,</kbd>) → Lyrics** or via your `.env` (`SPICY_API_KEY`). Secret keys (`sl_sk_...`) are strictly rejected in desktop clients per [Spicy Lyrics Developer Terms](https://developers.spicylyrics.org/terms).
+> Spicy Lyrics is closing its App Catalog / app templates and moving to invitation-only approved apps and the browser-only Client SDK (`@spicylyrics/client-sdk`). See [Moving to the SDK](https://developers.spicylyrics.org/docs/moving-to-the-sdk) and [developers.spicylyrics.org](https://developers.spicylyrics.org) for status and approval details. *(Without an approved key, Paprika works out-of-the-box using line-synced lyrics via LRCLIB and supports custom syllable-synced `.ttml` files placed in the `ttml/` folder).*
 
 ---
 
@@ -201,7 +202,7 @@ python -m PyInstaller PaprikaLyrics.spec --noconfirm
 PL_ONEFILE=1 python -m PyInstaller PaprikaLyrics.spec --noconfirm --distpath dist-onefile
 ```
 
-> **Automated GitHub Releases:** Tagging a commit (e.g. `git tag v0.3.3 && git push origin v0.3.3`) automatically triggers GitHub Actions to run the full test suite, compile both distribution packages, and publish them to Releases.
+> **Automated GitHub Releases:** Tagging a commit (e.g. `git tag v0.3.5 && git push origin v0.3.5`) automatically triggers GitHub Actions to run the full test suite, compile both distribution packages, and publish them to Releases.
 
 </details>
 
@@ -211,7 +212,7 @@ PL_ONEFILE=1 python -m PyInstaller PaprikaLyrics.spec --noconfirm --distpath dis
 
 | Issue | Cause & Recommended Resolution |
 | :--- | :--- |
-| **Lyrics show line-by-line rather than word-by-word** | Word-by-word (syllable-level) lyrics require a Spicy Lyrics API key (or a local file in `ttml/`). Because public API applications are currently still under review, Paprika automatically and smoothly falls back to line-synced lyrics from LRCLIB. |
+| **Lyrics show line-by-line rather than word-by-word** | Word-by-word (syllable-level) lyrics require an approved Spicy Lyrics API key (or a local file in `ttml/`). Spicy Lyrics is transitioning its App Catalog to invitation-approved apps and the browser Client SDK, so without an approved key Paprika automatically falls back to line-synced lyrics from LRCLIB. |
 | **Lyrics are slightly ahead or behind the audio** | Press <kbd>Ctrl</kbd> + <kbd>[</kbd> or <kbd>Ctrl</kbd> + <kbd>]</kbd> to nudge timing in ±50ms steps. Paprika remembers your exact adjustment for that song forever. |
 | **Cannot click, drag, or interact with the window** | The overlay is in Click-Through mode. Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> to restore mouse focus. |
 | **Timeline counter shows `--:--`** | Some web browsers or players do not report duration until playback begins. As soon as you hit play, the total time will appear. |
@@ -222,9 +223,9 @@ PL_ONEFILE=1 python -m PyInstaller PaprikaLyrics.spec --noconfirm --distpath dis
 
 ## 🤝 Community & Credits
 
-Paprika Lyrics is made possible thanks to wonderful open-source tools and community APIs:
+Paprika Lyrics is an **unofficial, independent** open-source Windows client and is not affiliated with, endorsed, or supported by Spicy Lyrics. It is made possible thanks to open-source tools and community APIs:
 
-- **[Spicy Lyrics API](https://developers.spicylyrics.org)** — Syllable-synced TTML payloads and rich lyrics database.
+- **[Spicy Lyrics API](https://developers.spicylyrics.org)** — Syllable-synced TTML payloads ([Terms of Service](https://developers.spicylyrics.org/terms) · [Privacy Policy](https://developers.spicylyrics.org/privacy)). Paprika follows Spicy Lyrics' attribution rules (Section 6), caching 30-day expiration cap (Section 7), and no-export/no-redistribution rules (Section 5).
 - **[LRCLIB](https://lrclib.net/)** — Free, open community-sourced lyrics archive.
 - **[pywebview](https://pywebview.flowrl.com/)** — Lightweight native WebView2 windowing container.
 - **[WinRT / winsdk](https://github.com/pywinrt/python-winsdk)** — Native Windows System Media Transport Controls bindings.

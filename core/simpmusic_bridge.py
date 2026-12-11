@@ -298,26 +298,26 @@ class SimpMusicBridge:
                 except Exception:
                     beat_plan = None
 
-                lines_json = json.dumps(lines)
                 attr_dict = diagnostics.get("attribution") or {}
-                attr_json = json.dumps(attr_dict)
+                bundle_json = json.dumps({
+                    "lines": lines,
+                    "title": title,
+                    "artist": artist,
+                    "source": source,
+                    "elapsedMs": live_pos,
+                    "trackKey": track_key,
+                    "savedOffset": saved_offset,
+                    "beatPlan": beat_plan,
+                    "offsetIsDefault": stored_offset is None,
+                    "attribution": attr_dict,
+                    "diagnostics": diagnostics,
+                    "playing": bool(live_playing),
+                })
 
                 self._push_js(
-                    f"window.loadLyrics("
-                    f"{lines_json}, "
-                    f"{json.dumps(title)}, "
-                    f"{json.dumps(artist)}, "
-                    f"{json.dumps(source)}, "
-                    f"{live_pos}, "
-                    f"{json.dumps(track_key)}, "
-                    f"{saved_offset}, "
-                    f"{json.dumps(beat_plan)}, "
-                    f"{json.dumps(stored_offset is None)});\n"
+                    f"window.applyTrackBundle({bundle_json});\n"
+                    f"window.syncPlayhead({live_pos}, 'snap');\n"
                 )
-                self._push_js(f"window.setAttribution({attr_json});\n")
-                self._push_js(f"window.setDiagnostics({json.dumps(diagnostics)});\n")
-                self._push_js(f"window.setPlaybackState({str(live_playing).lower()});\n")
-                self._push_js(f"window.syncPlayhead({live_pos}, 'snap');\n")
 
             threading.Thread(target=_async_resolve, daemon=True).start()
 

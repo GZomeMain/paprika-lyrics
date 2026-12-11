@@ -34,19 +34,19 @@ console.log('PASS: Posterize effect is switched OFF by default across HTML, JS s
 // --- 2. Seamless Blur-to-Posterize Transition Pipeline ---
 console.log('\n--- 2. Seamless Blur-to-Posterize Transition Pipeline ---');
 
-// Assert SVG filter has feGaussianBlur and feComposite arithmetic
-assert(html.includes('id="posterize-smooth"'), 'FAIL: #posterize-smooth feGaussianBlur missing in SVG filter');
-assert(html.includes('id="posterize-composite"'), 'FAIL: #posterize-composite feComposite missing in SVG filter');
-assert(html.includes('operator="arithmetic"'), 'FAIL: #posterize-composite must use arithmetic operator for cross-fading');
+// Assert live #vfx-posterize SVG filter is removed and replaced by offscreen 256x256 canvas baking
+assert(!html.includes('id="vfx-posterize"'), 'FAIL: live #vfx-posterize SVG filter must be removed to eliminate full-screen GPU filter passes');
+assert(!css.includes('url(#vfx-posterize)'), 'FAIL: .cover-art-blur must not apply live url(#vfx-posterize) in CSS');
+assert(js.includes('const COVER_BAKE_SIZE = 256;'), 'FAIL: offscreen COVER_BAKE_SIZE = 256 missing in app.js');
+assert(js.includes('function bakeCoverArtCanvas'), 'FAIL: bakeCoverArtCanvas function missing in app.js');
 
-// Assert JS modulates effective blur and blend factors
+// Assert JS modulates effective blur and triggers offscreen rebaking
 assert(js.includes('function applyEffectiveBgBlur'), 'FAIL: applyEffectiveBgBlur function missing');
-assert(js.includes('blend.setAttribute(\'k2\', k2)'), 'FAIL: applyPosterizeFilter must update k2 blend factor');
-assert(js.includes('blend.setAttribute(\'k3\', k3)'), 'FAIL: applyPosterizeFilter must update k3 blend factor');
+assert(js.includes('scheduleCoverRebake()'), 'FAIL: applyPosterizeFilter must schedule offscreen cover rebake');
 
 // Assert animation function exists for smooth style switching
 assert(js.includes('function animatePosterizeTransition'), 'FAIL: animatePosterizeTransition function missing');
-console.log('PASS: Continuous transition pipeline dynamically interpolates blur, quantization steps, and arithmetic blend');
+console.log('PASS: Offscreen 256x256 blur & quantization pipeline dynamically interpolates blur, steps, and blend without live SVG filter passes');
 
 
 // --- 3. Edge Vibration as a Separate Option ---
@@ -60,18 +60,17 @@ assert(html.includes('onclick="toggleBgJitter()"'), 'FAIL: toggleBgJitter onclic
 // Assert JS manages bgJitter state and toggling
 assert(js.includes('function toggleBgJitter'), 'FAIL: toggleBgJitter function missing in app.js');
 assert(js.includes("Settings.get('bgJitter', 'off') === 'on'"), "FAIL: bgJitter must default to 'off'");
-assert(js.includes('if (bgJitter)'), 'FAIL: applyPosterizeFilter must inspect bgJitter setting');
-assert(js.includes("smooth.setAttribute('stdDeviation', '0')"), 'FAIL: When bgJitter is on, smooth stdDeviation must be 0 for raw discrete edge chatter');
-console.log('PASS: Edge vibration is a separate dedicated toggle defaulting to Off with raw discrete chatter on activation');
+assert(js.includes('if (!bgJitter)'), 'FAIL: bakeCoverArtCanvas must inspect !bgJitter setting to gate anti-scintillation smoothing');
+console.log('PASS: Edge vibration is a separate dedicated toggle defaulting to Off with raw discrete quantization on activation');
 
 
 // --- 4. Hardware Anti-Scintillation & GPU Layer Promotion ---
 console.log('\n--- 4. Hardware Anti-Scintillation & GPU Layer Promotion ---');
 
-// Assert CSS provides hardware layer hints to eliminate sub-pixel vibration
+// Assert CSS provides hardware layer hints and compositor-only opacity transitions
 assert(css.includes('backface-visibility: hidden;'), 'FAIL: .cover-art-blur must have backface-visibility: hidden');
 assert(css.includes('transform: translateZ(0);'), 'FAIL: .cover-art-blur must have transform: translateZ(0) GPU layer hint');
-assert(css.includes('transition: opacity 1.4s ease, filter 0.35s cubic-bezier'), 'FAIL: .cover-art-blur must declare smooth filter transition');
-console.log('PASS: CSS hardware layer hints and filter transition curves eliminate temporal aliasing');
+assert(css.includes('transition: opacity 1.4s ease;'), 'FAIL: .cover-art-blur must use compositor-only opacity transition');
+console.log('PASS: CSS hardware layer hints and compositor-only opacity transitions eliminate GPU filter invalidation');
 
 console.log('\n>>> ALL POSTERIZE TRANSITION & JITTER TESTS PASSED! <<<');

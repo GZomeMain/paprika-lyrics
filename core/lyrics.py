@@ -15,8 +15,64 @@ ASYNC_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 _API_KEY_WARNED = False
 _SPICY_COOLDOWN_LOCK = threading.Lock()
 _SPICY_COOLDOWN_UNTIL = 0.0
+_LAST_AUTH_REJECT: tuple[str, str] | None = None
 _MAX_RETRY_AFTER_S = 300.0
 _DEFAULT_RETRY_AFTER_S = 10.0
+
+_SPICY_AUTH_CODE_MAP = {
+    "sdk_only": (
+        "key-sdk-only",
+        "Client keys now require the browser SDK on /v1; desktop access requires developer approval (hi@spicylyrics.org).",
+    ),
+    "approved_only": (
+        "key-not-approved",
+        "This app or key is not approved under Spicy Lyrics' approved-apps policy.",
+    ),
+    "not_approved": (
+        "key-not-approved",
+        "This app or key is not yet approved on Spicy Lyrics.",
+    ),
+    "wrong_app_type": (
+        "key-refused",
+        "This key's application type cannot call /v1 directly.",
+    ),
+    "origin_not_allowed": (
+        "key-refused",
+        "This origin is not in the application's allowed sites list.",
+    ),
+    "endpoint_disabled": (
+        "key-refused",
+        "This endpoint is not enabled for your Spicy Lyrics account.",
+    ),
+    "missing_scope": (
+        "key-refused",
+        "This key does not have permission to read lyrics.",
+    ),
+}
+
+
+def classify_spicy_auth_error(status_code: int, err_code: str = "", err_msg: str = "") -> tuple[str, str]:
+    """Maps Spicy Lyrics 401/403 API error codes to (resolve_note, user_hint)."""
+    code_norm = (err_code or "").strip().lower()
+    if code_norm in _SPICY_AUTH_CODE_MAP:
+        return _SPICY_AUTH_CODE_MAP[code_norm]
+    return "key-refused", ""
+
+
+def _set_last_auth_reject(api_key: str, resolve_note: str | None) -> None:
+    global _LAST_AUTH_REJECT
+    with _SPICY_COOLDOWN_LOCK:
+        if api_key and resolve_note:
+            _LAST_AUTH_REJECT = (api_key, resolve_note)
+        else:
+            _LAST_AUTH_REJECT = None
+
+
+def _get_last_auth_reject(api_key: str) -> str:
+    with _SPICY_COOLDOWN_LOCK:
+        if _LAST_AUTH_REJECT and _LAST_AUTH_REJECT[0] == api_key:
+            return _LAST_AUTH_REJECT[1]
+        return ""
 
 
 def _parse_retry_after(res) -> float:
@@ -278,6 +334,7 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                 debug_log("Spicy payload failed to parse:", exc)
                 return [], None, None
             if lines:
+                _set_last_auth_reject(api_key, None)
                 raw_src = body.get("source")
                 if raw_src is None:
                     raw_src = body.get("Source")
@@ -311,15 +368,18 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                     if isinstance(w, (str, int, float)) and str(w).strip()
                 ] if isinstance(songwriters_raw, list) else []
 
-                upload_attrib = (
-                    body.get("UploadAttribution") or body.get("uploadAttribution") or
-                    body.get("upload_attribution") or {}
-                )
-                if not isinstance(upload_attrib, dict):
-                    upload_attrib = {}
-
-                maker = _clean_user_credit(upload_attrib.get("Maker") or upload_attrib.get("maker"))
-                uploader = _clean_user_credit(upload_attrib.get("Uploader") or upload_attrib.get("uploader"))
+                # Section 6 & Sync Sources: UploadAttribution only applies to community
+                # syncs (`spicy_lyrics`). Absent/ignored for commercial or unknown sources.
+                maker = None
+                uploader = None
+                if provider_id == "community":
+                    upload_attrib = (
+                        body.get("UploadAttribution") or body.get("uploadAttribution") or
+                        body.get("upload_attribution") or {}
+                    )
+                    if isinstance(upload_attrib, dict):
+                        maker = _clean_user_credit(upload_attrib.get("Maker") or upload_attrib.get("maker"))
+                        uploader = _clean_user_credit(upload_attrib.get("Uploader") or upload_attrib.get("uploader"))
 
                 attribution = {
                     "provider": provider_id,
@@ -333,6 +393,7 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                 print(f"   ✨ Loaded {len(lines)} lines with {syl_count} exact syllables! ({raw_src_clean})")
                 return lines, source_label, attribution
         elif res is not None and res.status_code == 404:
+            _set_last_auth_reject(api_key, None)
             print(f"   ℹ️ Spicy Lyrics has no synced syllables for Spotify ID {track_id} (HTTP 404).")
         elif res is not None and res.status_code in (429, 503):
             retry_s = _parse_retry_after(res)
@@ -341,10 +402,17 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                 _SPICY_COOLDOWN_UNTIL = max(_SPICY_COOLDOWN_UNTIL, time.monotonic() + retry_s)
             detail = f" ({err_code}: {err_msg})" if err_code else ""
             print(f"   ⚠️ Spicy Lyrics unavailable/rate-limited (HTTP {res.status_code}{detail}); backing off {retry_s:.0f}s.")
-        elif res is not None and res.status_code in (400, 401, 403):
+        elif res is not None and res.status_code in (401, 403):
+            err_code, err_msg = _extract_spicy_error(res)
+            resolve_note, hint = classify_spicy_auth_error(res.status_code, err_code, err_msg)
+            _set_last_auth_reject(api_key, resolve_note)
+            detail = f" ({err_code}: {err_msg})" if err_code and err_msg else (f" ({err_code or err_msg})" if (err_code or err_msg) else "")
+            hint_suffix = f" {hint}" if hint else " Check SPICY_API_KEY."
+            print(f"   ⚠️ Spicy Lyrics rejected request (HTTP {res.status_code}{detail}).{hint_suffix}")
+        elif res is not None and res.status_code == 400:
             err_code, err_msg = _extract_spicy_error(res)
             detail = f" ({err_code}: {err_msg})" if err_code else ""
-            print(f"   ⚠️ Spicy Lyrics rejected request (HTTP {res.status_code}{detail}). Check SPICY_API_KEY.")
+            print(f"   ⚠️ Spicy Lyrics bad request (HTTP 400{detail}).")
     return [], None, None
 
 
@@ -571,12 +639,13 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
     # like "this song has no syllables".
     resolve_note = ""
     if not lines:
-        if not get_spicy_api_key():
+        active_key = get_spicy_api_key()
+        if not active_key:
             resolve_note = "no-key"
         elif not track_id:
             resolve_note = "no-track-id"
         else:
-            resolve_note = "no-lyrics"
+            resolve_note = _get_last_auth_reject(active_key) or "no-lyrics"
 
     if lines:
             syl_count = _count_syllables(lines)
