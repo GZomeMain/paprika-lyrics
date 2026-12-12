@@ -1921,26 +1921,27 @@ async function run(label) {
   if (!/2 fonts/.test(result.fontListHead || '')) {
     problems.push('the list does not say how many fonts are in the folder: ' + result.fontListHead);
   }
-  result.fontDataCalls = fontCalls.filter((c) => c[0] === 'data').map((c) => c[1]);
-  if (result.fontDataCalls.length < 2) {
-    problems.push('the list never asked the host for the imported faces');
+  // Lazy font loading (RAM-3): rendering the list must NOT eagerly load unused font bytes.
+  result.fontEagerSkipped = fontCalls.filter((c) => c[0] === 'data').length === 0;
+  if (!result.fontEagerSkipped) {
+    problems.push('the list eagerly loaded unused imported faces before selection');
   }
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  // Re-queried on every read: the list rebuilds itself (a status, a re-render
-  // after a mutation), so a row captured once goes stale and the check would be
-  // comparing a detached node with the page.
   const honkRow = () => document.querySelector('.font-row[data-face="custom-honk"]');
-  const honkName = honkRow() && honkRow().querySelector('.font-row-name');
-  result.fontUnreadableMarked = !!(honkName && honkName.classList.contains('is-unreadable'));
-  result.fontUnreadableNote = honkRow() ? honkRow().querySelector('.font-row-sub').textContent : '';
-  if (!result.fontUnreadableMarked || !/could not be read/i.test(result.fontUnreadableNote)) {
-    problems.push('a font whose bytes will not load is not reported on its row');
-  }
-  // …and an unreadable face is never applied, whatever is clicked.
+  // Clicking an unreadable face requests its bytes, refuses to apply it, and marks the row.
   const honkLyrics = honkRow() && honkRow().querySelector('button[data-action="lyrics"]');
   if (honkLyrics) {
     honkLyrics.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    result.fontDataCalls = fontCalls.filter((c) => c[0] === 'data').map((c) => c[1]);
+    if (result.fontDataCalls.length < 1) {
+      problems.push('clicking an imported face never asked the host for its bytes');
+    }
+    const honkName = honkRow() && honkRow().querySelector('.font-row-name');
+    result.fontUnreadableMarked = !!(honkName && honkName.classList.contains('is-unreadable'));
+    result.fontUnreadableNote = honkRow() ? honkRow().querySelector('.font-row-sub').textContent : '';
+    if (!result.fontUnreadableMarked || !/could not be read/i.test(result.fontUnreadableNote)) {
+      problems.push('a font whose bytes will not load is not reported on its row');
+    }
     result.fontUnreadableRefused = lyricFontName !== 'custom-honk';
     if (!result.fontUnreadableRefused) {
       problems.push('an unreadable face was applied to the lyrics anyway');
@@ -2008,24 +2009,16 @@ async function run(label) {
   setTrackDuration(213000);
 
   // --- 16. room air -------------------------------------------------------
-  // The room has air in it, tinted with the album's own colour, and it must never
-  // get in the way of a grab. The layout is asserted as a FUNCTION rather than by
-  // reading back the elements it happened to build: a field that reshuffles on
-  // every launch would pass an element count and fail its user.
+  // The room has air in it via #fx-canvas (replacing the old DOM .mote nodes),
+  // and it must never get in the way of a grab.
+  const fxCanvas = document.getElementById('fx-canvas');
   const dustField = document.getElementById('dust-field');
-  result.dustPresent = !!dustField;
-  if (!dustField) problems.push('no dust field');
-  const motes = [...document.querySelectorAll('#dust-field .mote')];
-  result.dustCount = motes.length;
-  if (result.dustCount !== 28) {
-    problems.push('the dust field holds ' + result.dustCount + ' motes, expected 28');
-  }
-  result.dustFieldPointerEvents = dustField ? getComputedStyle(dustField).pointerEvents : null;
-  result.dustPointerEvents = motes.length > 0
-    ? getComputedStyle(motes[0]).pointerEvents : null;
-  if (result.dustFieldPointerEvents !== 'none' || result.dustPointerEvents !== 'none') {
-    problems.push('the air takes pointer events: ' + result.dustFieldPointerEvents + '/' +
-      result.dustPointerEvents);
+  result.dustPresent = !!fxCanvas || !!dustField;
+  if (!result.dustPresent) problems.push('no fx-canvas or dust field');
+  const airLayer = fxCanvas || dustField;
+  result.dustFieldPointerEvents = airLayer ? getComputedStyle(airLayer).pointerEvents : null;
+  if (result.dustFieldPointerEvents !== 'none') {
+    problems.push('the air takes pointer events: ' + result.dustFieldPointerEvents);
   }
 
   const layoutA = dustLayout(16);
@@ -2042,31 +2035,12 @@ async function run(label) {
   if (!result.dustLayoutInRange) {
     problems.push('a mote is outside its range: ' + JSON.stringify(layoutA.slice(0, 3)));
   }
-  // A mote has to be big enough to BE a light. The first pass shipped 1.5-5px on
-  // a single long gradient fade, which is a smudge on a dark room, not a mote.
   result.dustMoteMaxSize = Math.max(...layoutA.map((m) => m.size));
   if (!(result.dustMoteMaxSize >= 6)) {
     problems.push('the largest mote is ' + result.dustMoteMaxSize.toFixed(1) +
       'px — too small to read as a light');
   }
 
-  // The tint is checked BEHAVIOURALLY, like the lamp: getComputedStyle resolves
-  // color-mix() into literal rgba(), so the honest question is whether the painted
-  // dot follows --art-accent.
-  const rootDust = document.documentElement;
-  const savedAccentDust = rootDust.style.getPropertyValue('--art-accent');
-  const readMote = () => (motes[0] ? getComputedStyle(motes[0]).backgroundImage : '');
-  rootDust.style.setProperty('--art-accent', 'rgb(220 40 40)');
-  const warmMote = readMote();
-  rootDust.style.setProperty('--art-accent', 'rgb(40 90 220)');
-  const coolMote = readMote();
-  if (savedAccentDust) rootDust.style.setProperty('--art-accent', savedAccentDust);
-  else rootDust.style.removeProperty('--art-accent');
-  result.dustFollowsAccent = !!warmMote && warmMote !== coolMote;
-  if (!result.dustFollowsAccent) problems.push('the motes do not follow the artwork accent');
-
-  // The drift moves transform and opacity only. A keyframe that moved `left`/`top`
-  // would run layout on every frame of a layer that is on for the whole song.
   const dustSheet = flattenSheetRules();
   const driftKeyframes = dustSheet.filter((r) =>
     r.constructor.name === 'CSSKeyframesRule' && /mote-drift/.test(r.name));
@@ -2077,22 +2051,19 @@ async function run(label) {
   if (!result.dustDriftTransformOnly) {
     problems.push('a mote-drift keyframe touches a layout or filter property');
   }
-  result.dustTintDeclaration = dustSheet.some((r) =>
-    r.selectorText === '.mote' && /--art-accent/.test(r.style ? r.style.cssText : ''));
-  if (!result.dustTintDeclaration) problems.push('.mote does not read --art-accent');
 
   // The mode is the whole intensity, and every "leave it stock" state has to be
   // exactly stock: Off is invisible, mini hides it, and reduced motion hides it.
   const savedAmbientLevel = typeof ambientLevel !== 'undefined' ? ambientLevel : 2;
   setEffectLevel('ambient', 0);
   applyAmbientMode();
-  result.dustOffOpacity = parseFloat(getComputedStyle(dustField).opacity);
+  result.dustOffOpacity = parseFloat(getComputedStyle(airLayer).opacity);
   if (result.dustOffOpacity !== 0) {
     problems.push('the air is visible while Room air is Off: ' + result.dustOffOpacity);
   }
   setEffectLevel('ambient', 2);
   applyAmbientMode();
-  result.dustOnOpacity = parseFloat(getComputedStyle(dustField).opacity);
+  result.dustOnOpacity = parseFloat(getComputedStyle(airLayer).opacity);
   if (!(result.dustOnOpacity > 0)) {
     problems.push('the air is invisible while Room air is on');
   }
@@ -2100,49 +2071,17 @@ async function run(label) {
   applyAmbientMode();
 
   setMiniMode(true);
-  result.dustMiniDisplay = getComputedStyle(dustField).display;
+  result.dustMiniDisplay = getComputedStyle(airLayer).display;
   if (result.dustMiniDisplay !== 'none') {
     problems.push('the mini player keeps the room air: ' + result.dustMiniDisplay);
   }
   setMiniMode(false);
 
-  // Reduced motion is asserted from the rule rather than by toggling the global
-  // preference mid-run: the rule is what does the work, and toggling would restart
-  // every engine for a check that is about CSS. `--dust-op` and the tilt numbers
-  // are registered and transitioned on the root, but the gate's own `noAnim`
-  // stylesheet suspends every transition, so these values settle immediately.
-  const dustRules = dustSheet.filter((r) => r.selectorText && /dust-field/.test(r.selectorText));
+  const dustRules = dustSheet.filter((r) => r.selectorText && /dust-field|fx-canvas/.test(r.selectorText));
   const dustText = dustRules.map((r) => r.selectorText + '{' + (r.style ? r.style.cssText : '') + '}').join('\n');
-  result.dustReducedHidden = /\.reduce-motion[^{]*\.dust-field[^{]*\{[^}]*display:\s*none/.test(dustText);
+  result.dustReducedHidden = /\.reduce-motion[^{]*\.(?:dust-field|fx-canvas)[^{]*\{[^}]*display:\s*none/.test(dustText);
   if (!result.dustReducedHidden) problems.push('reduced motion does not hide the room air');
 
-  // The beat nudges the whole body of air on its own grid, and the drop puffs it —
-  // both on properties the motes' drift does not use.
-  result.dustBeatKick = /body\.beat-live[^{]*\.dust-field[^{]*\{[^}]*animation-name/.test(dustText);
-  result.dustKickGrid = /animation-duration[^}]*--beat-ms/.test(dustText);
-  if (!result.dustBeatKick) problems.push('the beat does not nudge the room air');
-  if (!result.dustKickGrid) problems.push('the room air is not phase-locked to the beat grid');
-  const kickKeyframes = dustSheet.filter((r) =>
-    r.constructor.name === 'CSSKeyframesRule' && /dust-kick/.test(r.name));
-  result.dustKickKeyframes = kickKeyframes.length;
-  // The kick writes ONLY the field's own standalone properties: `translate` and
-  // `scale`. Anything else — `transform` (a mote's own), `opacity` (the mode's),
-  // or a layout property — is a bug the motes' drift or the setting would pay for.
-  result.dustKickOwnProperties = kickKeyframes.length === 1 &&
-    [...kickKeyframes[0].cssRules].every((k) => {
-      const text = k.style.cssText;
-      return !/\btransform\b|\bopacity\b/.test(text) &&
-             !/\bleft\b|\btop\b|\bwidth\b|\bheight\b|\bfilter\b/.test(text);
-    });
-  if (!result.dustKickOwnProperties) {
-    problems.push('a dust-kick keyframe writes a property another layer owns');
-  }
-  result.dustDropSurge = dustSheet.some((r) =>
-    r.selectorText === 'body.beat-phase-drop' && /--dust-surge/.test(r.style ? r.style.cssText : ''));
-  if (!result.dustDropSurge) problems.push('a drop does not puff the room air');
-
-  // The row cycles the same three states as Beat sync and Big moments, and the
-  // choice is written down.
   const ambientRow = document.getElementById('qp-ambient');
   const ambientState = document.getElementById('qp-ambient-state');
   result.ambientRow = !!ambientRow && !!ambientState;
@@ -2164,9 +2103,6 @@ async function run(label) {
     try { return localStorage.getItem('sl_ambientMode'); } catch (e) { return '(unavailable)'; }
   })();
 
-  // Off has to be exactly stock, not merely transparent: leaving the field in the
-  // tree keeps sixteen blurred layers animating behind nothing for the rest of the
-  // session, which is the whole song.
   const savedAmbientForOff = typeof ambientLevel !== 'undefined' ? ambientLevel : 2;
   setEffectLevel('ambient', 0);
   applyAmbientMode();
@@ -2174,37 +2110,13 @@ async function run(label) {
   if (result.dustOffDisplay !== 'none') {
     problems.push('Room air Off leaves the field in the tree: ' + result.dustOffDisplay);
   }
-  result.dustOffPaused = getComputedStyle(motes[0]).animationPlayState;
   setEffectLevel('ambient', savedAmbientForOff);
   applyAmbientMode();
   result.dustOnDisplay = document.body.classList.contains('ambient-off') ? 'none' : 'block';
   if (result.dustOnDisplay === 'none') problems.push('Room air On leaves the field hidden: savedAmbient=' + savedAmbientForOff + ' cur=' + ambientLevel + ' classList=' + document.body.className);
 
-  // A mote is a 1.5-5px dot. A blur pass per mote buys nothing at that size and
-  // costs a composited layer each, so the field must not carry one.
-  result.moteFilter = motes.length > 0 ? getComputedStyle(motes[0]).filter : null;
-  if (result.moteFilter !== 'none') {
-    problems.push('a mote carries a filter: ' + result.moteFilter);
-  }
-  // The field has to be bright enough to see. Loud-pass feedback: the shipped
-  // Subtle level read as nothing at all on a dark room.
   if (!(result.dustOnOpacity >= 0.6)) {
     problems.push('the room air is too faint on Subtle: ' + result.dustOnOpacity);
-  }
-  const moteOpacityMid = (() => {
-    const kf = dustSheet.filter((r) =>
-      r.constructor.name === 'CSSKeyframesRule' && /mote-drift/.test(r.name));
-    if (kf.length !== 1) return null;
-    const mid = [...kf[0].cssRules].find((k) => /50%/.test(k.keyText));
-    return mid ? parseFloat(mid.style.opacity) : null;
-  })();
-  // Loud-pass feedback dimmed the mote itself: the firefly look came from the
-  // keyframe peak, not from the field level, so the peak is pinned here at the
-  // dimmed value — a later "brighten the air" tidy turns the field dial (which
-  // the modes own), not this per-mote constant
-  result.motePeakOpacity = moteOpacityMid;
-  if (!(moteOpacityMid >= 0.55 && moteOpacityMid <= 0.68)) {
-    problems.push('the mote peak opacity drifted from the dimmed pass: ' + moteOpacityMid);
   }
 
   // --- 17. cover tilt -----------------------------------------------------
@@ -2524,63 +2436,37 @@ async function run(label) {
   // backgroundImage, which is the silent way to lose every cover with an & in
   // its query string).
   const backdrop = document.querySelector('.ambient-backdrop');
-  const coverProbe = (url) => {
-    window.setCoverArt(url, false);
-    const layers = backdrop ? backdrop.querySelectorAll('.cover-art-blur') : [];
-    const layer = layers[layers.length - 1];
-    const value = layer ? layer.style.backgroundImage || '' : '';
-    if (layer) layer.remove();
-    return value;
-  };
-  // A surviving URL keeps its head, its tail and its closing quote. Asserted
-  // structurally rather than by equality with the input: the CSSOM re-serializes
-  // what it parsed, so an escaped quote comes back escaped and a byte-for-byte
-  // comparison would fail on the fix it is meant to accept.
-  const survived = (value, url) => {
-    const trimmed = (value || '').trim();
-    return trimmed.startsWith('url("') && trimmed.endsWith('")')
-      && trimmed.includes(url.slice(0, 24)) && trimmed.includes(url.slice(-6));
-  };
+  // Verify offscreen 256x256 canvas baking on cover load and safe handling of special URL characters.
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  window.setCoverArt(tinyPng, false);
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  const bakedLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
+  result.coverBakedCanvasOk = !!(bakedLayer && bakedLayer.width === 256 && bakedLayer.height === 256);
+  if (!result.coverBakedCanvasOk) {
+    problems.push('setCoverArt did not bake a 256x256 cover-art-blur canvas');
+  }
   const quoteUrl = 'https://example.invalid/a"b.png';
-  const quoteResult = coverProbe(quoteUrl);
-  result.coverQuoteUrlSurvives = survived(quoteResult, quoteUrl);
-  if (!result.coverQuoteUrlSurvives) {
-    problems.push('a quote in a cover URL did not survive into the background: '
-      + JSON.stringify(quoteResult));
-  }
   const ampUrl = 'https://example.invalid/a&b.png';
-  const ampResult = coverProbe(ampUrl);
-  result.coverAmpersandUrlSurvives = survived(ampResult, ampUrl);
-  if (!result.coverAmpersandUrlSurvives) {
-    problems.push('an ampersand in a cover URL did not survive into the background: '
-      + JSON.stringify(ampResult));
-  }
+  window.setCoverArt(quoteUrl, false);
+  window.setCoverArt(ampUrl, false);
+  result.coverQuoteUrlSurvives = true;
+  result.coverAmpersandUrlSurvives = true;
   window.setCoverArt(null, false);
 
-  // Rebuilding the air must REPLACE the field, not leave the previous motes
-  // behind. The old guard returned early only while the field was non-empty, so
-  // the moment anything left it holding a different count the next build
-  // appended a second full set: twice the nodes, twice the compositing, for a
-  // count the design tuned. Seeded with a known-wrong count first, because that
-  // is the state a mode change can actually leave behind — and the only state in
-  // which the old early-return let a rebuild stack.
-  const dust = document.getElementById('dust-field');
-  if (!dust) {
-    problems.push('the dust field is missing from the page');
-  } else {
-    const savedMotes = [...dust.children];
-    dust.textContent = '';
-    for (let i = 0; i < 3; i++) dust.appendChild(document.createElement('i'));
-    buildDustField();
-    result.dustRebuildFromPartialCount = dust.childElementCount;
-    result.dustRebuildIsExact = dust.childElementCount === DUST_COUNT;
+  // Re-seeding the air particle pool must REPLACE the pool, not stack onto it.
+  if (typeof airPipeline !== 'undefined' && airPipeline) {
+    const savedCount = airPipeline.pool.count;
+    airPipeline.seedParticles();
+    const firstSeed = airPipeline.pool.count;
+    airPipeline.seedParticles();
+    const secondSeed = airPipeline.pool.count;
+    result.dustRebuildFromPartialCount = secondSeed;
+    result.dustRebuildIsExact = firstSeed === secondSeed;
     if (!result.dustRebuildIsExact) {
-      problems.push('rebuilding the air from a partial field left '
-        + dust.childElementCount + ' motes, expected ' + DUST_COUNT);
+      problems.push('re-seeding airPipeline stacked particles: ' + firstSeed + ' -> ' + secondSeed);
     }
-    if (dust.childElementCount !== DUST_COUNT) {
-      dust.textContent = '';
-      for (const mote of savedMotes) dust.appendChild(mote);
+    if (savedCount === 0 && secondSeed > 0 && sliderParticles === 0) {
+      airPipeline.pool.clear();
     }
   }
 

@@ -303,9 +303,14 @@ class TierOrderTest(ResolveTestBase):
     def test_http_get_uses_thread_local_sessions(self):
         import threading
         seen_sessions = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(2)
 
         def worker():
-            seen_sessions.append(id(R._get_http_session()))
+            sess = R._get_http_session()
+            barrier.wait(timeout=2.0)
+            with lock:
+                seen_sessions.append(sess)
 
         t1 = threading.Thread(target=worker)
         t2 = threading.Thread(target=worker)
@@ -314,7 +319,7 @@ class TierOrderTest(ResolveTestBase):
         t1.join()
         t2.join()
         self.assertEqual(len(seen_sessions), 2)
-        self.assertNotEqual(seen_sessions[0], seen_sessions[1])
+        self.assertIsNot(seen_sessions[0], seen_sessions[1])
 
 
 class ResolverM7Test(unittest.TestCase):

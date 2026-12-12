@@ -3796,7 +3796,18 @@ function initArtTilt() {
     wrap.addEventListener('mouseleave', resetTilt);
   }
   window.addEventListener('resize', () => tiltRects.clear());
-  window.addEventListener('scroll', () => tiltRects.clear(), true);
+  window.addEventListener('scroll', (e) => {
+    const t = e && e.target;
+    if (!t || t === document || t === document.documentElement || t === window) {
+      tiltRects.clear();
+      return;
+    }
+    for (const w of tiltRects.keys()) {
+      if (typeof t.contains === 'function' && t.contains(w)) {
+        tiltRects.delete(w);
+      }
+    }
+  }, true);
   window.addEventListener('blur', resetTilt);
 }
 
