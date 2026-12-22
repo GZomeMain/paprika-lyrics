@@ -113,7 +113,7 @@
     },
     providers: {
       get: () => callHost("get_provider_settings"),
-      /** @param {unknown} prefs @param {boolean} clearCache */
+      /** @param {unknown} prefs @param {boolean} [clearCache] */
       set: (prefs, clearCache) => callHost("set_provider_settings", prefs, Boolean(clearCache)),
       reset: () => callHost("reset_provider_settings")
     },
@@ -3936,6 +3936,12 @@
       provider = "spotify";
     } else if (rawProvider === "lrclib") {
       provider = "lrclib";
+    } else if (rawProvider === "amll" || rawProvider === "amll-ttml-db" || rawProvider === "amll_ttml_db") {
+      provider = "amll";
+    } else if (rawProvider === "netease" || rawProvider === "netease_yrc" || rawProvider === "yrc") {
+      provider = "netease";
+    } else if (rawProvider === "qq_music" || rawProvider === "qq_qrc" || rawProvider === "qrc") {
+      provider = "qq_music";
     } else if (rawProvider === "local") {
       provider = "local";
     } else if (rawProvider === "none" || rawProvider === "unknown") {
@@ -3944,6 +3950,9 @@
       if (s === "unknown" || s === "none" || s.includes("(unknown)") || s.includes("(none)")) provider = "unknown";
       else if (s.includes("apple")) provider = "apple_music";
       else if (s.includes("spotify")) provider = "spotify";
+      else if (s.includes("amll")) provider = "amll";
+      else if (s.includes("netease") || s.includes("yrc")) provider = "netease";
+      else if (s.includes("qq") || s.includes("qrc")) provider = "qq_music";
       else if (s.includes("lrclib")) provider = "lrclib";
       else if (s.includes("local")) provider = "local";
       else if (s.includes("spicy") || s.includes("community")) provider = "spicy_lyrics";
@@ -3960,6 +3969,12 @@
       label = "Apple Music";
     } else if (labelLower === "spotify" || provider === "spotify") {
       label = "Spotify";
+    } else if (provider === "amll") {
+      label = "AMLL TTML DB";
+    } else if (provider === "netease") {
+      label = "NetEase YRC";
+    } else if (provider === "qq_music") {
+      label = "QQ Music QRC";
     } else if (labelLower === "lrclib" || provider === "lrclib") {
       label = "LRCLIB";
     } else if (provider === "local") {
@@ -4196,6 +4211,15 @@
       html += `<span class="hud-attr-prov">Apple Music</span>`;
     } else if (provider === "spotify") {
       html += `<span class="hud-attr-prov">Spotify</span>`;
+    } else if (provider === "amll") {
+      const aUrl = attrObj.url || "https://github.com/amll-dev/amll-ttml-db";
+      html += `<a class="hud-attr-link" href="${escapeHtml(aUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">AMLL TTML DB</span></a>`;
+    } else if (provider === "netease") {
+      const nUrl = attrObj.url || "https://music.163.com";
+      html += `<a class="hud-attr-link" href="${escapeHtml(nUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">NetEase YRC</span></a>`;
+    } else if (provider === "qq_music") {
+      const qUrl = attrObj.url || "https://y.qq.com";
+      html += `<a class="hud-attr-link" href="${escapeHtml(qUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">QQ Music QRC</span></a>`;
     } else if (provider === "lrclib") {
       html += `<a class="hud-attr-link" href="https://lrclib.net" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">LRCLIB</span></a>`;
     } else if (provider === "local") {
@@ -4648,7 +4672,7 @@
     if (!modifier || modifier === "is-success" || modifier === "is-info") {
       setTimeout(() => {
         if (fb.textContent === text) fb.classList.remove("visible");
-      }, 4000);
+      }, 4e3);
     }
   }
   function wireProviderControls() {
@@ -4711,15 +4735,12 @@
       const row = document.createElement("div");
       row.className = "provider-item" + (isEnabled ? "" : " is-disabled") + (isPreferred ? " is-preferred" : "");
       row.setAttribute("role", "listitem");
-
       const main = document.createElement("div");
       main.className = "provider-item-main";
-
       const rank = document.createElement("span");
       rank.className = "provider-rank";
       rank.textContent = String(idx + 1);
       main.appendChild(rank);
-
       const toggle = document.createElement("input");
       toggle.type = "checkbox";
       toggle.className = "provider-toggle";
@@ -4730,7 +4751,6 @@
         renderProviderSettings();
       });
       main.appendChild(toggle);
-
       const textWrap = document.createElement("div");
       textWrap.className = "provider-item-text";
       const nameEl = document.createElement("span");
@@ -4743,7 +4763,6 @@
       textWrap.appendChild(detailEl);
       main.appendChild(textWrap);
       row.appendChild(main);
-
       const move = document.createElement("div");
       move.className = "provider-move";
       const upBtn = document.createElement("button");
@@ -4763,7 +4782,6 @@
       move.appendChild(upBtn);
       move.appendChild(downBtn);
       row.appendChild(move);
-
       listEl.appendChild(row);
     });
   }
@@ -4782,7 +4800,8 @@
     }
     return window.pywebview.api.get_provider_settings().then((res) => {
       applyProviderSnapshot(res);
-    }).catch(() => {});
+    }).catch(() => {
+    });
   }
   function saveProviderSettings(clearCache) {
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_provider_settings) {
@@ -4801,7 +4820,7 @@
         setProviderFeedback("Saved! Refetching current track…", "is-success");
         flashOptionFeedback(document.getElementById("provider-prefs-card"), "heal");
       } else {
-        setProviderFeedback((res && res.error) || "Could not save provider settings.", "is-error");
+        setProviderFeedback(res && res.error || "Could not save provider settings.", "is-error");
         flashOptionFeedback(document.getElementById("provider-prefs-card"), "damage");
       }
     }).catch((err) => {
@@ -4819,12 +4838,13 @@
         applyProviderSnapshot(res);
         setProviderFeedback("Reset to default priority order.", "is-info");
       } else {
-        setProviderFeedback((res && res.error) || "Could not reset provider settings.", "is-error");
+        setProviderFeedback(res && res.error || "Could not reset provider settings.", "is-error");
       }
     }).catch(() => {
       setProviderFeedback("Reset failed.", "is-error");
     });
   }
+  window.addEventListener("pywebviewready", () => refreshProviderSettings());
   var spicyKeyVisible = false;
   var spicyKeyBusy = false;
   function refreshSpicyApiKey() {
@@ -5279,6 +5299,9 @@
       if (want === "customization") {
         syncCustomizationSettingsUI();
       }
+      if (want === "lyrics") {
+        refreshProviderSettings();
+      }
     });
   }
   function custColorToHex(colorStr) {
@@ -5619,8 +5642,7 @@
     const panel = document.getElementById("quick-panel");
     if (!panel) return;
     if (!open && panel.contains(document.activeElement)) {
-      const gear2 = document.getElementById("art-btn-settings");
-      const opener = settingsLastFocus && document.contains(settingsLastFocus) && !panel.contains(settingsLastFocus) && settingsLastFocus.offsetParent !== null ? settingsLastFocus : gear2 && gear2.offsetParent !== null ? gear2 : null;
+      const opener = settingsLastFocus && document.contains(settingsLastFocus) && !panel.contains(settingsLastFocus) && settingsLastFocus.offsetParent !== null && !settingsLastFocus.closest(".float-art-wrap, .side-art-wrap") ? settingsLastFocus : null;
       if (opener) opener.focus({ preventScroll: true });
       else document.activeElement.blur();
     }
@@ -5668,7 +5690,7 @@
       const target = panel.querySelector(".sp-close");
       if (target) target.focus();
     } else {
-      if (settingsLastFocus && document.contains(settingsLastFocus) && document.activeElement === document.body) {
+      if (settingsLastFocus && document.contains(settingsLastFocus) && document.activeElement === document.body && !settingsLastFocus.closest(".float-art-wrap, .side-art-wrap")) {
         settingsLastFocus.focus({ preventScroll: true });
       }
       settingsLastFocus = null;

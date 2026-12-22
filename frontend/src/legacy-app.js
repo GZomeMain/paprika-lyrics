@@ -4550,6 +4550,12 @@ function resolveAttributionProvider(attr, srcLabel) {
     provider = 'spotify';
   } else if (rawProvider === 'lrclib') {
     provider = 'lrclib';
+  } else if (rawProvider === 'amll' || rawProvider === 'amll-ttml-db' || rawProvider === 'amll_ttml_db') {
+    provider = 'amll';
+  } else if (rawProvider === 'netease' || rawProvider === 'netease_yrc' || rawProvider === 'yrc') {
+    provider = 'netease';
+  } else if (rawProvider === 'qq_music' || rawProvider === 'qq_qrc' || rawProvider === 'qrc') {
+    provider = 'qq_music';
   } else if (rawProvider === 'local') {
     provider = 'local';
   } else if (rawProvider === 'none' || rawProvider === 'unknown') {
@@ -4558,6 +4564,9 @@ function resolveAttributionProvider(attr, srcLabel) {
     if (s === 'unknown' || s === 'none' || s.includes('(unknown)') || s.includes('(none)')) provider = 'unknown';
     else if (s.includes('apple')) provider = 'apple_music';
     else if (s.includes('spotify')) provider = 'spotify';
+    else if (s.includes('amll')) provider = 'amll';
+    else if (s.includes('netease') || s.includes('yrc')) provider = 'netease';
+    else if (s.includes('qq') || s.includes('qrc')) provider = 'qq_music';
     else if (s.includes('lrclib')) provider = 'lrclib';
     else if (s.includes('local')) provider = 'local';
     else if (s.includes('spicy') || s.includes('community')) provider = 'spicy_lyrics';
@@ -4583,6 +4592,12 @@ function resolveAttributionProvider(attr, srcLabel) {
     label = 'Apple Music';
   } else if (labelLower === 'spotify' || provider === 'spotify') {
     label = 'Spotify';
+  } else if (provider === 'amll') {
+    label = 'AMLL TTML DB';
+  } else if (provider === 'netease') {
+    label = 'NetEase YRC';
+  } else if (provider === 'qq_music') {
+    label = 'QQ Music QRC';
   } else if (labelLower === 'lrclib' || provider === 'lrclib') {
     label = 'LRCLIB';
   } else if (provider === 'local') {
@@ -4886,6 +4901,15 @@ function renderCornerAttribution() {
     html += `<span class="hud-attr-prov">Apple Music</span>`;
   } else if (provider === 'spotify') {
     html += `<span class="hud-attr-prov">Spotify</span>`;
+  } else if (provider === 'amll') {
+    const aUrl = attrObj.url || 'https://github.com/amll-dev/amll-ttml-db';
+    html += `<a class="hud-attr-link" href="${escapeHtml(aUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">AMLL TTML DB</span></a>`;
+  } else if (provider === 'netease') {
+    const nUrl = attrObj.url || 'https://music.163.com';
+    html += `<a class="hud-attr-link" href="${escapeHtml(nUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">NetEase YRC</span></a>`;
+  } else if (provider === 'qq_music') {
+    const qUrl = attrObj.url || 'https://y.qq.com';
+    html += `<a class="hud-attr-link" href="${escapeHtml(qUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">QQ Music QRC</span></a>`;
   } else if (provider === 'lrclib') {
     html += `<a class="hud-attr-link" href="https://lrclib.net" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">LRCLIB</span></a>`;
   } else if (provider === 'local') {
@@ -5460,6 +5484,200 @@ document.addEventListener('click', (e) => {
 // =========================================================
 // Spicy Lyrics API Key Settings Controller
 // =========================================================
+var providerPrefsState = {
+  providers: [],
+  order: ['spicy', 'amll', 'netease_yrc', 'qq_qrc', 'lrclib'],
+  enabled: { spicy: true, amll: true, netease_yrc: true, qq_qrc: false, lrclib: true },
+  preferred: ''
+};
+var providerPrefsWired = false;
+function setProviderFeedback(text, modifier) {
+  const fb = document.getElementById('provider-prefs-feedback');
+  if (!fb) return;
+  fb.className = 'spicy-key-feedback visible' + (modifier ? ' ' + modifier : '');
+  fb.textContent = text;
+  if (!modifier || modifier === 'is-success' || modifier === 'is-info') {
+    setTimeout(() => {
+      if (fb.textContent === text) fb.classList.remove('visible');
+    }, 4000);
+  }
+}
+function wireProviderControls() {
+  if (providerPrefsWired) return;
+  const saveBtn = document.getElementById('provider-prefs-save');
+  const resetBtn = document.getElementById('provider-prefs-reset');
+  const prefSel = document.getElementById('provider-preferred-select');
+  if (saveBtn) saveBtn.addEventListener('click', () => saveProviderSettings(true));
+  if (resetBtn) resetBtn.addEventListener('click', () => resetProviderSettings());
+  if (prefSel) {
+    prefSel.addEventListener('change', () => {
+      providerPrefsState.preferred = prefSel.value || '';
+      renderProviderSettings();
+    });
+  }
+  providerPrefsWired = true;
+}
+function moveProviderOrder(pid, delta) {
+  const order = providerPrefsState.order.slice();
+  const idx = order.indexOf(pid);
+  if (idx < 0) return;
+  const target = idx + delta;
+  if (target < 0 || target >= order.length) return;
+  const tmp = order[idx];
+  order[idx] = order[target];
+  order[target] = tmp;
+  providerPrefsState.order = order;
+  renderProviderSettings();
+}
+function renderProviderSettings() {
+  wireProviderControls();
+  const listEl = document.getElementById('provider-order-list');
+  const prefSel = document.getElementById('provider-preferred-select');
+  const metaById = {};
+  (providerPrefsState.providers || []).forEach((p) => {
+    if (p && p.id) metaById[p.id] = p;
+  });
+  if (prefSel) {
+    const current = providerPrefsState.preferred || '';
+    prefSel.textContent = '';
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.textContent = 'Auto (follow priority order)';
+    prefSel.appendChild(autoOpt);
+    providerPrefsState.order.forEach((pid) => {
+      const meta = metaById[pid] || { id: pid, label: pid };
+      const opt = document.createElement('option');
+      opt.value = pid;
+      opt.textContent = meta.label || pid;
+      prefSel.appendChild(opt);
+    });
+    prefSel.value = current;
+  }
+  if (!listEl) return;
+  listEl.textContent = '';
+  providerPrefsState.order.forEach((pid, idx) => {
+    const meta = metaById[pid] || { id: pid, label: pid, detail: '' };
+    const isEnabled = Boolean(providerPrefsState.enabled[pid]);
+    const isPreferred = Boolean(providerPrefsState.preferred && providerPrefsState.preferred === pid);
+    const row = document.createElement('div');
+    row.className = 'provider-item' + (isEnabled ? '' : ' is-disabled') + (isPreferred ? ' is-preferred' : '');
+    row.setAttribute('role', 'listitem');
+
+    const main = document.createElement('div');
+    main.className = 'provider-item-main';
+
+    const rank = document.createElement('span');
+    rank.className = 'provider-rank';
+    rank.textContent = String(idx + 1);
+    main.appendChild(rank);
+
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.className = 'provider-toggle';
+    toggle.checked = isEnabled;
+    toggle.setAttribute('aria-label', 'Enable ' + (meta.label || pid));
+    toggle.addEventListener('change', () => {
+      providerPrefsState.enabled[pid] = Boolean(toggle.checked);
+      renderProviderSettings();
+    });
+    main.appendChild(toggle);
+
+    const textWrap = document.createElement('div');
+    textWrap.className = 'provider-item-text';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'provider-name';
+    nameEl.textContent = (meta.label || pid) + (isPreferred ? ' ★' : '');
+    const detailEl = document.createElement('span');
+    detailEl.className = 'provider-detail';
+    detailEl.textContent = meta.detail || '';
+    textWrap.appendChild(nameEl);
+    textWrap.appendChild(detailEl);
+    main.appendChild(textWrap);
+    row.appendChild(main);
+
+    const move = document.createElement('div');
+    move.className = 'provider-move';
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'provider-move-btn';
+    upBtn.textContent = '↑';
+    upBtn.title = 'Move up';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', () => moveProviderOrder(pid, -1));
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'provider-move-btn';
+    downBtn.textContent = '↓';
+    downBtn.title = 'Move down';
+    downBtn.disabled = idx === providerPrefsState.order.length - 1;
+    downBtn.addEventListener('click', () => moveProviderOrder(pid, 1));
+    move.appendChild(upBtn);
+    move.appendChild(downBtn);
+    row.appendChild(move);
+
+    listEl.appendChild(row);
+  });
+}
+function applyProviderSnapshot(res) {
+  if (!res || res.ok === false) return;
+  if (Array.isArray(res.providers)) providerPrefsState.providers = res.providers;
+  if (Array.isArray(res.order)) providerPrefsState.order = res.order.slice();
+  if (res.enabled && typeof res.enabled === 'object') providerPrefsState.enabled = Object.assign({}, res.enabled);
+  providerPrefsState.preferred = typeof res.preferred === 'string' ? res.preferred : '';
+  renderProviderSettings();
+}
+function refreshProviderSettings() {
+  wireProviderControls();
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_provider_settings) {
+    return Promise.resolve();
+  }
+  return window.pywebview.api.get_provider_settings().then((res) => {
+    applyProviderSnapshot(res);
+  }).catch(() => {});
+}
+function saveProviderSettings(clearCache) {
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_provider_settings) {
+    setProviderFeedback('Native bridge unavailable in browser mode.', 'is-error');
+    return;
+  }
+  const payload = {
+    order: providerPrefsState.order.slice(),
+    enabled: Object.assign({}, providerPrefsState.enabled),
+    preferred: providerPrefsState.preferred || ''
+  };
+  setProviderFeedback('Saving provider settings…', 'is-info');
+  window.pywebview.api.set_provider_settings(payload, Boolean(clearCache)).then((res) => {
+    if (res && res.ok !== false) {
+      applyProviderSnapshot(res);
+      setProviderFeedback('Saved! Refetching current track…', 'is-success');
+      flashOptionFeedback(document.getElementById('provider-prefs-card'), 'heal');
+    } else {
+      setProviderFeedback((res && res.error) || 'Could not save provider settings.', 'is-error');
+      flashOptionFeedback(document.getElementById('provider-prefs-card'), 'damage');
+    }
+  }).catch((err) => {
+    setProviderFeedback('Save failed: ' + (err && err.message ? err.message : err), 'is-error');
+    flashOptionFeedback(document.getElementById('provider-prefs-card'), 'damage');
+  });
+}
+function resetProviderSettings() {
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.reset_provider_settings) {
+    setProviderFeedback('Native bridge unavailable in browser mode.', 'is-error');
+    return;
+  }
+  window.pywebview.api.reset_provider_settings().then((res) => {
+    if (res && res.ok !== false) {
+      applyProviderSnapshot(res);
+      setProviderFeedback('Reset to default priority order.', 'is-info');
+    } else {
+      setProviderFeedback((res && res.error) || 'Could not reset provider settings.', 'is-error');
+    }
+  }).catch(() => {
+    setProviderFeedback('Reset failed.', 'is-error');
+  });
+}
+window.addEventListener('pywebviewready', () => refreshProviderSettings());
+
 let spicyKeyVisible = false;
 let spicyKeyBusy = false;
 
@@ -5994,6 +6212,9 @@ function openSettingsTab(id) {
     if (want === 'customization') {
       syncCustomizationSettingsUI();
     }
+    if (want === 'lyrics') {
+      refreshProviderSettings();
+    }
   });
 }
 
@@ -6437,15 +6658,14 @@ function openSettings(open) {
   // the opener when it is still on screen, else the header gear, else the page
   // root (mini mode hides the gear).
   if (!open && panel.contains(document.activeElement)) {
-    const gear = document.getElementById('art-btn-settings');
     const opener = (settingsLastFocus && document.contains(settingsLastFocus) &&
                     !panel.contains(settingsLastFocus) &&
-                    settingsLastFocus.offsetParent !== null) ? settingsLastFocus :
-                   (gear && gear.offsetParent !== null) ? gear : null;
-    // body.focus() is a no-op — the page root cannot take focus, so "fall back
-    // to it" would leave focus inside the sheet for aria-hidden to block. blur()
-    // is what actually lands focus on the page root when there is nothing to
-    // restore to (mini mode hides the gear and the sheet was opened from nowhere).
+                    settingsLastFocus.offsetParent !== null &&
+                    !settingsLastFocus.closest('.float-art-wrap, .side-art-wrap'))
+      ? settingsLastFocus : null;
+    // Never restore focus into the hover-only artwork overlay (#art-btn-settings):
+    // programmatic .focus() triggers :has(:focus-visible) and leaves the artwork
+    // controls/scrim stuck open when the window is focused without hovering.
     if (opener) opener.focus({ preventScroll: true });
     else document.activeElement.blur();
   }
@@ -6492,6 +6712,7 @@ function openSettings(open) {
     const runOpenSync = () => {
       refreshTtml();
       refreshSpicyApiKey();
+      refreshProviderSettings();
       refreshStartWithWindows();
       refreshUpdateStatus();
       syncSettingsTabPill(true, true);
@@ -6517,7 +6738,8 @@ function openSettings(open) {
     // The hop above already put focus back when the sheet held it; this only
     // covers focus that escaped the sheet some other way while it was open.
     if (settingsLastFocus && document.contains(settingsLastFocus) &&
-        document.activeElement === document.body) {
+        document.activeElement === document.body &&
+        !settingsLastFocus.closest('.float-art-wrap, .side-art-wrap')) {
       settingsLastFocus.focus({ preventScroll: true });
     }
     settingsLastFocus = null;

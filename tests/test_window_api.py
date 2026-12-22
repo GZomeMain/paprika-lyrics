@@ -1008,6 +1008,9 @@ class ExposedApiMethodsTest(unittest.TestCase):
             "api.get_update_status",
             "api.check_for_updates",
             "api.clear_lyrics_cache",
+            "api.get_provider_settings",
+            "api.set_provider_settings",
+            "api.reset_provider_settings",
         ]
         for method in required_exposed:
             self.assertIn(method, src)

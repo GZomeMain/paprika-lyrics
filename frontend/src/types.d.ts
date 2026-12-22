@@ -54,6 +54,11 @@ interface PyWebViewApi {
   get_spicy_api_key?(): Promise<unknown>;
   set_spicy_api_key?(key: string): Promise<unknown>;
 
+  // Lyric provider settings
+  get_provider_settings?(): Promise<unknown>;
+  set_provider_settings?(prefs: unknown, clearCache?: boolean): Promise<unknown>;
+  reset_provider_settings?(): Promise<unknown>;
+
   // Profiles & source lock
   get_profiles?(): Promise<unknown>;
   save_profiles?(data: unknown): Promise<unknown>;

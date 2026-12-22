@@ -145,6 +145,12 @@ export const ipc = {
     /** @param {string} key */
     set: (key) => callHost('set_spicy_api_key', key),
   },
+  providers: {
+    get: () => callHost('get_provider_settings'),
+    /** @param {unknown} prefs @param {boolean} [clearCache] */
+    set: (prefs, clearCache) => callHost('set_provider_settings', prefs, Boolean(clearCache)),
+    reset: () => callHost('reset_provider_settings'),
+  },
   profiles: {
     get: () => callHost('get_profiles'),
     /** @param {unknown} data */

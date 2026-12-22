@@ -1383,6 +1383,7 @@ class WindowApi:
             return {"ok": False, "error": str(exc)}
 
     def _provider_settings_snapshot(self) -> dict:
+        import config
         raw = CACHE.get_setting("provider_prefs")
         prefs = config.normalize_provider_prefs(raw)
         return {
@@ -1404,6 +1405,7 @@ class WindowApi:
     def set_provider_settings(self, prefs: dict, clear_cache: bool = False) -> dict:
         """Saves lyric provider toggles, priority order, and preferred override."""
         try:
+            import config
             normalized = config.normalize_provider_prefs(prefs)
             CACHE.set_setting("provider_prefs", normalized)
             try:
@@ -1706,6 +1708,9 @@ if __name__ == '__main__':
         api.font_data,
         api.get_spicy_api_key,
         api.set_spicy_api_key,
+        api.get_provider_settings,
+        api.set_provider_settings,
+        api.reset_provider_settings,
         api.open_external_url,
         api.get_profiles,
         api.save_profiles,
