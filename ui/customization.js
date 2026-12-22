@@ -2218,12 +2218,15 @@
     _migrateLegacySettings() {
       try {
         if (typeof localStorage === 'undefined') return;
+        // Guard against double-scaling: legacy `lyric_font_size` already drives
+        // `--lyric-zoom` directly via app.js; keep `lyrics.font_size_scale` as a
+        // pure multiplier (1.0 default) instead of copying `px / 30` on top of it.
         const legacyFontSize = localStorage.getItem('lyric_font_size');
+        const currentScale = this._store.get('lyrics.font_size_scale');
         if (legacyFontSize) {
           const num = parseInt(legacyFontSize, 10);
-          if (!isNaN(num) && num >= 14 && num <= 72) {
-            const scale = num / 30.0;
-            this._store.set('lyrics.font_size_scale', scale, { silent: true });
+          if (!isNaN(num) && num >= 18 && num <= 60 && num !== 30 && Math.abs(currentScale - num / 30.0) < 0.01) {
+            this._store.set('lyrics.font_size_scale', 1.0, { silent: true });
           }
         }
       } catch (e) {}
@@ -2275,6 +2278,18 @@
           await api.customization_save_preset(preset.name, preset.state);
         } catch (e) {
           console.error('[BridgeAdapter] Backend save_preset error:', e);
+        }
+      }
+      this.saveNow();
+    }
+
+    async notifyPresetUpdated(preset) {
+      const api = this._getApi();
+      if (api && typeof api.customization_update_preset === 'function') {
+        try {
+          await api.customization_update_preset(preset.id, preset.name, preset.state);
+        } catch (e) {
+          console.error('[BridgeAdapter] Backend update_preset error:', e);
         }
       }
       this.saveNow();
@@ -2366,7 +2381,11 @@
     updatePreset(presetId, optionalState = null) {
       const updated = this.store.updatePreset(presetId, optionalState);
       if (updated && this.bridge) {
-        this.bridge.saveNow();
+        if (typeof this.bridge.notifyPresetUpdated === 'function') {
+          this.bridge.notifyPresetUpdated(updated);
+        } else {
+          this.bridge.saveNow();
+        }
       }
       return updated;
     }

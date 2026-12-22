@@ -153,9 +153,38 @@ def _collect_onsets(lines: list[dict] | None) -> list[_Onset]:
         for word in (line.get("words") or []):
             if not isinstance(word, dict):
                 continue
-            for syl in (word.get("syllables") or []):
-                if isinstance(syl, dict):
-                    syls.append(syl)
+            word_syls = word.get("syllables") or []
+            if word_syls:
+                for syl in word_syls:
+                    if isinstance(syl, dict):
+                        syls.append(syl)
+            elif "startTimeMs" in word:
+                syls.append(word)
+        # Line-synced fallback (e.g. Spicy/Apple Music lines with `words: []`):
+        # distribute word tokens evenly across [startTimeMs, endTimeMs] so the
+        # beat engine still receives rhythmic evidence instead of returning None.
+        if not syls:
+            l_start = line.get("startTimeMs")
+            l_end = line.get("endTimeMs")
+            l_text = line.get("text")
+            if (
+                not isinstance(l_start, bool) and isinstance(l_start, (int, float))
+                and not isinstance(l_end, bool) and isinstance(l_end, (int, float))
+                and l_end > l_start
+                and isinstance(l_text, str)
+            ):
+                tokens = l_text.split()
+                if tokens:
+                    span = min(float(l_end) - float(l_start), 8000.0)
+                    step = span / len(tokens)
+                    dur = min(step * 0.85, 320.0)
+                    syls = [
+                        {
+                            "startTimeMs": float(l_start) + idx * step,
+                            "endTimeMs": float(l_start) + idx * step + dur,
+                        }
+                        for idx in range(len(tokens))
+                    ]
         for i, syl in enumerate(syls):
             start = syl.get("startTimeMs")
             if isinstance(start, bool) or not isinstance(start, (int, float)):

@@ -4,7 +4,7 @@ const assert = require('assert');
 
 console.log('=== TEST SUITE: Sidebar Hover & Flicker Elimination Verification ===\n');
 
-const appJsPath = path.join(__dirname, '..', 'ui', 'app.js');
+const appJsPath = path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js');
 const styleCssPath = path.join(__dirname, '..', 'ui', 'style.css');
 
 const js = fs.readFileSync(appJsPath, 'utf8');

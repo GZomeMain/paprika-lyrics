@@ -832,11 +832,39 @@ class TestWindowApiCustomization(unittest.TestCase):
             "api.customization_list_presets",
             "api.customization_apply_preset",
             "api.customization_save_preset",
+            "api.customization_update_preset",
             "api.customization_delete_preset",
             "api.customization_export_preset",
             "api.customization_import_preset",
         ):
             self.assertIn(fn, src)
+
+    def test_lyrics_module_extended_options_registered(self):
+        for opt_name in (
+            "active_offset_x",
+            "active_offset_y",
+            "active_weight",
+            "font_stretch",
+            "backing_vocal_style",
+            "chorus_weight",
+            "chorus_glow",
+        ):
+            spec = CUSTOMIZATION_REGISTRY.get_option("lyrics", opt_name)
+            self.assertIsNotNone(spec, f"Missing lyrics.{opt_name} in Python schema")
+
+    def test_customization_update_preset_lifecycle(self):
+        self.assertFalse(self.api.customization_update_preset("default", name="Hacked", state={}))
+        saved = self.api.customization_save_preset("My Custom", {"lyrics": {"active_weight": 700}})
+        self.assertTrue(saved)
+        presets = list(self.api.customization_list_presets().get("user", {}).values())
+        self.assertEqual(len(presets), 1)
+        pid = presets[0]["id"]
+        self.assertTrue(
+            self.api.customization_update_preset(pid, name="My Renamed", state={"lyrics": {"active_weight": 900}})
+        )
+        updated = self.api.customization_list_presets().get("user", {})[pid]
+        self.assertEqual(updated["name"], "My Renamed")
+        self.assertEqual(updated["state"]["lyrics"]["active_weight"], 900)
 
     def test_m9_strict_color_validation_and_unique_preset_ids(self):
         self.assertFalse(is_valid_color("rgb(evil, 0, 0)"))

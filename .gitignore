@@ -47,3 +47,6 @@ spotify_cache.tmp
 *.tmp
 .agents/
 dist-onefile/
+
+# Node build/typecheck tooling (devDependencies only; ui/app.js is compiled output).
+node_modules/

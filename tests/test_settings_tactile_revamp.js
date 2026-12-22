@@ -4,7 +4,7 @@ const path = require('path');
 const rootDir = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(rootDir, 'ui', 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(rootDir, 'ui', 'style.css'), 'utf8');
-const js = fs.readFileSync(path.join(rootDir, 'ui', 'app.js'), 'utf8');
+const js = require('./_helpers/app_source').readAppSource();
 
 let failed = 0;
 function assert(condition, message) {
@@ -46,24 +46,21 @@ while ((match = re.exec(html)) !== null) {
 
 assert(slatesAreaParent && slatesAreaParent.attrs.includes('sp-console-deck'),
   '.sp-slates-area is a direct child of .sp-console-deck');
-assert(latencyChannelParent && latencyChannelParent.attrs.includes('sp-console-deck'),
-  '.sp-latency-channel is a direct child of .sp-console-deck (sibling to .sp-slates-area)');
-assert(latencyChannelParent === slatesAreaParent,
-  '.sp-slates-area and .sp-latency-channel share the same .sp-console-deck flex parent');
+assert(latencyChannelParent && latencyChannelParent.attrs.includes('sp-sheet'),
+  '.sp-latency-channel (.sp-sync-dock) is a full-width dock inside .sp-sheet below .sp-console-deck');
+assert(html.includes('class="sp-sync-dock" id="sp-latency-channel"'),
+  'Horizontal .sp-sync-dock wraps #sp-latency-channel');
 
 // 2. Linear Detent Marks & Labels
 console.log('\n--- 2. Detent Marks & Readout ---');
-assert(html.includes('data-val="+3s"'), 'Scale has +3s mark');
-assert(html.includes('data-val="+1.5s"'), 'Scale has +1.5s linear midpoint mark');
-assert(html.includes('data-val="0"'), 'Scale has 0 center detent mark');
-assert(html.includes('data-val="-1.5s"'), 'Scale has -1.5s linear midpoint mark');
-assert(html.includes('data-val="-3s"'), 'Scale has -3s mark');
-assert(html.includes('id="sp-detent-indicator"'), 'Detent indicator present');
-assert(html.includes('id="latency-display"'), 'High contrast digital readout bay present');
+assert(html.includes('>-3s<'), 'Scale has -3s mark');
+assert(html.includes('>+3s<'), 'Scale has +3s mark');
+assert(html.includes('class="sp-fader-detent-notch"'), 'Center detent notch present');
+assert(html.includes('id="sync-dock-input"'), 'Direct numeric ms readout input present');
+assert(html.includes('id="latency-display"'), 'Accessible live-region latency readout present');
 
 // 3. Tactile Hardware Keycaps & Ribs
 console.log('\n--- 3. Hardware Keycaps & Ribs ---');
-assert(html.includes('class="sp-knob-rib"'), 'Tactile knob ribs markup present');
 assert(css.includes('.sp-knob-rib'), 'CSS styles .sp-knob-rib physical grip ridges');
 assert(html.includes('class="sp-hardware-keycap"'), 'Braun-inspired keycaps present in markup');
 assert(css.includes('.sp-hardware-keycap:active'), 'Keycaps have active mechanical depression');
@@ -78,8 +75,7 @@ assert(css.includes('.sp-latency-channel.detent-zero .sp-digital-readout'), 'det
 
 // 5. JavaScript Fader Logic & Interaction
 console.log('\n--- 5. JS Fader Logic & Pointer Management ---');
-assert(js.includes('isFaderHorizontal'), 'Resilient horizontal vs vertical mode check defined');
-assert(js.includes('matchMedia(\'(max-width: 580px)\').matches'), 'Orientation logic falls back gracefully using matchMedia');
+assert(js.includes('const isFaderHorizontal = () => true;'), 'Horizontal sync dock mode explicitly enabled');
 assert(js.includes('lostpointercapture'), 'lostpointercapture handled to avoid stuck drag state');
 assert(js.includes('!isDragging'), 'setValueText avoids forced reflow flash animation during dragging');
 assert(js.includes('detentIndicatorEl.addEventListener'), 'Clicking detent indicator triggers resetLatencyToZero');

@@ -7,7 +7,7 @@ console.log('=== TEST SUITE: Corner Attribution, UI Visibility Toggles & Reduced
 
 const htmlPath = path.join(__dirname, '..', 'ui', 'index.html');
 const cssPath = path.join(__dirname, '..', 'ui', 'style.css');
-const jsPath = path.join(__dirname, '..', 'ui', 'app.js');
+const jsPath = path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js');
 
 const html = fs.readFileSync(htmlPath, 'utf8').replace(/\r\n/g, '\n');
 const css = fs.readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
@@ -75,14 +75,13 @@ assert(html.includes('full songwriter and source credits at the bottom of the ly
 pass('Interface Elements group contains all 4 advanced toggles with explicit disclaimer on credits permanence');
 
 // ---------------------------------------------------------
-// 4. Quick Toggle Pill Button in Diagnostics & Credits Card
+// 4. Credits Card Presence (Corner Attribution toggle lives in Interface Elements)
 // ---------------------------------------------------------
-console.log('\n--- 4. Quick Toggle Pill in Diagnostics & Credits ---');
-assert(html.includes('id="sp-credits-corner-btn"'), 'sp-credits-corner-btn must exist in sp-credits-card');
-assert(html.includes('id="sp-credits-corner-pill"'), 'sp-credits-corner-pill must exist in sp-credits-card');
-assert(html.includes('id="qp-credits-corner-attr-toggle"'), 'qp-credits-corner-attr-toggle row must exist');
-assert(html.includes('id="qp-credits-corner-attr-state"'), 'qp-credits-corner-attr-state must exist');
-pass('Quick toggle pill button and action row verified inside sp-credits-card');
+console.log('\n--- 4. Credits Card & Consolidated Corner Attribution Toggle ---');
+assert(html.includes('id="sp-credits-card"'), 'sp-credits-card must exist in Diagnostics & Credits');
+assert(html.includes('id="qp-toggle-corner-attr"'), 'Consolidated corner attribution toggle must exist in Interface Elements');
+assert(html.includes('id="qp-corner-attr-state"'), 'Corner attribution state indicator must exist');
+pass('Credits card verified alongside consolidated corner attribution toggle');
 
 // ---------------------------------------------------------
 // 5. JavaScript Runtime Logic Simulation (JSDOM-like Environment)
@@ -411,8 +410,8 @@ pass('Margin gap bridge and vertical boundary concealment verified');
 // ---------------------------------------------------------
 console.log('\n--- 9. Loading Reset & Accessible Button Markup ---');
 assert(js.includes('currentAttribution = null;'), 'showLoading must reset currentAttribution to null');
-assert(html.includes('<button type="button" class="qp-row qp-action sp-credits-toggle-row" id="qp-credits-corner-attr-toggle"'),
-       'qp-credits-corner-attr-toggle must be an accessible button element');
+assert(html.includes('<button class="qp-row qp-action" id="qp-toggle-corner-attr"'),
+       'qp-toggle-corner-attr must be an accessible button element');
 assert(css.includes('text-overflow: ellipsis;'), 'hud-attr-name must have text-overflow: ellipsis');
 assert(css.includes('max-width: 140px;'), 'hud-attr-name must have max-width constraint for long usernames');
 pass('showLoading reset, accessible button markup, and text-overflow protection verified');

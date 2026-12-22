@@ -200,7 +200,7 @@ sandbox.window.document = mockDocument;
 sandbox.window.performance = sandbox.performance;
 sandbox.window.localStorage = sandbox.localStorage;
 
-const code = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
+const code = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js'), 'utf8');
 
 // Run the script in VM context
 console.log('1. Executing ui/app.js in VM...');

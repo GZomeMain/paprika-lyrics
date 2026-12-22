@@ -7,7 +7,7 @@ console.log('=== TEST SUITE: Diagnostics & Credits Deep Integration Audit ===');
 
 const htmlPath = path.join(__dirname, '..', 'ui', 'index.html');
 const cssPath = path.join(__dirname, '..', 'ui', 'style.css');
-const jsPath = path.join(__dirname, '..', 'ui', 'app.js');
+const jsPath = path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js');
 
 const html = fs.readFileSync(htmlPath, 'utf8').replace(/\r\n/g, '\n');
 const css = fs.readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
@@ -19,12 +19,18 @@ assert(html.includes('id="qp-tab-diag"'), 'qp-tab-diag ID must exist');
 assert(html.includes('data-tab="diag"'), 'data-tab="diag" must exist');
 assert(html.includes('aria-controls="qp-panel-diag"'), 'aria-controls="qp-panel-diag" must exist');
 
-// Match tab label
-const tabMatch = html.match(/<button[^>]*id="qp-tab-diag"[^>]*>([\s\S]*?)<\/button>/);
+// Match tab label (visible text is concise "Diagnostics"; title/aria-label keep full name)
+const tabMatch = html.match(/<button([^>]*id="qp-tab-diag"[^>]*)>([\s\S]*?)<\/button>/);
 assert(tabMatch, 'qp-tab-diag button element must be found');
-assert(tabMatch[1].includes('Diagnostics &amp; Credits') || tabMatch[1].includes('Diagnostics & Credits'),
-       'Tab button must display "Diagnostics & Credits"');
-console.log('[PASS] Diagnostics & Credits tab label properly configured with preserved bindings');
+const tabAttrs = tabMatch[1];
+const tabInner = tabMatch[2];
+assert(tabInner.includes('Diagnostics'),
+       'Tab button visible text must display "Diagnostics"');
+assert(tabAttrs.includes('title="Diagnostics &amp; Credits"') || tabAttrs.includes('title="Diagnostics & Credits"'),
+       'Tab button title must be "Diagnostics & Credits"');
+assert(tabAttrs.includes('aria-label="Diagnostics and Credits"') || tabAttrs.includes('aria-label="Diagnostics &amp; Credits"'),
+       'Tab button aria-label must describe Diagnostics and Credits');
+console.log('[PASS] Diagnostics tab label and Diagnostics & Credits title/aria-label properly configured');
 
 // 2. Diagnostics Components in qp-panel-diag
 console.log('\n--- 2. Diagnostics Telemetry Suite Intactness ---');

@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 import config
@@ -114,8 +115,9 @@ class PipelineLatencyTest(unittest.TestCase):
     The Spicy chain must not wait on LRCLIB.
 
     LRCLIB is only a timing reference for the minority of payloads with flat
-    syllables; blocking the Spotify resolution on it meant every track-load
-    paid max(LRCLIB, ID) + Spicy instead of max(LRCLIB, ID + Spicy).
+    syllables lacking their own text; passing `lrclib_future.result` lazily
+    keeps total latency at max(LRCLIB, ID + Spicy) instead of blocking Spicy
+    HTTP on a slow LRCLIB response.
     """
 
     def test_spicy_chain_fetches_before_lrclib_completes(self):
@@ -124,8 +126,10 @@ class PipelineLatencyTest(unittest.TestCase):
         import core.lyrics as L
 
         release = threading.Event()
+        lrclib_calls = []
 
         def slow_lrclib(*a, **k):
+            lrclib_calls.append(a)
             release.wait(timeout=5)      # simulates a hung/slow LRCLIB
             return []
 
@@ -134,11 +138,15 @@ class PipelineLatencyTest(unittest.TestCase):
 
         fetch_calls = []
 
-        def fake_fetch(track_id, lrclib_lines=None):
-            fetch_calls.append((track_id, lrclib_lines))
+        def fake_fetch(track_id, lrclib_lines=None, lrclib_getter=None):
+            fetch_calls.append((track_id, lrclib_lines, callable(lrclib_getter)))
             # LRCLIB is still blocked here: the chain must already have called us.
             self.assertFalse(release.is_set(),
                              "Spicy fetch happened after LRCLIB finished — it is blocked again")
+            self.assertIsNone(lrclib_lines,
+                              "lrclib_lines must not be eagerly evaluated before fetch_spicy_with_id")
+            self.assertTrue(callable(lrclib_getter),
+                            "fetch_lyrics must pass a lazy lrclib_getter callable")
             return [{'text': 'x', 'startTimeMs': 0, 'endTimeMs': 1, 'words': []}], "Spicy (test)"
 
         orig = (L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id,
@@ -151,8 +159,10 @@ class PipelineLatencyTest(unittest.TestCase):
         with L._SPICY_COOLDOWN_LOCK:
             orig_cooldown = L._SPICY_COOLDOWN_UNTIL
             L._SPICY_COOLDOWN_UNTIL = 0.0
+        t0 = _time.monotonic()
         try:
             lines, source, tid, diag = L.fetch_lyrics('T', 'A', 200_000)
+            elapsed = _time.monotonic() - t0
         finally:
             release.set()
             with L._SPICY_COOLDOWN_LOCK:
@@ -161,7 +171,87 @@ class PipelineLatencyTest(unittest.TestCase):
              L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics) = orig
 
         self.assertEqual(source, "Spicy (test)")
-        self.assertEqual(fetch_calls, [("tid_123", [])])   # ref passed through
+        self.assertEqual(fetch_calls, [("tid_123", None, True)])
+        self.assertLess(elapsed, 1.5, f"Spicy waited on slow LRCLIB ({elapsed:.2f}s)")
+
+    def test_lazy_lrclib_getter_called_only_for_flat_syllables_without_text(self):
+        import types
+        import core.lyrics as L
+
+        def make_resp(body_dict):
+            return types.SimpleNamespace(
+                status_code=200,
+                headers={},
+                json=lambda: {"Body": body_dict},
+            )
+
+        modern_body = {
+            "Type": "Syllable",
+            "Source": "spicy_lyrics",
+            "Content": [{
+                "Type": "Vocal",
+                "Lead": {
+                    "StartTime": 1.0,
+                    "EndTime": 2.0,
+                    "Words": [{"Text": "Hello", "StartTime": 1.0, "EndTime": 2.0}],
+                },
+            }],
+        }
+        static_body = {
+            "Type": "Static",
+            "Source": "spicy_lyrics",
+            "Content": [{"Text": "Static line"}],
+        }
+        flat_with_text = {
+            "Type": "Syllable",
+            "Source": "spicy_lyrics",
+            "Content": [{
+                "Text": "Own text",
+                "Syllables": [{"Text": "Own", "StartTime": 1.0, "EndTime": 1.5}],
+            }],
+        }
+        flat_without_text = {
+            "Type": "Syllable",
+            "Source": "spicy_lyrics",
+            "Content": [{
+                "Syllables": [{"Text": "Hel", "StartTime": 1.0, "EndTime": 1.3},
+                              {"Text": "lo", "StartTime": 1.3, "EndTime": 1.6}],
+            }],
+        }
+
+        self.assertFalse(L._body_needs_lrclib_ref(modern_body))
+        self.assertFalse(L._body_needs_lrclib_ref(static_body))
+        self.assertFalse(L._body_needs_lrclib_ref(flat_with_text))
+        self.assertTrue(L._body_needs_lrclib_ref(flat_without_text))
+
+        orig_get, orig_key = L.http_get, L.get_spicy_api_key
+        L.get_spicy_api_key = lambda: "sl_pk_test"
+        with L._SPICY_COOLDOWN_LOCK:
+            orig_cooldown = L._SPICY_COOLDOWN_UNTIL
+            L._SPICY_COOLDOWN_UNTIL = 0.0
+        try:
+            getter_calls = 0
+
+            def getter():
+                nonlocal getter_calls
+                getter_calls += 1
+                return []
+
+            # Static / flat-with-text must NOT invoke getter
+            L.http_get = lambda *a, **k: make_resp(static_body)
+            L.fetch_spicy_with_id("tid_1", lrclib_getter=getter)
+            L.http_get = lambda *a, **k: make_resp(flat_with_text)
+            L.fetch_spicy_with_id("tid_2", lrclib_getter=getter)
+            self.assertEqual(getter_calls, 0)
+
+            # Flat-without-text MUST invoke getter lazily
+            L.http_get = lambda *a, **k: make_resp(flat_without_text)
+            L.fetch_spicy_with_id("tid_3", lrclib_getter=getter)
+            self.assertEqual(getter_calls, 1)
+        finally:
+            L.http_get, L.get_spicy_api_key = orig_get, orig_key
+            with L._SPICY_COOLDOWN_LOCK:
+                L._SPICY_COOLDOWN_UNTIL = orig_cooldown
 
 
 class LyricsCacheKeyTest(unittest.TestCase):
@@ -801,19 +891,23 @@ class AttributionTest(unittest.TestCase):
         L.CACHE.get_lyrics = lambda *a, **k: None
         L.CACHE.set_lyrics = lambda *a, **k: None
         try:
-            # 1) Keyless -> Spotify ID resolution must never run
-            L.get_spicy_api_key = lambda: ""
-            with L._SPICY_COOLDOWN_LOCK:
-                L._SPICY_COOLDOWN_UNTIL = 0.0
-            L.fetch_lyrics("Song Keyless", "Artist", 200_000)
-            self.assertEqual(resolve_calls, [])
+            with mock.patch.object(L.AMLL_PROVIDER, "enabled", return_value=False), \
+                 mock.patch.object(L.NETEASE_YRC_PROVIDER, "enabled", return_value=False):
+                # 1) Keyless -> Spicy chain skips Spotify ID resolution
+                L.get_spicy_api_key = lambda: ""
+                with L._SPICY_COOLDOWN_LOCK:
+                    L._SPICY_COOLDOWN_UNTIL = 0.0
+                _, _, _, d1 = L.fetch_lyrics("Song Keyless", "Artist", 200_000)
+                self.assertEqual(resolve_calls, [])
+                self.assertIn("spicy:no-key", d1.get("provider_chain", []))
 
-            # 2) Key present, cooldown active -> Spotify ID resolution must still be skipped
-            L.get_spicy_api_key = lambda: "sl_pk_test"
-            with L._SPICY_COOLDOWN_LOCK:
-                L._SPICY_COOLDOWN_UNTIL = _time.time() + 60.0
-            L.fetch_lyrics("Song Cooldown", "Artist", 200_000)
-            self.assertEqual(resolve_calls, [])
+                # 2) Key present, cooldown active -> Spicy chain skips Spotify ID resolution
+                L.get_spicy_api_key = lambda: "sl_pk_test"
+                with L._SPICY_COOLDOWN_LOCK:
+                    L._SPICY_COOLDOWN_UNTIL = _time.monotonic() + 60.0
+                _, _, _, d2 = L.fetch_lyrics("Song Cooldown", "Artist", 200_000)
+                self.assertEqual(resolve_calls, [])
+                self.assertIn("spicy:cooldown", d2.get("provider_chain", []))
         finally:
             with L._SPICY_COOLDOWN_LOCK:
                 L._SPICY_COOLDOWN_UNTIL = orig_cooldown

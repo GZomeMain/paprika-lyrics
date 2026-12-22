@@ -6,7 +6,7 @@ console.log('=== TEST SUITE: Profiles & Diagnostics Polish Refinements ===');
 
 const htmlPath = path.join(__dirname, '..', 'ui', 'index.html');
 const cssPath = path.join(__dirname, '..', 'ui', 'style.css');
-const jsPath = path.join(__dirname, '..', 'ui', 'app.js');
+const jsPath = path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js');
 
 const html = fs.readFileSync(htmlPath, 'utf8').replace(/\r\n/g, '\n');
 const css = fs.readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');

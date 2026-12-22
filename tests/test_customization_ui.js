@@ -614,12 +614,12 @@ window.onCustomizationPresetChange('default');
 console.log('[PASS] Preset swatch cards, live preview, visuals, spatial offsets/toggles, and themes handlers verified');
 
 // --- 4. ui/app.js Integration Verification ---
-const appJs = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
+const appJs = require('./_helpers/app_source').readAppSource();
 
 assert(appJs.includes("if (want === 'customization')"), 'FAIL: openSettingsTab must handle customization tab');
 assert(appJs.includes('syncCustomizationSettingsUI()'), 'FAIL: syncCustomizationSettingsUI call missing in openSettingsTab');
 assert(appJs.includes('window.syncCustomizationSettingsUI = syncCustomizationSettingsUI'), 'FAIL: syncCustomizationSettingsUI must be exported on window');
-assert(appJs.includes('window.syncCustomizationSettingsUI()'), 'FAIL: openSettings must trigger syncCustomizationSettingsUI');
+assert(appJs.includes('openSettingsTab(settingsTab)'), 'FAIL: openSettings must delegate tab sync via openSettingsTab(settingsTab)');
 
 // Simulate calling app.js syncCustomizationSettingsUI
 let renderedCount = 0;

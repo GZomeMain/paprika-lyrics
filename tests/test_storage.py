@@ -42,35 +42,36 @@ class CacheManagerTest(unittest.TestCase):
     def test_version_mismatch_is_evicted(self):
         self.store.set_lyrics("song", {"parser_version": 7, "lines": [1]})
         self.assertIsNone(self.store.get_lyrics("song", 8))
-        self.assertNotIn("song", self.store._data["lyrics"])
+        self.assertNotIn("song", self.store._cache_data["lyrics"])
 
     def test_legacy_entry_without_timestamp_is_stale(self):
-        self.store._data["lyrics"]["legacy"] = {"parser_version": 7, "lines": []}
+        self.store._cache_data["lyrics"]["legacy"] = {"parser_version": 7, "lines": []}
         self.assertIsNone(self.store.get_lyrics("legacy", 7))
 
     def test_lru_bound_evicts_oldest(self):
         self.store.MAX_LYRICS_ENTRIES = 3
         for i in range(4):
             self.store.set_lyrics(f"k{i}", {"parser_version": 7, "lines": []})
-        self.assertEqual(len(self.store._data["lyrics"]), 3)
-        self.assertNotIn("k0", self.store._data["lyrics"])
+        self.assertEqual(len(self.store._cache_data["lyrics"]), 3)
+        self.assertNotIn("k0", self.store._cache_data["lyrics"])
 
     def test_expired_entry_removed_on_access_and_flush(self):
         self.store.set_lyrics("k", {"parser_version": 7, "lines": []})
         self.store.flush()
 
-        data = json.loads(self.path.read_text(encoding="utf-8"))
+        cache_path = self.store.cache_filepath
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
         data["lyrics"]["k"]["saved_at"] = 0
-        self.path.write_text(json.dumps(data), encoding="utf-8")
+        cache_path.write_text(json.dumps(data), encoding="utf-8")
 
         reloaded = storage.CacheManager(filepath=self.path)
         # Construction must be non-destructive: expiry is pruned lazily.
-        self.assertIn("k", reloaded._data["lyrics"])
+        self.assertIn("k", reloaded._cache_data["lyrics"])
         self.assertIsNone(reloaded.get_lyrics("k", 7))
-        self.assertNotIn("k", reloaded._data["lyrics"])
+        self.assertNotIn("k", reloaded._cache_data["lyrics"])
 
         reloaded.flush()
-        on_disk = json.loads(self.path.read_text(encoding="utf-8"))
+        on_disk = json.loads(cache_path.read_text(encoding="utf-8"))
         self.assertNotIn("k", on_disk["lyrics"])
 
     def test_atomic_roundtrip(self):
@@ -82,6 +83,7 @@ class CacheManagerTest(unittest.TestCase):
         self.assertIsNotNone(payload)
         self.assertEqual(payload["lines"][0]["text"], "hi")
         self.assertFalse(self.path.with_suffix(".tmp").exists())
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
         reloaded.flush()
 
     def test_latency_clamped(self):
@@ -96,15 +98,15 @@ class CacheManagerTest(unittest.TestCase):
 
         self.assertTrue(self.store.drop_lyrics("drop"))
         self.assertFalse(self.store.drop_lyrics("drop"))
-        self.assertNotIn("drop", self.store._data["lyrics"])
-        self.assertIn("keep", self.store._data["lyrics"])
+        self.assertNotIn("drop", self.store._cache_data["lyrics"])
+        self.assertIn("keep", self.store._cache_data["lyrics"])
 
     def test_drop_lyrics_persists_on_flush(self):
         self.store.set_lyrics("drop", {"parser_version": 7, "lines": [1]})
         self.store.drop_lyrics("drop")
         self.store.flush()
         reloaded = storage.CacheManager(filepath=self.path)
-        self.assertNotIn("drop", reloaded._data["lyrics"])
+        self.assertNotIn("drop", reloaded._cache_data["lyrics"])
 
     def test_scrub_removes_older_versions_but_keeps_current(self):
         now = 1_000_000.0
@@ -114,7 +116,7 @@ class CacheManagerTest(unittest.TestCase):
 
         with mock.patch("storage.time.time", return_value=now):
             self.assertEqual(self.store.scrub_lyrics(11), 1)
-        self.assertEqual(list(self.store._data["lyrics"]), ["current"])
+        self.assertEqual(list(self.store._cache_data["lyrics"]), ["current"])
 
     def test_scrub_removes_expired_and_malformed_entries(self):
         now = 1_000_000.0
@@ -123,20 +125,20 @@ class CacheManagerTest(unittest.TestCase):
         with mock.patch("storage.time.time", return_value=now):
             self.store.set_lyrics("fresh", {"parser_version": 11, "lines": [1]})
         # A hand-edited / truncated entry must not crash the sweep either.
-        self.store._data["lyrics"]["junk"] = "not a payload"
+        self.store._cache_data["lyrics"]["junk"] = "not a payload"
 
         with mock.patch("storage.time.time", return_value=now):
             removed = self.store.scrub_lyrics(11)
 
         self.assertEqual(removed, 2)
-        self.assertNotIn("stale", self.store._data["lyrics"])
-        self.assertNotIn("junk", self.store._data["lyrics"])
-        self.assertIn("fresh", self.store._data["lyrics"])
+        self.assertNotIn("stale", self.store._cache_data["lyrics"])
+        self.assertNotIn("junk", self.store._cache_data["lyrics"])
+        self.assertIn("fresh", self.store._cache_data["lyrics"])
 
     def test_scrub_without_version_only_drops_expired(self):
         self.store.set_lyrics("old", {"parser_version": 10, "lines": [1]})
         self.assertEqual(self.store.scrub_lyrics(), 0)
-        self.assertIn("old", self.store._data["lyrics"])
+        self.assertIn("old", self.store._cache_data["lyrics"])
 
     def test_scrub_on_empty_cache_is_a_noop(self):
         self.assertEqual(self.store.scrub_lyrics(11), 0)
@@ -144,8 +146,10 @@ class CacheManagerTest(unittest.TestCase):
     def test_corrupt_cache_reinitializes(self):
         self.path.write_text("{ not valid json", encoding="utf-8")
         reloaded = storage.CacheManager(filepath=self.path)
-        self.assertEqual(reloaded._data["lyrics"], {})
-        self.assertEqual(reloaded._data["tracks"], {})
+        self.assertEqual(reloaded._cache_data["lyrics"], {})
+        self.assertEqual(reloaded._cache_data["tracks"], {})
+        backup = self.path.with_name(f"{self.path.name}.corrupt.bak")
+        self.assertTrue(backup.exists())
         reloaded.flush()
 
 
@@ -457,7 +461,7 @@ class CacheTtlSection7Test(unittest.TestCase):
         with mock.patch.object(storage, "CACHE_TTL_SECONDS", 2592000):
             with mock.patch("storage.time.time", return_value=now + (30 * 86400) + 1):
                 self.assertIsNone(self.store.get_lyrics("track_30d", 7))
-                self.assertNotIn("track_30d", self.store._data["lyrics"])
+                self.assertNotIn("track_30d", self.store._cache_data["lyrics"])
 
     def test_cached_lyric_evicted_even_if_ttl_set_higher_than_30_days(self):
         now = 10_000_000.0
@@ -468,7 +472,7 @@ class CacheTtlSection7Test(unittest.TestCase):
         with mock.patch.object(storage, "CACHE_TTL_SECONDS", 100 * 86400):
             with mock.patch("storage.time.time", return_value=now + (30 * 86400) + 10):
                 self.assertIsNone(self.store.get_lyrics("track_unbounded", 7))
-                self.assertNotIn("track_unbounded", self.store._data["lyrics"])
+                self.assertNotIn("track_unbounded", self.store._cache_data["lyrics"])
 
     def test_max_age_s_zero_or_negative_does_not_disable_expiration(self):
         now = 10_000_000.0
@@ -479,7 +483,7 @@ class CacheTtlSection7Test(unittest.TestCase):
         with mock.patch("storage.time.time", return_value=now + (4 * 86400)):
             # Passing max_age_s=0 must NOT allow unbounded caching; it clamps to default 3 days
             self.assertIsNone(self.store.get_lyrics("song_zero_ttl", 7, max_age_s=0))
-            self.assertNotIn("song_zero_ttl", self.store._data["lyrics"])
+            self.assertNotIn("song_zero_ttl", self.store._cache_data["lyrics"])
 
     def test_max_age_s_clamped_to_30_days(self):
         now = 10_000_000.0
@@ -490,7 +494,7 @@ class CacheTtlSection7Test(unittest.TestCase):
         with mock.patch("storage.time.time", return_value=now + (31 * 86400)):
             # Passing max_age_s=99999999 must clamp to 30 days and evict at 31 days
             self.assertIsNone(self.store.get_lyrics("song_big_ttl", 7, max_age_s=99999999))
-            self.assertNotIn("song_big_ttl", self.store._data["lyrics"])
+            self.assertNotIn("song_big_ttl", self.store._cache_data["lyrics"])
 
     def test_scrub_strictly_evicts_lyrics_exceeding_30_days(self):
         now = 10_000_000.0
@@ -502,8 +506,8 @@ class CacheTtlSection7Test(unittest.TestCase):
         with mock.patch("storage.time.time", return_value=now):
             removed = self.store.scrub_lyrics(11)
             self.assertEqual(removed, 1)
-            self.assertNotIn("stale_month_old", self.store._data["lyrics"])
-            self.assertIn("fresh_two_days", self.store._data["lyrics"])
+            self.assertNotIn("stale_month_old", self.store._cache_data["lyrics"])
+            self.assertIn("fresh_two_days", self.store._cache_data["lyrics"])
 
 
 class ApiKeyRejectionTest(unittest.TestCase):
@@ -620,6 +624,180 @@ class ApiKeyRejectionTest(unittest.TestCase):
             cm.flush()
             reopened = storage.CacheManager(filepath=fp)
             self.assertEqual(reopened.get_setting("sample_key"), "sample_val")
+
+
+class SplitStorageAndMigrationTest(unittest.TestCase):
+    """Tests split durable/disposable stores, migration, backup, and clear_lyrics_cache."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        self.base = Path(self.tmp_dir)
+        self.state_path = self.base / "user_state.json"
+        self.cache_path = self.base / "lyrics_cache.json"
+        self.legacy_path = self.base / "spotify_cache.json"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_migrates_legacy_cache_without_data_loss(self):
+        now = 10_000_000.0
+        legacy_payload = {
+            "latency_ms": {"song___artist": 250},
+            "window": {"width": 1024, "height": 768, "x": 40, "y": 50, "mini": {"width": 420, "height": 540}},
+            "ttml": {
+                "files": {"a.ttml": {"title": "Song A"}},
+                "bindings": {"song___artist": {"file": "a.ttml", "enabled": True}},
+            },
+            "settings": {
+                "spicy_api_key": "sl_pk_live_1234567890",
+                "profiles": {"night": {"accent": "#ff5500"}},
+            },
+            "customization": {
+                "state": {"glow": 0.8},
+                "presets": {"p1": {"id": "p1", "name": "Preset One"}},
+                "active_preset_id": "p1",
+            },
+            "tracks": {"song___artist": "sp_track_123"},
+            "lyrics": {
+                "fresh": {"parser_version": 7, "lines": ["ok"], "saved_at": now - 60},
+                "stale": {"parser_version": 7, "lines": ["old"], "saved_at": now - (31 * 86400)},
+            },
+        }
+        self.legacy_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+
+        with mock.patch("storage.time.time", return_value=now):
+            cm = storage.CacheManager(
+                state_filepath=self.state_path,
+                cache_filepath=self.cache_path,
+                legacy_filepath=self.legacy_path,
+            )
+
+        # Legacy file is left intact on disk
+        self.assertTrue(self.legacy_path.exists())
+        self.assertTrue(self.state_path.exists())
+        self.assertTrue(self.cache_path.exists())
+
+        # Durable state preserved verbatim
+        self.assertEqual(cm.get_latency("song___artist", 0), 250)
+        self.assertEqual(cm.get_window_geometry()["width"], 1024)
+        self.assertEqual(cm.get_mini_size(), {"width": 420, "height": 540})
+        self.assertEqual(cm.get_ttml_files()["a.ttml"]["title"], "Song A")
+        self.assertEqual(cm.ttml_bindings()["song___artist"], {"file": "a.ttml", "enabled": True})
+        self.assertEqual(cm.get_setting("spicy_api_key"), "sl_pk_live_1234567890")
+        self.assertEqual(cm.get_profiles(), {"night": {"accent": "#ff5500"}})
+        self.assertEqual(cm.get_customization_state(), {"glow": 0.8})
+        self.assertEqual(cm.get_customization_active_preset(), "p1")
+        self.assertEqual(cm.get_custom_preset("p1")["name"], "Preset One")
+
+        # Disposable cache migrated and expired entry pruned
+        self.assertEqual(cm.get_track("song___artist"), "sp_track_123")
+        with mock.patch("storage.time.time", return_value=now):
+            self.assertIsNotNone(cm.get_lyrics("fresh", 7))
+            self.assertIsNone(cm.get_lyrics("stale", 7))
+
+        # No durable keys leak into lyrics_cache.json and no cache keys leak into user_state.json
+        state_disk = json.loads(self.state_path.read_text(encoding="utf-8"))
+        cache_disk = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        self.assertNotIn("tracks", state_disk)
+        self.assertNotIn("lyrics", state_disk)
+        self.assertNotIn("latency_ms", cache_disk)
+        self.assertNotIn("settings", cache_disk)
+
+    def test_migration_skipped_when_user_state_exists(self):
+        self.state_path.write_text(
+            json.dumps({"latency_ms": {"new___song": 100}, "window": {}, "ttml": {}, "settings": {}, "customization": {}}),
+            encoding="utf-8",
+        )
+        self.legacy_path.write_text(
+            json.dumps({"latency_ms": {"old___song": 999}, "tracks": {"old": "t"}}),
+            encoding="utf-8",
+        )
+        cm = storage.CacheManager(
+            state_filepath=self.state_path,
+            cache_filepath=self.cache_path,
+            legacy_filepath=self.legacy_path,
+        )
+        self.assertEqual(cm.get_latency("new___song", 0), 100)
+        self.assertEqual(cm.get_latency("old___song", 0), 0)
+        self.assertIsNone(cm.get_track("old"))
+
+    def test_migration_write_error_warns_instead_of_crashing(self):
+        self.legacy_path.write_text(
+            json.dumps({"latency_ms": {"song": 120}, "tracks": {"t": "1"}}),
+            encoding="utf-8",
+        )
+        with mock.patch.object(storage.CacheManager, "_save_atomic", side_effect=OSError("read-only")):
+            cm = storage.CacheManager(
+                state_filepath=self.state_path,
+                cache_filepath=self.cache_path,
+                legacy_filepath=self.legacy_path,
+            )
+        self.assertEqual(cm.get_latency("song", 0), 120)
+        self.assertEqual(cm.get_track("t"), "1")
+
+    def test_corrupt_user_state_creates_backup(self):
+        self.state_path.write_text("{corrupt", encoding="utf-8")
+        cm = storage.CacheManager(
+            state_filepath=self.state_path,
+            cache_filepath=self.cache_path,
+            legacy_filepath=self.legacy_path,
+        )
+        backup = self.state_path.with_name("user_state.json.corrupt.bak")
+        self.assertTrue(backup.exists())
+        self.assertEqual(backup.read_text(encoding="utf-8"), "{corrupt")
+        self.assertEqual(cm.get_window_geometry(), {})
+
+    def test_corrupt_lyrics_cache_preserves_durable_state(self):
+        cm = storage.CacheManager(
+            state_filepath=self.state_path,
+            cache_filepath=self.cache_path,
+            legacy_filepath=self.legacy_path,
+        )
+        cm.set_latency("song___artist", -150)
+        cm.save_custom_preset("fav", {"name": "Favorite"})
+        cm.flush()
+
+        self.cache_path.write_text("[not-an-object", encoding="utf-8")
+        reloaded = storage.CacheManager(
+            state_filepath=self.state_path,
+            cache_filepath=self.cache_path,
+            legacy_filepath=self.legacy_path,
+        )
+        self.assertEqual(reloaded._cache_data, {"tracks": {}, "lyrics": {}})
+        self.assertEqual(reloaded.get_latency("song___artist", 0), -150)
+        self.assertEqual(reloaded.get_custom_preset("fav"), {"name": "Favorite"})
+
+    def test_clear_lyrics_cache_preserves_durable_state(self):
+        cm = storage.CacheManager(
+            state_filepath=self.state_path,
+            cache_filepath=self.cache_path,
+            legacy_filepath=self.legacy_path,
+        )
+        cm.set_latency("song___artist", 300)
+        cm.set_ttml_binding("song___artist", "a.ttml", enabled=True)
+        cm.save_window_size(1200, 800)
+        cm.set_setting("spicy_api_key", "sl_pk_keep_me")
+        cm.save_custom_preset("p1", {"name": "Keep"})
+        cm.set_track("song___artist", "track_1")
+        cm.set_lyrics("song___artist", {"parser_version": 7, "lines": ["line"]})
+        cm.flush()
+
+        result = cm.clear_lyrics_cache()
+        self.assertEqual(result, {"cleared_tracks": 1, "cleared_lyrics": 1})
+
+        # Reload from disk to verify persistence
+        reloaded = storage.CacheManager(
+            state_filepath=self.state_path,
+            cache_filepath=self.cache_path,
+            legacy_filepath=self.legacy_path,
+        )
+        self.assertIsNone(reloaded.get_track("song___artist"))
+        self.assertIsNone(reloaded.get_lyrics("song___artist", 7))
+        self.assertEqual(reloaded.get_latency("song___artist", 0), 300)
+        self.assertEqual(reloaded.ttml_bindings()["song___artist"], {"file": "a.ttml", "enabled": True})
+        self.assertEqual(reloaded.get_window_geometry()["width"], 1200)
+        self.assertEqual(reloaded.get_setting("spicy_api_key"), "sl_pk_keep_me")
+        self.assertEqual(reloaded.get_custom_preset("p1"), {"name": "Keep"})
 
 
 if __name__ == "__main__":

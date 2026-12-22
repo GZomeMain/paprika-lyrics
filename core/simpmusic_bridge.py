@@ -386,7 +386,7 @@ class SimpMusicBridge:
             if self.window_api:
                 return self.window_api.toggle_fullscreen()
         elif action == "settings":
-            self._push_js("toggleSettings();\n")
+            self._push_js("window.toggleSettings();\n")
             return True
         elif action == "show":
             if self.window:

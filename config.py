@@ -175,6 +175,12 @@ def debug_log(*args):
 # The cache holds the user's listening history, so it is data, not a bundled
 # resource. `.gitignore` names the file, not the folder, so the default beside
 # the app is still the one the README documents.
+# Durable user state (latency offsets, TTML index/bindings, window geometry,
+# settings, profiles, customization) is stored separately from disposable
+# network caches (`tracks`, `lyrics`). `CACHE_FILE` is retained as the legacy
+# pre-split path for automatic one-time zero-data-loss migration.
+USER_STATE_FILE = DATA_DIR / "user_state.json"
+LYRICS_CACHE_FILE = DATA_DIR / "lyrics_cache.json"
 CACHE_FILE = DATA_DIR / "spotify_cache.json"
 UI_DIR = RESOURCE_DIR / "ui"
 INDEX_HTML_PATH = UI_DIR / "index.html"
@@ -429,6 +435,25 @@ def clamp_cache_ttl(val: int | float | str | None) -> int:
 
 # Lyric cache freshness. Hard cap at 30 days per Developer Terms Section 7.
 CACHE_TTL_SECONDS = clamp_cache_ttl(os.getenv("SPICY_CACHE_TTL_SECONDS"))
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+# Multi-provider syllable-synced lyric pipeline settings (keyless fallbacks).
+AMLL_BASE_URL = os.getenv(
+    "AMLL_BASE_URL",
+    "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main",
+).rstrip("/")
+ENABLE_AMLL_PROVIDER = _env_bool("ENABLE_AMLL_PROVIDER", True)
+ENABLE_NETEASE_YRC = _env_bool("ENABLE_NETEASE_YRC", True)
+ENABLE_QQ_QRC_LIVE = _env_bool("ENABLE_QQ_QRC_LIVE", False)
+PROVIDER_MISS_TTL_SECONDS = 3600
+PROVIDER_MISS_MAX_ENTRIES = 500
 
 
 DEFAULT_WIDTH = 430

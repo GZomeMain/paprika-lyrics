@@ -4,7 +4,7 @@ const path = require('path');
 const rootDir = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(rootDir, 'ui', 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(rootDir, 'ui', 'style.css'), 'utf8');
-const js = fs.readFileSync(path.join(rootDir, 'ui', 'app.js'), 'utf8');
+const js = require('./_helpers/app_source').readAppSource();
 
 let failed = 0;
 function check(name, pass, detail = '') {
@@ -29,8 +29,8 @@ const qpHtml = html.substring(qpStart, qpEnd > qpStart ? qpEnd : html.length);
 check('Zero glowing status orbs/dots (.sp-sub-dot)', !qpHtml.includes('sp-sub-dot'));
 check('Zero sparkle emoji/symbols in settings modal', !/[\u2728\u2B50\u2605\uD83D\uDCAB]/.test(qpHtml));
 check('Tactile hardware keycaps present', qpHtml.includes('sp-hardware-keycap'));
-check('Acoustic louvers present', qpHtml.includes('sp-louvers'));
-check('Knurled knob ribs present', qpHtml.includes('sp-knob-rib'));
+check('Horizontal sync dock present', qpHtml.includes('sp-sync-dock'));
+check('Sync offset numeric input present', qpHtml.includes('sync-dock-input'));
 check('Warm Obsidian Plum backdrop palette in CSS', css.includes('#09080c') || css.includes('#09070d'));
 check('Warm plum slate background #14101a in CSS', css.includes('#14101a'));
 check('Lavender/plum highlight #c084fc in CSS', css.includes('#c084fc'));

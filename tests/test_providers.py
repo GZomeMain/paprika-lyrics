@@ -1,0 +1,282 @@
+"""Offline unit tests for the pluggable lyric provider pipeline."""
+
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import config
+import core.lyrics as L
+from core.providers import (
+    AmllTtmlProvider,
+    NegativeMissCache,
+    NetEaseYrcProvider,
+    ProviderCooldown,
+    QrcProvider,
+    TrackQuery,
+    parse_qrc,
+    parse_retry_after,
+    parse_yrc,
+)
+
+
+SAMPLE_TTML = """\ufeff<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+    xmlns:amll="http://www.example.com/ns/amll"
+    itunes:timing="Word">
+  <head>
+    <metadata>
+      <amll:meta key="spotifyId" value="sp_test_123"/>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="00:01.000" end="00:02.500">
+        <span begin="00:01.000" end="00:01.400">Hel</span><span begin="00:01.400" end="00:01.800">lo</span> <span begin="00:01.900" end="00:02.500">world</span>
+      </p>
+    </div>
+  </body>
+</tt>
+"""
+
+
+def _resp(status_code=200, text="", payload=None, headers=None):
+    return SimpleNamespace(
+        status_code=status_code,
+        text=text,
+        headers=headers or {},
+        json=(lambda: payload) if payload is not None else (_raise_json),
+    )
+
+
+def _raise_json():
+    raise ValueError("not json")
+
+
+class NegativeMissCacheTest(unittest.TestCase):
+    def test_bounded_eviction_and_ttl(self):
+        cache = NegativeMissCache(max_entries=3, ttl_seconds=60.0)
+        cache.record_miss("amll", "k1")
+        cache.record_miss("amll", "k2")
+        cache.record_miss("amll", "k3")
+        cache.record_miss("amll", "k4")
+        self.assertEqual(len(cache), 3)
+        self.assertFalse(cache.is_miss("amll", "k1"))
+        self.assertTrue(cache.is_miss("amll", "k2"))
+        self.assertFalse(cache.is_miss("netease_yrc", "k2"))
+
+    def test_expired_entry_returns_false(self):
+        cache = NegativeMissCache(max_entries=10, ttl_seconds=0.5)
+        with mock.patch("core.providers.base.time.monotonic", return_value=100.0):
+            cache.record_miss("amll", "song_a")
+        with mock.patch("core.providers.base.time.monotonic", return_value=101.0):
+            self.assertFalse(cache.is_miss("amll", "song_a"))
+
+
+class ProviderCooldownTest(unittest.TestCase):
+    def test_parse_retry_after_and_clamp(self):
+        self.assertEqual(parse_retry_after(_resp(429, headers={"Retry-After": "12"})), 12.0)
+        self.assertEqual(parse_retry_after(_resp(429, headers={"retry-after": "9999"}), max_s=300.0), 300.0)
+        self.assertEqual(parse_retry_after(_resp(429, headers={"Retry-After": "-5"}), default_s=10.0), 10.0)
+        self.assertEqual(parse_retry_after(_resp(429, headers={"Retry-After": "abc"}), default_s=10.0), 10.0)
+
+    def test_cooldown_tracks_and_resets(self):
+        cd = ProviderCooldown(default_s=15.0, max_s=300.0)
+        self.assertFalse(cd.active())
+        cd.trip(20.0)
+        self.assertTrue(cd.active())
+        self.assertGreater(cd.remaining(), 0.0)
+        cd.reset()
+        self.assertFalse(cd.active())
+
+
+class AmllProviderTest(unittest.TestCase):
+    def test_parses_ttml_via_core_parser_and_reuses_spotify_id(self):
+        resolver_calls = []
+
+        def fake_resolver(*a, **k):
+            resolver_calls.append(a)
+            return "should_not_be_called"
+
+        provider = AmllTtmlProvider(
+            http_get_fn=lambda url, **k: _resp(200, text=SAMPLE_TTML),
+            spotify_resolver=fake_resolver,
+        )
+        query = TrackQuery(
+            title="Hello",
+            artist="World",
+            clean_title="Hello",
+            primary_artist="World",
+            spotify_track_id="sp_test_123",
+        )
+        res = provider.fetch(query)
+        self.assertIsNotNone(res)
+        self.assertEqual(res.source, "AMLL TTML DB")
+        self.assertEqual(res.provider_id, "amll")
+        self.assertEqual(res.attribution["provider"], "amll")
+        self.assertIsNone(res.attribution["maker"])
+        self.assertIsNone(res.attribution["uploader"])
+        self.assertGreater(res.syllables, 0)
+        self.assertEqual(res.track_id, "sp_test_123")
+        self.assertEqual(resolver_calls, [])
+
+    def test_malformed_xml_and_429_cooldown(self):
+        provider = AmllTtmlProvider(
+            http_get_fn=lambda url, **k: _resp(200, text="<tt><broken"),
+        )
+        q = TrackQuery("T", "A", "T", "A", spotify_track_id="sp_1")
+        self.assertIsNone(provider.fetch(q))
+        self.assertFalse(provider.in_cooldown())
+
+        cd_provider = AmllTtmlProvider(
+            http_get_fn=lambda url, **k: _resp(429, headers={"Retry-After": "30"}),
+        )
+        self.assertIsNone(cd_provider.fetch(q))
+        self.assertTrue(cd_provider.in_cooldown())
+
+
+class YrcParserAndProviderTest(unittest.TestCase):
+    def test_parse_yrc_with_metadata_headers_and_zero_duration(self):
+        raw = (
+            '{"t":0,"c":[{"tx":"作曲: "},{"tx":"Someone"}]}\n'
+            "[1000,2000](1000,300,0)Hel(1300,300,0)lo (1600,0,0)world\n"
+            "[3500,1200](3500,400,0)(oh (3900,400,0)yeah)\n"
+        )
+        trans = "[00:01.00]Bonjour le monde\n"
+        lines = parse_yrc(raw, translation_text=trans)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["text"], "Hello world")
+        self.assertEqual(lines[0]["translation"], "Bonjour le monde")
+        self.assertEqual(len(lines[0]["words"]), 2)
+        self.assertEqual(lines[0]["words"][0]["text"], "Hello")
+        self.assertGreater(lines[0]["words"][1]["endTimeMs"], lines[0]["words"][1]["startTimeMs"])
+        self.assertTrue(lines[1]["isBackground"])
+
+    def test_netease_fails_fast_on_html_and_403_trips_cooldown(self):
+        lyric_calls = []
+
+        provider_html = NetEaseYrcProvider(
+            http_post_fn=lambda *a, **k: _resp(200, text="<!DOCTYPE html><html>blocked</html>", headers={"Content-Type": "text/html"}),
+            http_get_fn=lambda *a, **k: lyric_calls.append(a),
+        )
+        q = TrackQuery("Hello", "Artist", "Hello", "Artist", duration_ms=200_000)
+        self.assertIsNone(provider_html.fetch(q))
+        self.assertEqual(lyric_calls, [])
+
+        provider_403 = NetEaseYrcProvider(
+            http_post_fn=lambda *a, **k: _resp(403, text="forbidden"),
+            http_get_fn=lambda *a, **k: lyric_calls.append(a),
+        )
+        self.assertIsNone(provider_403.fetch(q))
+        self.assertTrue(provider_403.in_cooldown())
+        self.assertEqual(lyric_calls, [])
+
+    def test_netease_hit_and_empty_yrc_miss(self):
+        search_payload = {
+            "result": {
+                "songs": [
+                    {"id": 42, "name": "Hello", "dt": 200_000, "ar": [{"name": "Artist"}]},
+                ]
+            }
+        }
+        empty_lyric = {"lrc": {"lyric": "[00:01.00]Hello"}, "yrc": {"lyric": ""}}
+        p_miss = NetEaseYrcProvider(
+            http_post_fn=lambda *a, **k: _resp(200, payload=search_payload),
+            http_get_fn=lambda *a, **k: _resp(200, payload=empty_lyric),
+        )
+        q = TrackQuery("Hello", "Artist", "Hello", "Artist", duration_ms=200_000)
+        self.assertIsNone(p_miss.fetch(q))
+
+        good_lyric = {"yrc": {"lyric": "[1000,1000](1000,400,0)Hel(1400,400,0)lo"}}
+        p_hit = NetEaseYrcProvider(
+            http_post_fn=lambda *a, **k: _resp(200, payload=search_payload),
+            http_get_fn=lambda *a, **k: _resp(200, payload=good_lyric),
+        )
+        res = p_hit.fetch(q)
+        self.assertIsNotNone(res)
+        self.assertEqual(res.source, "NetEase (YRC)")
+        self.assertEqual(res.attribution["provider"], "netease")
+        self.assertEqual(res.syllables, 2)
+
+
+class QrcParserAndProviderTest(unittest.TestCase):
+    def test_parse_qrc_word_order_and_offset(self):
+        raw = (
+            "[ti:Test]\n"
+            "[ar:Artist]\n"
+            "[offset:200]\n"
+            "[1000,2000]Hel(1000,300)lo (1300,300)world(1600,400)\n"
+        )
+        lines = parse_qrc(raw)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["startTimeMs"], 1200.0)
+        self.assertEqual(lines[0]["text"], "Hello world")
+        self.assertEqual(lines[0]["words"][0]["syllables"][0]["text"], "Hel")
+        self.assertEqual(lines[0]["words"][0]["syllables"][1]["text"], "lo")
+
+    def test_live_qq_disabled_by_default_and_plaintext_hook_works(self):
+        self.assertFalse(config.ENABLE_QQ_QRC_LIVE)
+        default_provider = QrcProvider()
+        self.assertFalse(default_provider.enabled())
+
+        hook_provider = QrcProvider(
+            qrc_fetcher=lambda q: "[1000,1000]Hi(1000,500) there(1500,500)"
+        )
+        self.assertTrue(hook_provider.enabled())
+        res = hook_provider.fetch(TrackQuery("T", "A", "T", "A"))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.source, "QQ Music (QRC)")
+        self.assertEqual(res.attribution["provider"], "qq_music")
+
+
+class PipelineFallbackOrderTest(unittest.TestCase):
+    def setUp(self):
+        L._MISS_CACHE.clear()
+        L.AMLL_PROVIDER.cooldown.reset()
+        L.NETEASE_YRC_PROVIDER.cooldown.reset()
+        L.QRC_PROVIDER.cooldown.reset()
+
+    def test_keyless_falls_through_to_amll_and_clears_resolve_note(self):
+        with mock.patch.object(L, "get_spicy_api_key", return_value=""), \
+             mock.patch.object(L, "fetch_lrclib", return_value=[]), \
+             mock.patch.object(L, "resolve_spotify_track_id", return_value="sp_test_123"), \
+             mock.patch.object(L, "http_get", return_value=_resp(200, text=SAMPLE_TTML)), \
+             mock.patch.object(L.CACHE, "get_lyrics", return_value=None), \
+             mock.patch.object(L.CACHE, "set_lyrics", return_value=None):
+            lines, source, tid, diag = L.fetch_lyrics("Hello", "World", 200_000)
+
+        self.assertEqual(source, "AMLL TTML DB")
+        self.assertEqual(tid, "sp_test_123")
+        self.assertEqual(diag["resolve"], "")
+        self.assertEqual(diag["attribution"]["provider"], "amll")
+        self.assertIn("spicy:no-key", diag["provider_chain"])
+        self.assertIn("amll:hit", diag["provider_chain"])
+
+    def test_spotify_resolved_once_across_spicy_404_and_amll(self):
+        resolve_mock = mock.Mock(return_value="sp_once")
+
+        def fake_get(url, **k):
+            if "spicylyrics" in url:
+                return _resp(404)
+            return _resp(200, text=SAMPLE_TTML)
+
+        with mock.patch.object(L, "get_spicy_api_key", return_value="sl_pk_test"), \
+             mock.patch.object(L, "fetch_lrclib", return_value=[]), \
+             mock.patch.object(L, "resolve_spotify_track_id", resolve_mock), \
+             mock.patch.object(L, "http_get", side_effect=fake_get), \
+             mock.patch.object(L.CACHE, "get_lyrics", return_value=None), \
+             mock.patch.object(L.CACHE, "set_lyrics", return_value=None):
+            lines, source, tid, diag = L.fetch_lyrics("Hello", "World", 200_000)
+
+        self.assertEqual(source, "AMLL TTML DB")
+        self.assertEqual(resolve_mock.call_count, 1)
+
+    def test_fallback_attribution_maps_new_providers(self):
+        self.assertEqual(L._build_fallback_attribution("AMLL TTML DB")["provider"], "amll")
+        self.assertEqual(L._build_fallback_attribution("NetEase (YRC)")["provider"], "netease")
+        self.assertEqual(L._build_fallback_attribution("QQ Music (QRC)")["provider"], "qq_music")
+
+
+if __name__ == "__main__":
+    unittest.main()

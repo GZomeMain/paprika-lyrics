@@ -187,7 +187,8 @@ PL_ONEFILE=1 python -m PyInstaller PaprikaLyrics.spec --noconfirm --distpath dis
 | **Lyrics are slightly ahead or behind the audio** | Use <kbd>Ctrl</kbd> + <kbd>[</kbd> or <kbd>Ctrl</kbd> + <kbd>]</kbd> to nudge sync in ±50 ms steps (saved per song). |
 | **Cannot click or drag the window** | Click-through mode is active. Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> to restore mouse input. |
 | **Duration shows `--:--`** | Some browsers/players omit duration until playback starts. |
-| **Reset all settings and cache** | Exit Paprika and delete the local `.webview/` folder and `spotify_cache.json`. |
+| **Clear cached lyrics** | Open *Settings → Diagnostics* and click **Clear lyrics cache**. This clears only `lyrics_cache.json` and preserves your latency offsets, TTML bindings, window geometry, and presets. |
+| **Reset all settings and cache** | Exit Paprika and delete the local `.webview/` folder, `user_state.json`, `lyrics_cache.json` (and legacy `spotify_cache.json` if present). |
 
 ---
 

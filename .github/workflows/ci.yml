@@ -55,14 +55,58 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
 
-      # app.js is the whole overlay; a parse error blanks the window, and no
-      # Python test would notice.
+      - name: Install UI build & typecheck devDependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build UI bundle (frontend/src -> ui/app.js)
+        run: npm run build:ui
+
+      - name: Verify committed ui/app.js matches build output
+        run: git diff --exit-code ui/app.js
+
+      - name: Typecheck modular JS (tsc --noEmit)
+        run: npm run typecheck
+
+      # app.js, customization.js, customization_modules.js, and the JS tests
+      # are parsed before running so a syntax error fails fast with a clear file name.
       - name: Check JavaScript parses
+        shell: pwsh
         run: |
           node --check ui/app.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check ui/customization.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check ui/customization_modules.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check tools/ui-preview-regression.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check tools/run-ui-preview-regression.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem tests -Filter *.js | Sort-Object Name | ForEach-Object {
+            Write-Host "node --check tests/$($_.Name)"
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      # Run all Node.js unit/DOM/contract test suites (pure stdlib, no browser needed).
+      - name: Run JavaScript test suites
+        shell: pwsh
+        run: |
+          $tests = @(Get-ChildItem tests -Filter *.js | Sort-Object Name)
+          $failed = @()
+          foreach ($t in $tests) {
+            Write-Host "=== node tests/$($t.Name) ==="
+            node $t.FullName
+            if ($LASTEXITCODE -ne 0) {
+              $failed += $t.Name
+            }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error "Failed JS test suites: $($failed -join ', ')"
+            exit 1
+          }
 
       # Runs the preview regression checks for real, in the Edge that is already
       # on the runner image. Before this, the ~1,700 lines of UI assertions were

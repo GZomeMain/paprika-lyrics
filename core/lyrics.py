@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
+from typing import Callable
 import config
 from config import (get_spicy_api_key, APP_VERSION, PARSER_VERSION,
                     debug_log, warn_missing_api_key)
@@ -9,8 +10,41 @@ from core.metadata import extract_clean_metadata, track_cache_key
 from core.resolver import http_get, resolve_spotify_track_id
 from core.parser import count_syllables, parse_spicy_body, parse_lrc
 from core.ttml_library import TTML_LIBRARY
+from core.providers import (
+    AmllTtmlProvider,
+    NetEaseYrcProvider,
+    NegativeMissCache,
+    QrcProvider,
+    TrackQuery,
+    build_amll_attribution,
+    build_lrclib_attribution,
+    build_netease_attribution,
+    build_qrc_attribution,
+    lines_look_corrupt as _shared_lines_look_corrupt,
+)
 
 ASYNC_EXECUTOR = ThreadPoolExecutor(max_workers=4)
+
+_MISS_CACHE = NegativeMissCache(
+    max_entries=config.PROVIDER_MISS_MAX_ENTRIES,
+    ttl_seconds=config.PROVIDER_MISS_TTL_SECONDS,
+)
+
+
+def _spicy_http_get(*args, **kwargs):
+    return http_get(*args, **kwargs)
+
+
+def _spicy_resolve_track_id(*args, **kwargs):
+    return resolve_spotify_track_id(*args, **kwargs)
+
+
+AMLL_PROVIDER = AmllTtmlProvider(
+    http_get_fn=_spicy_http_get,
+    spotify_resolver=_spicy_resolve_track_id,
+)
+NETEASE_YRC_PROVIDER = NetEaseYrcProvider(http_get_fn=_spicy_http_get)
+QRC_PROVIDER = QrcProvider()
 
 _API_KEY_WARNED = False
 _SPICY_COOLDOWN_LOCK = threading.Lock()
@@ -230,15 +264,13 @@ def _build_fallback_attribution(source: str | None = None, ttml: str = "") -> di
                 "uploader": None,
             }
     if "lrclib" in s:
-        return {
-            "provider": "lrclib",
-            "provider_label": "LRCLIB",
-            "raw_source": "LRCLIB",
-            "songwriters": [],
-            "maker": None,
-            "uploader": None,
-            "url": "https://lrclib.net",
-        }
+        return build_lrclib_attribution()
+    if "amll" in s:
+        return build_amll_attribution()
+    if "netease" in s or "yrc" in s:
+        return build_netease_attribution()
+    if "qq" in s or "qrc" in s:
+        return build_qrc_attribution()
     if "local" in s or ttml:
         return {
             "provider": "local",
@@ -287,7 +319,48 @@ def _build_fallback_attribution(source: str | None = None, ttml: str = "") -> di
     }
 
 
-def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple:
+def _body_needs_lrclib_ref(body: dict) -> bool:
+    """
+    True only when a Spicy body contains flat-syllable (Path 2) items without
+    native `Words` AND without their own `Text`, which are the only items that
+    use LRCLIB as a timing reference inside `parse_spicy_body()`.
+    """
+    if not isinstance(body, dict):
+        return False
+    body_type = str(body.get("Type") or body.get("type") or "").strip().lower()
+    if body_type == "static":
+        return False
+    content = body.get("Content")
+    if content is None:
+        content = body.get("content")
+    if not isinstance(content, list):
+        return False
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        words = item.get("Words")
+        if words is None:
+            words = item.get("words")
+        if isinstance(words, list) and words:
+            continue
+        syls = item.get("Syllables")
+        if syls is None:
+            syls = item.get("syllables")
+        if not (isinstance(syls, list) and syls):
+            continue
+        own_text = item.get("Text")
+        if own_text is None:
+            own_text = item.get("text")
+        if not (isinstance(own_text, str) and own_text.strip()):
+            return True
+    return False
+
+
+def fetch_spicy_with_id(
+    track_id: str,
+    lrclib_lines: list[dict] | None = None,
+    lrclib_getter: Callable[[], list[dict]] | None = None,
+) -> tuple:
     global _SPICY_COOLDOWN_UNTIL
     api_key = get_spicy_api_key()
     if track_id and api_key:
@@ -325,8 +398,16 @@ def fetch_spicy_with_id(track_id: str, lrclib_lines: list[dict] = None) -> tuple
                 debug_log("Spicy Lyrics returned an unexpected body type:", type(data).__name__)
                 return [], None, None
 
+            ref_lines = lrclib_lines
+            if ref_lines is None and lrclib_getter is not None and _body_needs_lrclib_ref(body):
+                try:
+                    ref_lines = lrclib_getter() or []
+                except Exception as exc:
+                    debug_log("Lazy LRCLIB reference fetch failed:", exc)
+                    ref_lines = []
+
             try:
-                lines, syl_count = parse_spicy_body(body, lrclib_lines=lrclib_lines)
+                lines, syl_count = parse_spicy_body(body, lrclib_lines=ref_lines)
             except Exception as exc:
                 # The parser is defensive, but a shape nobody anticipated must
                 # degrade to the LRCLIB fallback rather than propagate. A raise
@@ -464,7 +545,8 @@ def _build_diagnostics(source: str, cache: str, lines: list[dict],
                        syllables: int | None = None, track_id: str | None = None,
                        album: str = "", metadata_source: str = "smtc",
                        ttml: str = "", ttml_match: str = "", resolve: str = "",
-                       attribution: dict | None = None) -> dict:
+                       attribution: dict | None = None,
+                       provider_chain: list[str] | None = None) -> dict:
     """
     Small, user-facing report of how this track's lyrics were obtained. Surfaced
     in the UI so a fallback to line-synced lyrics is explainable without stdout.
@@ -481,7 +563,7 @@ def _build_diagnostics(source: str, cache: str, lines: list[dict],
         timing = "Syllable"
     else:
         timing = "Line"
-    return {
+    diag = {
         "source": source,
         "cache": cache,
         "timing": timing,
@@ -499,11 +581,14 @@ def _build_diagnostics(source: str, cache: str, lines: list[dict],
         # its own metadata matched. Empty when no local file was involved.
         "ttml": ttml,
         "ttml_match": ttml_match,
-        # Empty whenever Spicy supplied the lyrics, so a healthy report carries
-        # no extra row — the UI only renders this one when it is set.
+        # Empty whenever a syllable provider supplied the lyrics, so a healthy
+        # report carries no extra row — the UI only renders this one when it is set.
         "resolve": resolve,
         "attribution": attribution or _build_fallback_attribution(source, ttml=ttml),
     }
+    if provider_chain is not None:
+        diag["provider_chain"] = list(provider_chain)
+    return diag
 
 
 def _local_ttml(title: str, artist: str, duration_ms: float | None, album: str | None):
@@ -593,30 +678,48 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
 
     _warn_key_once()
 
+    query = TrackQuery(
+        title=title,
+        artist=artist,
+        clean_title=c_title,
+        primary_artist=primary_artist,
+        album=album,
+        duration_ms=duration_ms,
+        metadata_source=metadata_source,
+        cache_key=lyrics_cache_key,
+    )
+    provider_chain: list[str] = []
+
     lrclib_future = ASYNC_EXECUTOR.submit(
         fetch_lrclib, c_title, primary_artist, duration_ms, album)
 
     # The Spicy chain (resolve ID -> fetch -> parse) runs as ONE background task,
-    # and only waits on LRCLIB at the last moment it is actually needed (parse
-    # time, not fetch time). Blocking on `lrclib_future.result()` up front held
-    # every track-load hostage to the slower of the two network calls: a slow
-    # LRCLIB response delayed the syllable-synced fetch from even starting, even
-    # though LRCLIB is only a timing reference for the minority of payloads with
-    # flat syllables. Now a slow LRCLIB costs nothing once the Spicy response is
-    # in hand — total latency is max(LRCLIB, ID+Spicy) instead of
-    # max(LRCLIB, ID) + Spicy.
+    # and passes `lrclib_future.result` lazily so LRCLIB is only awaited inside
+    # `fetch_spicy_with_id` after HTTP 200 JSON decode AND only when flat-syllable
+    # repair actually triggers. Total latency is max(LRCLIB, ID+Spicy) instead of
+    # waiting on LRCLIB before starting Spicy HTTP.
     def _spicy_chain():
         if not get_spicy_api_key():
+            provider_chain.append("spicy:no-key")
             return None, None
         with _SPICY_COOLDOWN_LOCK:
             if _SPICY_COOLDOWN_UNTIL - time.monotonic() > 0:
+                provider_chain.append("spicy:cooldown")
                 return None, None
         # The duration is a tie-breaker between Spotify's search hits: the wrong
         # pressing comes back as a 404 and costs the track its syllable timing.
         tid = resolve_spotify_track_id(title, artist, album, duration_ms)
+        if tid:
+            query.spotify_track_id = str(tid)
         if not tid:
+            provider_chain.append("spicy:no-track-id")
             return tid, None
-        return tid, fetch_spicy_with_id(tid, lrclib_lines=lrclib_future.result())
+        try:
+            res = fetch_spicy_with_id(tid, lrclib_getter=lrclib_future.result)
+        except TypeError:
+            # Backwards compatibility for test fakes accepting (track_id, lrclib_lines=...).
+            res = fetch_spicy_with_id(tid, lrclib_lines=None)
+        return tid, res
 
     spicy_future = ASYNC_EXECUTOR.submit(_spicy_chain)
 
@@ -629,14 +732,17 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
         elif len(spicy) == 2:
             lines, source = spicy[0], spicy[1]
             attribution = _build_fallback_attribution(source)
+    if lines and not _shared_lines_look_corrupt(lines):
+        provider_chain.append("spicy:hit")
+    elif lines:
+        lines = None
+        source = None
+        attribution = None
+        provider_chain.append("spicy:corrupt")
+    elif get_spicy_api_key() and track_id:
+        provider_chain.append("spicy:miss")
 
-    # Why syllable-synced lyrics were skipped, named for the resolve report. The
-    # three ways this pipeline loses them look identical from the outside — the
-    # overlay simply shows line timing — and they need different answers: a key
-    # the user can add, a track id the resolver should have found, or a song
-    # Spicy genuinely has no lyric for. Without this, a resolver that stopped
-    # resolving (every track, key or not, falling back to LRCLIB) reads exactly
-    # like "this song has no syllables".
+    # Why Spicy skipped syllable-synced lyrics, named for the resolve report.
     resolve_note = ""
     if not lines:
         active_key = get_spicy_api_key()
@@ -648,47 +754,78 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
             resolve_note = _get_last_auth_reject(active_key) or "no-lyrics"
 
     if lines:
-            syl_count = _count_syllables(lines)
+        syl_count = _count_syllables(lines)
+        CACHE.set_lyrics(lyrics_cache_key, {
+            "parser_version": PARSER_VERSION,
+            "source": source,
+            "lines": lines,
+            "track_id": track_id,
+            "syllables": syl_count,
+            "attribution": attribution,
+        })
+        return lines, source, track_id, _build_diagnostics(
+            source, "miss", lines, syl_count, track_id,
+            album=album, metadata_source=metadata_source,
+            attribution=attribution, provider_chain=provider_chain)
+
+    # Keyless syllable/word-synced waterfall: AMLL TTML DB -> NetEase YRC -> QRC.
+    for provider in (AMLL_PROVIDER, NETEASE_YRC_PROVIDER, QRC_PROVIDER):
+        if not provider.enabled():
+            provider_chain.append(f"{provider.name}:disabled")
+            continue
+        if provider.in_cooldown():
+            provider_chain.append(f"{provider.name}:cooldown")
+            continue
+        if _MISS_CACHE.is_miss(provider.name, lyrics_cache_key):
+            provider_chain.append(f"{provider.name}:miss-cached")
+            continue
+        try:
+            result = provider.fetch(query, lrclib_getter=lrclib_future.result)
+        except Exception as exc:
+            debug_log(f"Provider {provider.name} raised unexpectedly:", exc)
+            result = None
+        if query.spotify_track_id and not track_id:
+            track_id = query.spotify_track_id
+        if result and result.lines and not _shared_lines_look_corrupt(result.lines):
+            provider_chain.append(f"{provider.name}:hit")
+            syl_count = result.syllables or _count_syllables(result.lines)
+            out_tid = result.track_id or track_id
             CACHE.set_lyrics(lyrics_cache_key, {
                 "parser_version": PARSER_VERSION,
-                "source": source,
-                "lines": lines,
-                "track_id": track_id,
+                "source": result.source,
+                "lines": result.lines,
+                "track_id": out_tid,
                 "syllables": syl_count,
-                "attribution": attribution
+                "attribution": result.attribution,
             })
-            return lines, source, track_id, _build_diagnostics(
-                source, "miss", lines, syl_count, track_id,
-                album=album, metadata_source=metadata_source,
-                attribution=attribution)
+            return result.lines, result.source, out_tid, _build_diagnostics(
+                result.source, "miss", result.lines, syl_count, out_tid,
+                album=album, metadata_source=metadata_source, resolve="",
+                attribution=result.attribution, provider_chain=provider_chain)
+        _MISS_CACHE.record_miss(provider.name, lyrics_cache_key)
+        provider_chain.append(f"{provider.name}:miss")
 
     print("⚠️ Falling back to LRCLIB (Line-only timing)...")
     lrclib_lines = lrclib_future.result()
     if lrclib_lines:
-        lrclib_attr = {
-            "provider": "lrclib",
-            "provider_label": "LRCLIB",
-            "raw_source": "LRCLIB",
-            "songwriters": [],
-            "maker": None,
-            "uploader": None,
-            "url": "https://lrclib.net",
-        }
+        provider_chain.append("lrclib:hit")
+        lrclib_attr = build_lrclib_attribution()
         CACHE.set_lyrics(lyrics_cache_key, {
             "parser_version": PARSER_VERSION,
             "source": "LRCLIB",
             "lines": lrclib_lines,
             "track_id": track_id,
             "syllables": 0,
-            "attribution": lrclib_attr
+            "attribution": lrclib_attr,
         })
         return lrclib_lines, "LRCLIB", track_id, _build_diagnostics(
             "LRCLIB", "miss", lrclib_lines, 0, track_id,
             album=album, metadata_source=metadata_source, resolve=resolve_note,
-            attribution=lrclib_attr)
+            attribution=lrclib_attr, provider_chain=provider_chain)
 
+    provider_chain.append("lrclib:miss")
     none_attr = _build_fallback_attribution("None")
     return [], "None", track_id, _build_diagnostics(
         "None", "miss", [], 0, track_id,
         album=album, metadata_source=metadata_source, resolve=resolve_note,
-        attribution=none_attr)
+        attribution=none_attr, provider_chain=provider_chain)

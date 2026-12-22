@@ -513,7 +513,7 @@ console.log('PASS: PluggableParticleEngine zero-allocation recycling, color cach
 // ---------------------------------------------------------------------------
 console.log('\n--- Test 5: Integration Hooks in ui/app.js & ui/index.html ---');
 
-const appJs = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf-8');
+const appJs = require('./_helpers/app_source').readAppSource();
 const indexHtml = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf-8');
 
 // Assert hooks in app.js

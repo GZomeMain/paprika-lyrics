@@ -220,7 +220,10 @@ class FontDirTests(unittest.TestCase):
         # go through the host's folder rather than back to the store it used.
         src = (BASE_DIR / "ui" / "app.js").read_text(encoding="utf-8")
         for call in ("font_list", "font_import", "font_remove", "font_reveal", "font_data"):
-            self.assertIn(f"'{call}'", src, f"the sheet never calls {call}")
+            self.assertTrue(
+                f"'{call}'" in src or f'"{call}"' in src,
+                f"the sheet never calls {call}",
+            )
         self.assertNotIn("CUSTOM_FONT_LIMIT", src)
 
 

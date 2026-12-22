@@ -10,31 +10,33 @@ console.log('=== TEST SUITE: Background Controls, Posterize VFX & Unified Latenc
 
 const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf-8');
 const css = fs.readFileSync(path.join(__dirname, '../ui/style.css'), 'utf-8');
-const js = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf-8');
+const js = require('./_helpers/app_source').readAppSource();
 
 // --- 1. Latency Single Clean Indicator Unification ---
 console.log('--- 1. Latency Channel Readout Bay Unification ---');
 
 assert(html.includes('id="latency-display"'), 'FAIL: #latency-display must exist in HTML');
-assert(html.includes('id="sp-detent-indicator"'), 'FAIL: #sp-detent-indicator must exist in HTML');
+assert(html.includes('class="sp-sync-dock" id="sp-latency-channel"'), 'FAIL: horizontal .sp-sync-dock #sp-latency-channel must exist in HTML');
+assert(html.includes('id="sync-dock-input"'), 'FAIL: #sync-dock-input numeric readout must exist in HTML');
 
-// Assert duplicate box is suppressed in CSS
+// Assert legacy stacked duplicate detent indicator is absent from horizontal sync dock
 assert(
-  css.includes('.sp-detent-indicator') && css.includes('display: none !important;'),
-  'FAIL: .sp-detent-indicator must have display: none !important to eliminate duplicate stacked text box'
+  !html.includes('id="sp-detent-indicator"'),
+  'FAIL: duplicate #sp-detent-indicator box must not be present in horizontal .sp-sync-dock'
 );
-console.log('PASS: Redundant second detent box is suppressed in CSS (no stacked duplicate text boxes)');
+console.log('PASS: Horizontal .sp-sync-dock uses unified #sync-dock-input + #latency-display (no stacked duplicate detent box)');
 
-// Assert single indicator displays "0ms DETENT" when at 0ms
+// Assert single indicator updates cleanly for horizontal sync dock
 assert(
-  js.includes("dispTxt = isDetent ? '0ms DETENT' : latTxt;"),
-  'FAIL: updateLatencyUI must set dispTxt to 0ms DETENT when at center detent'
+  js.includes("const isDetent = Math.abs(clampedLat) === 0;") &&
+  js.includes("if (displayTag) displayTag.textContent = `${clampedLat > 0 ? '+' : ''}${clampedLat}ms`;"),
+  'FAIL: renderModalLatencyFader must update #latency-display and detent state'
 );
 assert(
-  js.includes("const dispTxt = isDetent ? '0ms DETENT' : `${clampedLat > 0 ? '+' : ''}${clampedLat}ms`;"),
-  'FAIL: renderModalLatencyFader must set dispTxt to 0ms DETENT when at center detent'
+  js.includes("syncDockInput.value = clampedLat > 0 ? `+${clampedLat}` : String(clampedLat);"),
+  'FAIL: renderModalLatencyFader must sync #sync-dock-input numeric readout'
 );
-console.log('PASS: Single digital readout shows "0ms DETENT" cleanly on 0ms detent');
+console.log('PASS: Horizontal sync dock updates #latency-display and #sync-dock-input cleanly');
 
 // Assert latency-display click and dblclick both trigger resetLatencyToZero
 assert(
@@ -43,16 +45,16 @@ assert(
 );
 console.log('PASS: Single unified digital readout triggers resetLatencyToZero on click and dblclick');
 
-// Assert detent pulse animation triggers on displayTag
+// Assert feedback animation triggers on horizontal sync dock on reset
 assert(
-  js.includes("displayTag.classList.add('detent-pulse');"),
-  'FAIL: resetLatencyToZero must trigger detent-pulse on latency-display'
+  js.includes("flashOptionFeedback(dock, 'heal');"),
+  'FAIL: resetLatencyToZero must trigger feedback pulse on #sp-latency-channel'
 );
 assert(
-  css.includes('.sp-digital-readout.detent-pulse'),
-  'FAIL: CSS must declare .sp-digital-readout.detent-pulse keyframe trigger'
+  css.includes('.detent-pulse'),
+  'FAIL: CSS must declare .detent-pulse keyframe trigger'
 );
-console.log('PASS: Unified digital readout triggers spring detent pulse on reset');
+console.log('PASS: Unified sync dock triggers visual feedback on reset');
 
 
 // --- 2. Background Blur Reduction & Posterize Filter ---

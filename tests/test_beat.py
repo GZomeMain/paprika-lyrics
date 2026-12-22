@@ -108,6 +108,35 @@ class OnsetExtractionTest(unittest.TestCase):
         self.assertEqual(_collect_onsets([{"words": [{"syllables": [{"startTimeMs": "x"}]}]}]), [])
         self.assertTrue(_collect_onsets([{"words": [{"syllables": [{"startTimeMs": 5}]}]}]))
 
+    def test_line_synced_fallback_when_words_empty(self):
+        lines = [
+            {
+                "startTimeMs": i * 2000.0,
+                "endTimeMs": i * 2000.0 + 1800.0,
+                "text": "ooh girl dont stop",
+                "words": [],
+            }
+            for i in range(10)
+        ]
+        onsets = _collect_onsets(lines)
+        self.assertEqual(len(onsets), 40)
+        plan = build_beat_plan(lines)
+        self.assertIsNotNone(plan)
+        self.assertTrue(plan["runs"])
+
+    def test_word_start_fallback_when_syllables_empty(self):
+        lines = [{
+            "startTimeMs": 0.0,
+            "endTimeMs": 1000.0,
+            "text": "one two",
+            "words": [
+                {"text": "one", "startTimeMs": 0.0, "endTimeMs": 400.0, "syllables": []},
+                {"text": "two", "startTimeMs": 500.0, "endTimeMs": 900.0, "syllables": []},
+            ],
+        }]
+        onsets = _collect_onsets(lines)
+        self.assertEqual([o.t for o in onsets], [0.0, 500.0])
+
 
 class TempoTest(unittest.TestCase):
     def test_reads_the_syllable_rate(self):

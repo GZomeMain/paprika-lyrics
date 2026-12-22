@@ -5,7 +5,7 @@ const assert = require('assert');
 console.log('=== TEST SUITE: Layout & Fullscreen Transitions State Regression ===\n');
 
 const cssPath = path.join(__dirname, '..', 'ui', 'style.css');
-const jsPath = path.join(__dirname, '..', 'ui', 'app.js');
+const jsPath = path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js');
 
 const css = fs.readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
 const js = fs.readFileSync(jsPath, 'utf8').replace(/\r\n/g, '\n');

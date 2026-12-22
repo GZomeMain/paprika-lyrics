@@ -9,7 +9,7 @@ const assert = require('assert');
 console.log('=== TEST SUITE: Visual Dynamics, Noise Shader & Particle Adaptation ===');
 
 const styleCss = fs.readFileSync(path.join(__dirname, '../ui/style.css'), 'utf-8');
-const appJs = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf-8');
+const appJs = require('./_helpers/app_source').readAppSource();
 
 // --- Test 1: Zoomed Background Drift Expansion ---
 console.log('\n--- 1. Zoomed Background Drift Expansion ---');

@@ -330,138 +330,341 @@
       </div>
     </aside>
 
-    <!-- Revamped Quick Controls Style Bar (Right Edge, Slim Vertical Bar ~46px) -->
-    <aside class="app-sidebar latency-rail" id="latency-rail" aria-label="Quick Controls Sidebar" data-no-drag>
-      <div class="sidebar-inner latency-rail-inner">
-        <!-- Top Utility Section: Settings, Pin & Profiles Hub -->
-        <div class="sidebar-group sidebar-group-top">
-          <button class="sidebar-icon-btn sidebar-corner-top" id="sidebar-btn-settings" onclick="toggleSettings(event); event.stopPropagation();"
-                  data-tooltip="Settings Console (Ctrl+,)" aria-label="Open settings console">
-            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3.2"/>
-              <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>
-            </svg>
-          </button>
-          <button class="sidebar-icon-btn" id="sidebar-btn-pin" onclick="toggleSidebarPin(event); event.stopPropagation();"
-                  data-tooltip="Pin style bar open" aria-label="Pin sidebar open">
-            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" y1="17" x2="12" y2="22"/>
-              <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h.5a1.5 1.5 0 0 0 0-3h-7a1.5 1.5 0 0 0 0 3H9v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
-            </svg>
-          </button>
-          <button class="sidebar-icon-btn sidebar-source-indicator" id="sidebar-current-source"
-                  onclick="toggleQuickProfileMenu(event); event.stopPropagation();"
-                  onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleQuickProfileMenu(event);}"
-                  data-tooltip="Players & Profiles Hub" aria-label="Players and Profiles Hub">
-            <span class="sidebar-source-icon" id="sidebar-source-icon">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-                <circle cx="9" cy="7" r="4"/>
-                <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>
-              </svg>
-            </span>
-          </button>
-        </div>
-
-        <div class="sidebar-divider" role="separator"></div>
-
-        <!-- Silky Tactile Latency Rail -->
-        <div class="sidebar-group sidebar-group-sync expanded-sync-group">
-          <!-- Advance Up Arrow Button (Replaces +50 text) -->
-          <button class="sidebar-icon-btn sidebar-arrow-btn latency-rail-btn" id="latency-rail-plus"
-                  data-tooltip="Advance +50ms (Hold to ramp)" aria-label="Sync earlier by 50ms">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="18 15 12 9 6 15"></polyline>
-            </svg>
-          </button>
-
-          <!-- Digital Readout + RST Detent Action -->
-          <div class="sidebar-sync-header">
-            <span class="sidebar-sync-val" id="latency-rail-value" onclick="resetLatencyToZero(event); event.stopPropagation();" title="Click to reset sync to 0ms">+0ms</span>
-            <button class="sidebar-rst-btn" id="sidebar-btn-rst" title="Reset sync to 0ms (Ctrl+0)" aria-label="Reset latency to zero">RST</button>
+    <!-- Dynamic Island Quick Controls (Right Edge: Slim Sync Spine + Expandable Tabbed Wing) -->
+    <aside class="app-sidebar latency-rail" id="latency-rail" aria-label="Quick Controls Island" data-no-drag>
+      <div class="island-shell">
+        <!-- Expandable Studio Wing (morphs smoothly leftward from the spine) -->
+        <div class="island-wing" id="island-wing" aria-hidden="true">
+          <div class="island-tabs" id="island-tabs" role="tablist" aria-label="Quick control sections">
+            <div class="island-tab-pill" id="island-tab-pill" aria-hidden="true"></div>
+            <button type="button" class="island-tab is-active" role="tab" id="island-tab-lyrics" data-island-tab="lyrics"
+                    aria-controls="island-panel-lyrics" aria-selected="true" onclick="setIslandTab('lyrics')">Lyrics</button>
+            <button type="button" class="island-tab" role="tab" id="island-tab-window" data-island-tab="window"
+                    aria-controls="island-panel-window" aria-selected="false" onclick="setIslandTab('window')">Window</button>
+            <button type="button" class="island-tab" role="tab" id="island-tab-hubs" data-island-tab="hubs"
+                    aria-controls="island-panel-hubs" aria-selected="false" onclick="setIslandTab('hubs')">Hubs</button>
           </div>
 
-          <!-- Silky Smooth Taller Vertical Fader (Clean, zero text collisions) -->
-          <div class="sidebar-sync-slider-col" id="sidebar-sync-slider-col" data-no-drag>
-            <div class="sidebar-sync-slider latency-slider" id="latency-slider"
-                 role="slider" tabindex="0" aria-valuemin="-3000" aria-valuemax="3000" aria-valuenow="0" aria-valuetext="+0ms"
-                 data-tooltip="Drag to adjust sync (-3000ms..+3000ms)" aria-label="Audio sync slider" data-no-drag>
-              <div class="latency-slider-track"></div>
-              <div class="latency-slider-fill" id="latency-slider-fill"></div>
-              <div class="latency-slider-center"></div>
-              <div class="latency-slider-thumb" id="latency-slider-thumb">
-                <span class="latency-thumb-notch"></span>
+          <div class="island-body" id="island-body">
+            <!-- Tab 1: Lyrics, Sync Decode & Quick Visuals -->
+            <div class="island-panel" id="island-panel-lyrics" role="tabpanel" aria-labelledby="island-tab-lyrics">
+              <div class="island-sync-decode">
+                <div class="island-nudge-row" role="group" aria-label="Fine sync nudge">
+                  <button type="button" class="island-chip-btn" onclick="nudgeLatency(-10); event.stopPropagation();" title="Delay 10ms">&minus;10</button>
+                  <button type="button" class="island-chip-btn island-chip-reset" id="island-btn-sync-zero" onclick="resetLatencyToZero(event); event.stopPropagation();" title="Reset sync to 0ms">0ms</button>
+                  <button type="button" class="island-chip-btn" onclick="nudgeLatency(10); event.stopPropagation();" title="Advance 10ms">+10</button>
+                </div>
+                <div class="island-mode-row">
+                  <button type="button" class="island-toggle-pill" id="island-pill-default" onclick="cycleDefaultLatency(event); event.stopPropagation();"
+                          title="Starting fallback offset for tracks without a saved nudge">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M19 21l-7-4.5L5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                    </svg>
+                    <span>Default</span>
+                    <span class="island-pill-state" id="island-pill-default-state">On</span>
+                  </button>
+                  <button type="button" class="island-toggle-pill" id="island-pill-auto" onclick="cycleAutoLatency(event); event.stopPropagation();"
+                          title="Auto-learns timing offset for players without a timeline">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>
+                    </svg>
+                    <span>Auto</span>
+                    <span class="island-pill-state" id="island-pill-auto-state">Off</span>
+                  </button>
+                </div>
               </div>
+
+              <div class="island-sep"></div>
+
+              <div class="island-control">
+                <div class="island-control-head">
+                  <span class="island-control-label">Text scale</span>
+                  <span class="island-control-val" id="island-badge-typescale">30px</span>
+                </div>
+                <input type="range" class="island-range" id="island-slider-typescale" min="18" max="60" step="1" value="30"
+                       aria-label="Lyric text scale">
+              </div>
+
+              <div class="island-inline-row">
+                <span class="island-control-label">Align</span>
+                <div class="island-seg" role="group" aria-label="Lyric alignment">
+                  <button type="button" class="island-seg-btn" data-island-align="left" onclick="setLyricAlignFromIsland('left')" aria-label="Align left">L</button>
+                  <button type="button" class="island-seg-btn" data-island-align="center" onclick="setLyricAlignFromIsland('center')" aria-label="Align center">C</button>
+                  <button type="button" class="island-seg-btn" data-island-align="right" onclick="setLyricAlignFromIsland('right')" aria-label="Align right">R</button>
+                </div>
+              </div>
+
+              <div class="island-grid-2">
+                <button type="button" class="island-tile-btn" id="sb-toggle-trans" onclick="toggleTranslations(event); event.stopPropagation();"
+                        aria-label="Toggle pronunciation or translations">
+                  <span class="island-tile-label">Romaji</span>
+                  <span class="island-tile-state" id="island-trans-state">On</span>
+                </button>
+                <button type="button" class="island-tile-btn" id="island-btn-linesync" onclick="cycleLineSync(); event.stopPropagation();"
+                        aria-label="Cycle line-by-line sync mode">
+                  <span class="island-tile-label">Line</span>
+                  <span class="island-tile-state" id="island-linesync-state">Auto</span>
+                </button>
+              </div>
+
+              <div class="island-sep"></div>
+
+              <div class="island-control">
+                <div class="island-control-head">
+                  <span class="island-control-label">Blur</span>
+                  <span class="island-control-val" id="island-badge-bg-blur">14px</span>
+                </div>
+                <input type="range" class="island-range" id="island-slider-bg-blur" min="0" max="60" step="1" value="14"
+                       aria-label="Background blur">
+              </div>
+
+              <div class="island-control">
+                <div class="island-control-head">
+                  <span class="island-control-label">Beat pulse</span>
+                  <span class="island-control-val" id="island-badge-beat">45%</span>
+                </div>
+                <input type="range" class="island-range" id="island-slider-beat" min="0" max="100" step="1" value="45"
+                       aria-label="Beat pulse intensity">
+              </div>
+
+              <div class="island-control">
+                <div class="island-control-head">
+                  <span class="island-control-label">Brightness</span>
+                  <span class="island-control-val" id="island-badge-bg-dim">74%</span>
+                </div>
+                <input type="range" class="island-range" id="island-slider-bg-dim" min="20" max="100" step="2" value="74"
+                       aria-label="Backdrop brightness">
+              </div>
+
+              <button type="button" class="island-row-btn" id="island-btn-motion" onclick="toggleMotion(); event.stopPropagation();"
+                      aria-label="Toggle motion effects">
+                <span>Motion effects</span>
+                <span class="island-row-val" id="island-motion-state">Full</span>
+              </button>
+            </div>
+
+            <!-- Tab 2: Window & Overlay Controls -->
+            <div class="island-panel" id="island-panel-window" role="tabpanel" aria-labelledby="island-tab-window" hidden>
+              <div class="island-grid-2">
+                <button type="button" class="island-tile-btn" id="sb-toggle-ontop" onclick="toggleAlwaysOnTop(event); event.stopPropagation();"
+                        aria-label="Toggle always on top">
+                  <span class="island-tile-label">On top</span>
+                  <span class="island-tile-state" id="island-ontop-state">Off</span>
+                </button>
+                <button type="button" class="island-tile-btn" id="island-btn-clickthrough" onclick="toggleClickThrough(); event.stopPropagation();"
+                        aria-label="Toggle click-through">
+                  <span class="island-tile-label">Click-thru</span>
+                  <span class="island-tile-state" id="island-clickthrough-state">Off</span>
+                </button>
+              </div>
+
+              <button type="button" class="island-row-btn" id="island-btn-opacity" onclick="cycleWindowOpacity(); event.stopPropagation();">
+                <span>Window opacity</span>
+                <span class="island-row-val" id="island-opacity-state">Off</span>
+              </button>
+              <button type="button" class="island-row-btn" id="island-btn-hover-fade" onclick="cycleHoverFade(); event.stopPropagation();">
+                <span>Hover fade</span>
+                <span class="island-row-val" id="island-hover-fade-state">Off</span>
+              </button>
+
+              <div class="island-sep"></div>
+
+              <div class="island-grid-2">
+                <button type="button" class="island-tile-btn" id="island-btn-card-vis" onclick="toggleTrackCardVisibility(); event.stopPropagation();">
+                  <span class="island-tile-label">Track card</span>
+                  <span class="island-tile-state" id="island-card-vis-state">Shown</span>
+                </button>
+                <button type="button" class="island-tile-btn" id="island-btn-card-pos" onclick="cycleCardPosition(); event.stopPropagation();">
+                  <span class="island-tile-label">Card side</span>
+                  <span class="island-tile-state" id="island-card-pos-state">Left</span>
+                </button>
+              </div>
+
+              <div class="island-grid-2">
+                <button type="button" class="island-tile-btn" id="sb-toggle-layout" onclick="cycleLayout(event); event.stopPropagation();"
+                        aria-label="Cycle layout">
+                  <span class="island-tile-label">Layout</span>
+                  <span class="island-tile-state" id="island-layout-state">Compact</span>
+                </button>
+                <button type="button" class="island-tile-btn" id="sb-toggle-fs" onclick="toggleFullscreen(event); event.stopPropagation();"
+                        aria-label="Toggle fullscreen">
+                  <span class="island-tile-label">Fullscreen</span>
+                  <span class="island-tile-state" id="island-fs-state">Off</span>
+                </button>
+              </div>
+
+              <p class="island-tip">Tip: press <kbd>Ctrl+Shift+M</kbd> to grab the mouse when click-through is on.</p>
+            </div>
+
+            <!-- Tab 3: Players & Profiles Hub (inline, no detached clipping popup) -->
+            <div class="island-panel" id="island-panel-hubs" role="tabpanel" aria-labelledby="island-tab-hubs" hidden>
+              <div class="island-section-head">
+                <span class="island-section-title">Active Players</span>
+                <button type="button" class="island-mini-action" id="island-btn-auto-source" onclick="unlockSource(event)"
+                        title="Auto-follow whichever player is actively playing">Auto-Follow</button>
+              </div>
+              <div class="island-hub-list" id="island-sources-list"></div>
+
+              <div class="island-sep"></div>
+
+              <div class="island-section-head">
+                <span class="island-section-title">Profiles</span>
+                <button type="button" class="island-mini-action" id="island-btn-toggle-add" onclick="toggleIslandAddProfile(event)">+ New</button>
+              </div>
+              <div class="island-inline-add" id="island-inline-add-row" hidden>
+                <input type="text" id="island-input-new-profile" class="island-inline-input" placeholder="Profile name..." maxlength="24"
+                       onkeydown="onIslandAddProfileKeyDown(event)">
+                <button type="button" class="island-inline-submit" onclick="submitIslandAddProfile(event)">Add</button>
+              </div>
+              <div class="island-hub-list" id="island-profile-list"></div>
+
+              <button type="button" class="island-link-btn" onclick="openProfilesSettings(); event.stopPropagation();">
+                Configure profiles &amp; rules&hellip;
+              </button>
             </div>
           </div>
 
-          <!-- Delay Down Arrow Button (Replaces -50 text) -->
-          <button class="sidebar-icon-btn sidebar-arrow-btn latency-rail-btn" id="latency-rail-minus"
-                  data-tooltip="Delay -50ms (Hold to ramp)" aria-label="Sync later by 50ms">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="6 9 12 15 18 9"></polyline>
-            </svg>
-          </button>
-
-          <!-- Latency Mode Controls: Always Vertical Stack (DEF on top, AUTO below) -->
-          <div class="sidebar-latency-modes vertical-modes">
-            <button class="sidebar-mode-btn" id="sidebar-btn-default-latency" onclick="cycleDefaultLatency(event); event.stopPropagation();"
-                    data-tooltip="Default Latency: Fixed fallback vs per-track" aria-label="Toggle Default Latency">
-              <span>DEF</span>
-            </button>
-            <button class="sidebar-mode-btn" id="sidebar-btn-auto-latency" onclick="cycleAutoLatency(event); event.stopPropagation();"
-                    data-tooltip="Auto Latency: Learn player timing error" aria-label="Toggle Auto Latency">
-              <span>AUTO</span>
-            </button>
+          <div class="island-foot">
+            <span class="island-foot-context" id="island-foot-context">Waiting for player</span>
+            <span class="island-foot-sync" id="island-foot-sync">Synced</span>
           </div>
         </div>
 
-        <div class="sidebar-divider" role="separator"></div>
+        <!-- Always-Anchored Slim Sync Spine (~50px) -->
+        <div class="sidebar-inner latency-rail-inner island-spine">
+          <div class="sidebar-group sidebar-group-top">
+            <button type="button" class="sidebar-icon-btn sidebar-corner-top" id="sidebar-btn-expand"
+                    onclick="toggleIslandExpanded(event); event.stopPropagation();"
+                    data-tooltip="Expand quick controls" aria-label="Expand quick controls" aria-expanded="false" aria-controls="island-wing">
+              <svg class="icon island-expand-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+            <button type="button" class="sidebar-icon-btn" id="sidebar-btn-pin"
+                    onclick="toggleSidebarPin(event); event.stopPropagation();"
+                    data-tooltip="Pin island open" aria-label="Pin island open">
+              <svg class="icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="17" x2="12" y2="22"/>
+                <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h.5a1.5 1.5 0 0 0 0-3h-7a1.5 1.5 0 0 0 0 3H9v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+              </svg>
+            </button>
+          </div>
 
-        <!-- Quick Utility Toggles: Always on Top, Layout, Fullscreen, Pronunciation -->
-        <div class="sidebar-group sidebar-group-actions">
-          <button class="sidebar-icon-btn" id="sb-toggle-ontop" onclick="toggleAlwaysOnTop(event); event.stopPropagation();"
-                  data-tooltip="Always On Top" aria-label="Toggle always on top">
-            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3.5" y="4.5" width="17" height="15" rx="2"/>
-              <path d="m8.5 13 3.5-3.5 3.5 3.5M12 9.5v7"/>
-            </svg>
-          </button>
-          <button class="sidebar-icon-btn" id="sb-toggle-layout" onclick="cycleLayout(event); event.stopPropagation();"
-                  data-tooltip="Toggle Layout (Compact / Split)" aria-label="Cycle layout">
-            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3.5" y="4.5" width="17" height="15" rx="2"/>
-              <path d="M9.5 4.5v15"/>
-            </svg>
-          </button>
-          <button class="sidebar-icon-btn" id="sb-toggle-fs" onclick="toggleFullscreen(event); event.stopPropagation();"
-                  data-tooltip="Toggle Fullscreen (F11)" aria-label="Toggle fullscreen">
-            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>
-            </svg>
-          </button>
-          <button class="sidebar-icon-btn sidebar-corner-bottom" id="sb-toggle-trans" onclick="toggleTranslations(event); event.stopPropagation();"
-                  data-tooltip="Toggle Pronunciation / Romaji" aria-label="Toggle pronunciation">
-            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m4.5 18 4.5-9 4.5 9M6 15h6M13.5 6h7M17 6v12M14.5 12h5"/>
-            </svg>
-          </button>
+          <div class="sidebar-divider" role="separator"></div>
+
+          <!-- Tactile Sync Fader with Clean Compact Readout & Icon Signifiers -->
+          <div class="sidebar-group sidebar-group-sync">
+            <button type="button" class="sidebar-icon-btn sidebar-arrow-btn latency-rail-btn" id="latency-rail-plus"
+                    data-tooltip="Advance +50ms (Hold to ramp)" aria-label="Sync earlier by 50ms">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="18 15 12 9 6 15"></polyline>
+              </svg>
+            </button>
+
+            <div class="sidebar-sync-header">
+              <span class="island-sync-readout is-zero" id="island-sync-readout"
+                    onclick="resetLatencyToZero(event); event.stopPropagation();"
+                    title="Click to reset sync to 0ms">0</span>
+              <span class="sidebar-sync-val sr-only" id="latency-rail-value" aria-live="polite">0ms</span>
+              <button type="button" class="sidebar-rst-btn is-zero" id="sidebar-btn-rst"
+                      data-tooltip="Reset sync to 0ms (Ctrl+0)" aria-label="Reset latency to zero">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                  <path d="M3 3v5h5"/>
+                </svg>
+              </button>
+            </div>
+
+            <div class="sidebar-sync-slider-col" id="sidebar-sync-slider-col" data-no-drag>
+              <div class="sidebar-sync-slider latency-slider" id="latency-slider"
+                   role="slider" tabindex="0" aria-valuemin="-3000" aria-valuemax="3000" aria-valuenow="0" aria-valuetext="0ms"
+                   data-tooltip="Drag to adjust sync (−3s to +3s)" aria-label="Audio sync slider" data-no-drag>
+                <div class="latency-slider-track"></div>
+                <div class="latency-slider-fill" id="latency-slider-fill"></div>
+                <div class="latency-slider-center"></div>
+                <div class="latency-slider-thumb" id="latency-slider-thumb">
+                  <span class="latency-thumb-notch"></span>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" class="sidebar-icon-btn sidebar-arrow-btn latency-rail-btn" id="latency-rail-minus"
+                    data-tooltip="Delay −50ms (Hold to ramp)" aria-label="Sync later by 50ms">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+
+            <!-- Icon-only Sync Mode Signifiers (Bookmark = Default offset, Sparkle = Auto sync) -->
+            <div class="sidebar-latency-modes vertical-modes">
+              <button type="button" class="sidebar-mode-btn" id="sidebar-btn-default-latency"
+                      onclick="cycleDefaultLatency(event); event.stopPropagation();"
+                      data-tooltip="Default offset: fixed fallback for fresh tracks" aria-label="Toggle default latency offset">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 21l-7-4.5L5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                </svg>
+              </button>
+              <button type="button" class="sidebar-mode-btn" id="sidebar-btn-auto-latency"
+                      onclick="cycleAutoLatency(event); event.stopPropagation();"
+                      data-tooltip="Auto sync: learns player timing error" aria-label="Toggle auto latency">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar-divider" role="separator"></div>
+
+          <!-- Bottom Utility Group: Player/Profiles Hub trigger & Settings Console -->
+          <div class="sidebar-group sidebar-group-actions">
+            <button type="button" class="sidebar-icon-btn sidebar-source-indicator" id="sidebar-current-source"
+                    onclick="openIslandHubs(event); event.stopPropagation();"
+                    data-tooltip="Players &amp; Profiles" aria-label="Open Players and Profiles">
+              <span class="sidebar-source-icon" id="sidebar-source-icon">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                  <circle cx="9" cy="7" r="4"/>
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+              </span>
+            </button>
+            <button type="button" class="sidebar-icon-btn sidebar-corner-bottom" id="sidebar-btn-settings"
+                    onclick="toggleSettings(event); event.stopPropagation();"
+                    data-tooltip="Settings (Ctrl+,)" aria-label="Open settings console">
+              <svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3.2"/>
+                <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </aside>
+    <div class="sidebar-edge-hint" id="sidebar-edge-hint" aria-hidden="true"></div>
     <div id="sidebar-floating-tooltip" class="sidebar-floating-tooltip" aria-hidden="true"></div>
 
-    <!-- Settings: a full-window sheet rather than a dropdown. Every option gets
-         a section, a real label and room to explain itself, which a 236px
-         popover could never do. It is four pages under one search field, so a
-         row is reached by the thing it changes or by its name. Same liquid
-         glass, over a near-black wash. -->
+    <!-- Settings: a full-window smoked glass sheet. Six pages under one search
+         field, so every row is reached by category or by name. -->
     <section class="settings-page" id="quick-panel" role="dialog" aria-modal="true"
              aria-label="Settings" aria-hidden="true" data-no-drag>
       <div class="sp-sheet">
         <header class="sp-head">
           <div class="sp-head-info">
-            <div class="sp-title">Settings Console</div>
+            <div class="sp-title">Settings</div>
+          </div>
+          <div class="sp-search">
+            <label class="sp-search-field" for="qp-search">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>
+              </svg>
+              <input id="qp-search" type="search" placeholder="Search settings…"
+                     aria-label="Search settings" autocomplete="off" spellcheck="false">
+              <button class="sp-search-clear" id="qp-search-clear" type="button"
+                      aria-label="Clear search">&#10005;</button>
+            </label>
+            <span class="sp-search-hint"><kbd>/</kbd></span>
           </div>
           <button class="sp-close" onclick="closeSettings()" title="Close (Esc)" aria-label="Close settings">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -471,28 +674,7 @@
           </button>
         </header>
 
-        <!-- One filter over every page below it. Four pages make a row reachable
-             if you know its page; this is how it is reached when the name is what
-             you have, and / is the whole interaction with it. -->
-        <div class="sp-search">
-          <label class="sp-search-field" for="qp-search">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>
-            </svg>
-            <input id="qp-search" type="search" placeholder="Search settings"
-                   aria-label="Search settings" autocomplete="off" spellcheck="false">
-            <button class="sp-search-clear" id="qp-search-clear" type="button"
-                    aria-label="Clear search">&#10005;</button>
-          </label>
-          <span class="sp-search-hint"><kbd>/</kbd></span>
-        </div>
-
-        <!-- Group-wise tabs: the same rows, on short pages, so the row you tune
-             mid-song is one click away instead of one scroll away. The strip
-             scrolls sideways rather than wrapping — a 320px window still has to
-             keep four readable labels. -->
-        <!-- Main Console Deck: Slates (80-85%) + Vertical Latency Channel (15-20%) -->
+        <!-- Main Console Deck: Slates + Vertical Sync Calibration Channel -->
         <div class="sp-console-deck">
           <div class="sp-slates-area">
             <div class="sp-tabs" id="qp-tabs" role="tablist" aria-label="Settings sections">
@@ -522,7 +704,7 @@
             <span>Visuals</span>
           </button>
           <button class="sp-tab" role="tab" id="qp-tab-customization" data-tab="customization"
-                  aria-controls="qp-panel-customization" aria-selected="false" tabindex="-1" title="Advanced Customization">
+                  aria-controls="qp-panel-customization" aria-selected="false" tabindex="-1" title="Customization (Experimental)">
             <svg class="sp-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="4" y1="21" x2="4" y2="14"/>
               <line x1="4" y1="10" x2="4" y2="3"/>
@@ -534,7 +716,7 @@
               <line x1="9" y1="8" x2="15" y2="8"/>
               <line x1="17" y1="16" x2="23" y2="16"/>
             </svg>
-            <span>Customization</span>
+            <span>Custom</span>
           </button>
           <button class="sp-tab" role="tab" id="qp-tab-profiles" data-tab="profiles"
                   aria-controls="qp-panel-profiles" aria-selected="false" tabindex="-1">
@@ -545,22 +727,18 @@
             <span>Profiles</span>
           </button>
           <button class="sp-tab" role="tab" id="qp-tab-diag" data-tab="diag"
-                  aria-controls="qp-panel-diag" aria-selected="false" tabindex="-1" title="Diagnostics &amp; Credits">
+                  aria-controls="qp-panel-diag" aria-selected="false" tabindex="-1" title="Diagnostics &amp; Credits" aria-label="Diagnostics and Credits">
             <svg class="sp-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
             </svg>
-            <span>Diagnostics &amp; Credits</span>
+            <span>Diagnostics</span>
           </button>
         </div>
 
         <div class="sp-body" id="qp-body">
           <div class="sp-empty" id="qp-empty" hidden></div>
-          <!-- Four pages, grouped by the thing each row changes rather than by how
-               often it is touched: the window's own behaviour is what you tune
-               while looking at the overlay, the two lyric pages are read while
-               listening, motion is how it moves, and the resolve report is the
-               set-once work last, still collapsed. The groups themselves are the
-               same rows they always were; only the page changed. -->
+          <!-- Six pages grouped by category: Window, Lyrics, Visuals, Custom,
+               Profiles, and Diagnostics & Credits. -->
           <div class="sp-panel" id="qp-panel-window" role="tabpanel" aria-labelledby="qp-tab-window">
             <section class="sp-group">
               <h2 class="sp-group-title">Window</h2>
@@ -592,12 +770,7 @@
                 <span class="qp-label">Card position</span>
                 <span class="qp-state" id="qp-card-position-state">Left</span>
               </button>
-              <p class="sp-hint">Opacity applies whenever the overlay is windowed — the hover
-                dip goes a little further while the pointer is over it, and <kbd
-                style="font-family:inherit;opacity:.6">Ctrl</kbd> holds it at your level. Fullscreen
-                always stays solid. With click-through on, <kbd
-                style="font-family:inherit;opacity:.6">Ctrl+Shift+M</kbd> hands the mouse back for a
-                few seconds so the window can still be moved.</p>
+              <p class="sp-hint">Windowed only — <kbd>Ctrl</kbd> holds opacity. With click-through on, press <kbd>Ctrl+Shift+M</kbd> to grab the mouse.</p>
             </section>
 
             <section class="sp-group" id="qp-group-ui-visibility" data-group-name="Interface Elements">
@@ -606,6 +779,7 @@
                 <span class="qp-label">Corner attribution</span>
                 <span class="qp-state" id="qp-corner-attr-state">On</span>
               </button>
+              <p class="sp-hint">Hiding corner attribution only hides the bottom-right badge; full songwriter and source credits at the bottom of the lyrics scroll remain permanently visible.</p>
               <button class="qp-row qp-action" id="qp-toggle-track-card" onclick="toggleTrackCardVisibility()">
                 <span class="qp-label">Floating track card</span>
                 <span class="qp-state" id="qp-track-card-state">On</span>
@@ -618,7 +792,7 @@
                 <span class="qp-label">Instrumental countdown chip</span>
                 <span class="qp-state" id="qp-countdown-chip-state">On</span>
               </button>
-              <p class="sp-hint">Advanced display controls for a clean or distraction-free view. Disabling corner attribution only hides the bottom-right floating badge; full songwriter and source credits at the bottom of the lyrics scroll remain permanently visible.</p>
+              <p class="sp-hint">Reopen Settings anytime with <kbd>Ctrl+,</kbd> (click-through: <kbd>Ctrl+Shift+T</kbd> / <kbd>M</kbd>).</p>
             </section>
           </div>
 
@@ -626,32 +800,6 @@
                aria-labelledby="qp-tab-lyrics" hidden>
             <section class="sp-group">
               <h2 class="sp-group-title">Sync</h2>
-              <div class="qp-row qp-static">
-                <span class="qp-label">Latency</span>
-                <div class="qp-stepper">
-                  <button class="qp-btn" onclick="nudgeLatency(-50)" title="Later by 50ms" aria-label="Sync later by 50 milliseconds">
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                         stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                      <path d="M7 12h10"/>
-                    </svg>
-                  </button>
-                  <span class="qp-value" id="qp-latency">+600ms</span>
-                  <button class="qp-btn" onclick="nudgeLatency(50)" title="Earlier by 50ms" aria-label="Sync earlier by 50 milliseconds">
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                         stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                      <path d="M12 7v10M7 12h10"/>
-                    </svg>
-                  </button>
-                </div>
-              </div>
-              <p class="sp-hint">Lyric timing against playback — a larger offset shows lyrics
-                earlier. Also on <kbd style="font-family:inherit;opacity:.6">Ctrl+[</kbd> later /
-                <kbd style="font-family:inherit;opacity:.6">Ctrl+]</kbd> earlier, saved per track.
-                Auto latency instead opens the song where the audio should be by now —
-                fetch time plus the beat it takes Windows to notice the track — then
-                learns this player's error from your Ctrl+[/] nudges, for
-                players that never report their position (the resolve report says &ldquo;no timeline
-                from player&rdquo;).</p>
               <button class="qp-row qp-action" id="qp-default-latency" onclick="cycleDefaultLatency()"
                       title="Starting offset for fresh tracks; saved per-track nudges always win">
                 <span class="qp-label">Default latency</span>
@@ -662,6 +810,7 @@
                 <span class="qp-label">Auto latency</span>
                 <span class="qp-state" id="qp-auto-latency-state">Off</span>
               </button>
+              <p class="sp-hint">Use the Sync dock below (or <kbd>Ctrl+[</kbd> / <kbd>Ctrl+]</kbd>) to nudge the active track.</p>
             </section>
 
             <section class="sp-group">
@@ -695,26 +844,23 @@
 
             <section class="sp-group">
               <h2 class="sp-group-title">Fonts</h2>
-              <button class="qp-row qp-action" id="qp-ui-font" onclick="cycleUiFont()">
-                <span class="qp-label">Interface</span>
-                <span class="qp-state" id="qp-ui-font-state">Inter</span>
-              </button>
-              <button class="qp-row qp-action" id="qp-font" onclick="cycleFont()">
+              <div class="qp-row qp-static font-dd-row">
                 <span class="qp-label">Lyrics</span>
-                <span class="qp-state" id="qp-font-state">System</span>
-              </button>
-              <!-- The faces themselves, managed as a list: every face the overlay
-                   can draw in, the ones in use marked, one click to give a face a
-                   job, and an import removed from its own row rather than by
-                   cycling onto it first. Rendered by renderFontPanel() from the
-                   font folder the host owns (core/font_library.py). -->
-              <div class="font-bar">
-                <button class="font-act" id="qp-font-add" onclick="importFonts()">Add font…</button>
-                <button class="font-act" id="qp-font-open" onclick="revealFonts()">Open folder</button>
+                <div class="font-dd" id="qp-font-dd-lyrics" data-role="lyrics"></div>
               </div>
-              <div class="font-status" id="qp-font-status" role="status" aria-live="polite"></div>
-              <div class="font-list" id="qp-font-list"></div>
-              <p class="sp-hint">Choose typography for lyrics and interface. Supports .ttf, .otf, and .woff2.</p>
+              <div class="qp-row qp-static font-dd-row">
+                <span class="qp-label">Interface</span>
+                <div class="font-dd" id="qp-font-dd-interface" data-role="interface"></div>
+              </div>
+              <div class="font-preview-strip" id="qp-font-preview-strip" aria-label="Active lyrics font preview">We are the light that never goes out</div>
+              <div class="font-footer-bar">
+                <div class="font-status" id="qp-font-status" role="status" aria-live="polite"></div>
+                <div class="font-bar">
+                  <button class="font-act" id="qp-font-add" onclick="importFonts()">Add font…</button>
+                  <button class="font-act" id="qp-font-open" onclick="revealFonts()">Folder</button>
+                </div>
+              </div>
+              <p class="sp-hint">Supports .ttf, .otf, and .woff2.</p>
             </section>
 
             <!-- Spicy Lyrics API Publishable Key -->
@@ -741,9 +887,9 @@
                 </div>
                 <div class="spicy-key-feedback" id="spicy-key-feedback" role="status" aria-live="polite"></div>
                 <div class="spicy-key-hint">
-                  Unlocks word-by-word (syllable-synced) lyrics using an approved publishable key (<code>sl_pk_…</code>; secret keys <code>sl_sk_…</code> are rejected). Spicy Lyrics is closing its App Catalog and moving client keys to approved apps &amp; the browser SDK — see
-                  <a href="https://developers.spicylyrics.org/docs/moving-to-the-sdk" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Developer Portal</a> and
-                  <a href="https://developers.spicylyrics.org/terms" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Terms</a>. Without a key, Paprika uses LRCLIB and local <code>.ttml</code> files.
+                  Requires an approved <code>sl_pk_…</code> key (<code>sl_sk_…</code> rejected).
+                  <a href="https://developers.spicylyrics.org/docs/moving-to-the-sdk" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Docs</a> ·
+                  <a href="https://developers.spicylyrics.org/terms" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Terms</a>.
                 </div>
               </div>
             </section>
@@ -764,7 +910,7 @@
               <div class="ttml-status" id="qp-ttml-status" role="status" aria-live="polite"></div>
               <div class="ttml-current" id="qp-ttml-current"></div>
               <div class="ttml-list" id="qp-ttml-list"></div>
-              <p class="sp-hint">Import Apple Music <code>.ttml</code> files for syllable-synced offline lyrics.</p>
+              <p class="sp-hint">Offline syllable-synced <code>.ttml</code> files.</p>
             </section>
           </div>
 
@@ -779,6 +925,10 @@
               <button class="qp-row qp-action" id="qp-motion-style" onclick="cycleMotionStyle()">
                 <span class="qp-label">Motion style</span>
                 <span class="qp-state" id="qp-motion-style-state">Auto</span>
+              </button>
+              <button class="qp-row qp-action" id="qp-anim-fps" onclick="cycleAnimFps()">
+                <span class="qp-label">Animation FPS</span>
+                <span class="qp-state" id="qp-anim-fps-state">Auto</span>
               </button>
 
               <!-- Advanced Continuous Visual Effects Sliders -->
@@ -802,6 +952,54 @@
                   </svg>
                 </button>
                 <div class="sp-sub-section" id="beat-sub" hidden>
+                  <div class="sp-slider-card sp-sub-card">
+                    <div class="sp-slider-header">
+                      <span class="sp-slider-title">Background Beat Movement</span>
+                      <span class="sp-slider-badge" id="badge-beat-bg">100%</span>
+                    </div>
+                    <input type="range" class="sp-range-slider" id="slider-beat-bg" min="0" max="150" step="1" value="100" oninput="onVisualSliderInput('beat-bg', this.value)" onchange="onVisualSliderChange('beat-bg', this.value)" aria-label="Beat-Driven Background Movement">
+                    <div class="sp-slider-labels">
+                      <span>Off</span>
+                      <span>Normal</span>
+                      <span>150%</span>
+                    </div>
+                  </div>
+                  <div class="sp-slider-card sp-sub-card">
+                    <div class="sp-slider-header">
+                      <span class="sp-slider-title">Background Speed (Ambient Drift)</span>
+                      <span class="sp-slider-badge" id="badge-bg-speed">100%</span>
+                    </div>
+                    <input type="range" class="sp-range-slider" id="slider-bg-speed" min="0" max="200" step="5" value="100" oninput="onVisualSliderInput('bg-speed', this.value)" onchange="onVisualSliderChange('bg-speed', this.value)" aria-label="Ambient Background Drift Speed">
+                    <div class="sp-slider-labels">
+                      <span>Still</span>
+                      <span>Normal</span>
+                      <span>2x</span>
+                    </div>
+                  </div>
+                  <div class="sp-slider-card sp-sub-card">
+                    <div class="sp-slider-header">
+                      <span class="sp-slider-title">Artwork Movement</span>
+                      <span class="sp-slider-badge" id="badge-beat-art">100%</span>
+                    </div>
+                    <input type="range" class="sp-range-slider" id="slider-beat-art" min="0" max="100" step="1" value="100" oninput="onVisualSliderInput('beat-art', this.value)" onchange="onVisualSliderChange('beat-art', this.value)" aria-label="Artwork Beat Movement Intensity">
+                    <div class="sp-slider-labels">
+                      <span>Off</span>
+                      <span>Balanced</span>
+                      <span>100%</span>
+                    </div>
+                  </div>
+                  <div class="sp-slider-card sp-sub-card">
+                    <div class="sp-slider-header">
+                      <span class="sp-slider-title">Background Warp / Distortion</span>
+                      <span class="sp-slider-badge" id="badge-beat-warp">Off</span>
+                    </div>
+                    <input type="range" class="sp-range-slider" id="slider-beat-warp" min="0" max="100" step="1" value="0" oninput="onVisualSliderInput('beat-warp', this.value)" onchange="onVisualSliderChange('beat-warp', this.value)" aria-label="Background Beat Warp and Distortion">
+                    <div class="sp-slider-labels">
+                      <span>Off</span>
+                      <span>Trippy</span>
+                      <span>100%</span>
+                    </div>
+                  </div>
                   <div class="sp-slider-card sp-sub-card">
                     <div class="sp-slider-header">
                       <span class="sp-slider-title">Chromatic Aberration</span>
@@ -923,7 +1121,7 @@
                   <span class="qp-state" id="qp-tilt-state">Subtle</span>
                 </button>
               </div>
-              <p class="sp-hint">Fine-tune ambient atmosphere, audio-reactive pulses, and particle intensity.</p>
+              <p class="sp-hint">Fine-tune pulses, glow, and particles.</p>
             </section>
 
             <!-- Background & Posterize Controls -->
@@ -1003,15 +1201,15 @@
                   </button>
                 </div>
               </div>
-              <p class="sp-hint">Transition smoothly between soft ambient blur and stylized silkscreen posterization.</p>
+              <p class="sp-hint">Soft blur to silkscreen posterization.</p>
             </section>
           </div>
 
           <!-- Advanced Customization Page (Pre-Alpha / Experimental) -->
           <div class="sp-panel" id="qp-panel-customization" role="tabpanel"
                aria-labelledby="qp-tab-customization" hidden>
-            <div class="sp-disclaimer-card" style="margin-bottom: 14px; border-left: 3px solid #f59e0b; background: rgba(245, 158, 11, 0.08); padding: 10px 14px; border-radius: 6px; font-size: 11.5px; line-height: 1.5; color: #fbbf24;">
-              ⚠️ <strong>Pre-Alpha Preview / Experimental:</strong> The advanced customization and preset engine is in active development and not finalized for production. Schemas and settings are subject to change.
+            <div class="sp-disclaimer-card" role="note">
+              <strong>Experimental</strong> — kept for debugging; defaults may change.
             </div>
 
             <!-- Group 1: Presets & Themes Hub -->
@@ -1068,8 +1266,7 @@
               <div class="cust-live-preview" id="cust-live-preview" aria-label="Live Customization Preview">
                 <div class="cust-preview-backdrop" aria-hidden="true"></div>
                 <div class="cust-preview-header">
-                  <span class="cust-field-label">Live Stage Preview</span>
-                  <span class="cust-preview-accent-dot" aria-hidden="true"></span>
+                  <span class="cust-field-label">Preview</span>
                 </div>
                 <div class="cust-preview-stage">
                   <div class="cust-preview-line is-active">Singing in the neon rain</div>
@@ -1078,7 +1275,7 @@
                 </div>
               </div>
 
-              <p class="sp-hint">Presets apply curated aesthetic themes across typography, shaders, dynamics, and responsiveness. Custom presets are persisted and can be exported as JSON files.</p>
+              <p class="sp-hint">Custom presets save locally and export as JSON.</p>
             </section>
 
             <!-- Group 2: Dynamic Typography & Lyrics -->
@@ -1469,7 +1666,7 @@
                 </select>
               </div>
 
-              <p class="sp-hint">Coordinates motion, micro-tilts, and glow pulses synchronously across artwork, live lyric lines, and canvas particle emitters.</p>
+              <p class="sp-hint">Coordinates pulses across art, lyrics, and particles.</p>
             </section>
 
             <!-- Group 5: Spatial Layout & Artwork -->
@@ -1625,7 +1822,7 @@
                 </div>
               </div>
 
-              <p class="sp-hint">Customize your color palette or let Paprika adapt dynamically from the active album artwork.</p>
+              <p class="sp-hint">Adapts automatically to artwork unless overridden.</p>
             </section>
           </div>
 
@@ -1681,11 +1878,11 @@
                 </div>
               </div>
 
-              <!-- Base Sync Offset -->
+              <!-- Default Offset -->
               <div class="qp-row qp-static">
                 <div class="qp-text-wrap">
-                  <span class="qp-label">Base Sync Offset</span>
-                  <span class="qp-sub">Default latency compensation for this profile</span>
+                  <span class="qp-label">Default offset</span>
+                  <span class="qp-sub">Starting latency for this profile</span>
                 </div>
                 <div class="qp-val">
                   <div class="profile-latency-stepper">
@@ -1696,11 +1893,11 @@
                 </div>
               </div>
 
-              <!-- Preferred Layout -->
+              <!-- Default Layout -->
               <div class="qp-row qp-static">
                 <div class="qp-text-wrap">
-                  <span class="qp-label">Preferred Layout</span>
-                  <span class="qp-sub">Display mode when this profile is active</span>
+                  <span class="qp-label">Default layout</span>
+                  <span class="qp-sub">Applied when this profile activates</span>
                 </div>
                 <div class="qp-val">
                   <div class="segmented-control" id="profile-layout-control">
@@ -1720,7 +1917,7 @@
                   <span class="sp-toggle-slider"></span>
                 </label>
               </div>
-              <p class="sp-hint">Automatically activates the bound profile when music starts on that player.</p>
+              <p class="sp-hint">Switch profiles automatically when playback moves.</p>
 
               <div class="source-mapping-list" id="source-mapping-list">
                 <!-- Injected dynamically by app.js: Spotify, SimpMusic, YouTube/Browser, VLC, Apple Music, Generic -->
@@ -1747,8 +1944,13 @@
                 <div class="qp-info-body" id="qp-info-body">
                 </div>
               </div>
+              <button class="qp-row qp-action" id="qp-clear-lyrics-cache"
+                      onclick="clearLyricsCache()">
+                <span class="qp-label">Clear lyrics cache</span>
+                <span class="qp-state" id="qp-clear-cache-status">Clear</span>
+              </button>
             </section>
-            <p class="sp-hint">Live telemetry of active lyrics provider, playback sync, TTML parser, and Spotify transport timeline.</p>
+            <p class="sp-hint">Provider, sync clock, and parser diagnostics. Clearing the lyrics cache removes cached songs and track IDs only; offsets, TTML bindings, window size, and presets are kept.</p>
 
             <!-- Contribution and Credits (Section 6 attribution) -->
             <section class="sp-group" id="qp-group-credits" data-static>
@@ -1761,9 +1963,6 @@
                     <span class="sp-credits-tag">CURRENT TRACK</span>
                     <span class="sp-credits-badge" id="sp-credits-provider-badge">Spicy Lyrics</span>
                   </div>
-                  <button type="button" class="sp-credits-pill-btn" id="sp-credits-corner-btn" onclick="toggleCornerAttribution()" title="Toggle bottom-right on-screen watermark">
-                    Corner badge: <strong class="sp-credits-corner-state" id="sp-credits-corner-pill">On</strong>
-                  </button>
                 </div>
                 <div class="qp-row qp-static" id="sp-credits-writers-row">
                   <span class="qp-label">Songwriters</span>
@@ -1777,13 +1976,9 @@
                   <span class="qp-label">Sync Uploader</span>
                   <span class="qp-value sp-credits-val" id="sp-credits-uploader">—</span>
                 </div>
-                <button type="button" class="qp-row qp-action sp-credits-toggle-row" id="qp-credits-corner-attr-toggle" onclick="toggleCornerAttribution()">
-                  <span class="qp-label">Corner watermark badge</span>
-                  <span class="qp-state" id="qp-credits-corner-attr-state">On</span>
-                </button>
-                <div class="sp-hint sp-credits-empty-hint" id="sp-credits-empty-hint" style="display: none;">No individual contributor metadata provided for this track.</div>
+                <div class="sp-hint sp-credits-empty-hint" id="sp-credits-empty-hint" style="display: none;">No contributor metadata for this track.</div>
                 <div class="sp-credits-footer-links">
-                  <p class="sp-hint">Paprika Lyrics is an unofficial, independent desktop app. Lyrics and synchronized timings are provided via <a href="https://developers.spicylyrics.org" class="sp-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics API</a>, community contributors, Apple Music, Spotify, and LRCLIB.</p>
+                  <p class="sp-hint">Independent app using <a href="https://developers.spicylyrics.org" class="sp-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics API</a> &amp; LRCLIB.</p>
                   <div class="sp-credits-actions">
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://spicylyrics.org');">Spicy Lyrics</button>
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://developers.spicylyrics.org');">API Portal</button>
@@ -1797,99 +1992,57 @@
           </div><!-- /#qp-panel-diag -->
         </div><!-- /#qp-body -->
           </div><!-- /.sp-slates-area -->
-
-          <!-- Dedicated Vertical Latency Channel (15–20% width on standard, reflows on compact) -->
-          <aside class="sp-latency-channel" id="sp-latency-channel" aria-label="Audio sync latency calibration">
-            <!-- Top acoustic louvers -->
-            <div class="sp-louvers" aria-hidden="true">
-              <span class="sp-louver-fin"></span>
-              <span class="sp-louver-fin"></span>
-              <span class="sp-louver-fin"></span>
-            </div>
-
-            <div class="sp-channel-header">
-              <span class="sp-channel-tag">SYNC CALIBRATION</span>
-              <span class="sp-channel-sub">OFFSET</span>
-            </div>
-
-            <!-- High-contrast Digital Readout -->
-            <div class="sp-readout-bay">
-              <div class="sp-digital-readout" id="latency-display" role="status" aria-label="Audio sync latency readout" title="Click to reset to 0ms">+0ms</div>
-              <div class="sp-detent-indicator" id="sp-detent-indicator" aria-hidden="true" style="display:none;">
-                <span class="sp-detent-text">0ms DETENT</span>
-              </div>
-            </div>
-
-            <!-- Vertical Fader Assembly -->
-            <div class="sp-fader-assembly">
-              <div class="sp-fader-scale" aria-hidden="true">
-                <span class="sp-scale-mark" data-val="+3s">+3s</span>
-                <span class="sp-scale-mark" data-val="+1.5s">+1.5s</span>
-                <span class="sp-scale-mark sp-scale-zero" data-val="0">0</span>
-                <span class="sp-scale-mark" data-val="-1.5s">-1.5s</span>
-                <span class="sp-scale-mark" data-val="-3s">-3s</span>
-              </div>
-
-              <div class="sp-fader-well">
-                <div class="sp-modal-fader" id="modal-latency-fader" role="slider"
-                     aria-label="Audio sync latency fader"
-                     aria-valuemin="-3000" aria-valuemax="3000" aria-valuenow="0" aria-valuetext="+0ms"
-                     tabindex="0">
-                  <div class="sp-fader-track" id="modal-fader-track">
-                    <div class="sp-fader-detent-notch" aria-hidden="true"></div>
-                    <div class="sp-fader-fill" id="modal-fader-fill"></div>
-                    <div class="sp-fader-knob" id="modal-fader-knob">
-                      <div class="sp-knob-rib"></div>
-                      <div class="sp-knob-rib"></div>
-                      <div class="sp-knob-center-line"></div>
-                      <div class="sp-knob-rib"></div>
-                      <div class="sp-knob-rib"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Quick-Nudge Tactile Keycaps -->
-            <div class="sp-nudge-rack">
-              <div class="sp-nudge-duo">
-                <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(-50)" title="-50ms later" aria-label="Minus 50 milliseconds">-50</button>
-                <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(-10)" title="-10ms later" aria-label="Minus 10 milliseconds">-10</button>
-              </div>
-              <button type="button" class="sp-hardware-keycap sp-keycap-rst" onclick="resetLatencyToZero()" title="Reset to 0ms" aria-label="Reset latency to zero">RST</button>
-              <div class="sp-nudge-duo">
-                <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(10)" title="+10ms earlier" aria-label="Plus 10 milliseconds">+10</button>
-                <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(50)" title="+50ms earlier" aria-label="Plus 50 milliseconds">+50</button>
-              </div>
-            </div>
-
-            <!-- Bottom acoustic louvers -->
-            <div class="sp-louvers sp-louvers-bottom" aria-hidden="true">
-              <span class="sp-louver-fin"></span>
-              <span class="sp-louver-fin"></span>
-              <span class="sp-louver-fin"></span>
-            </div>
-          </aside>
         </div><!-- /.sp-console-deck -->
 
-        <!-- Settings footer: version + attribution + close hint -->
-        <footer class="sp-foot">
-          <div class="sp-foot-brand">
-            <span class="sp-foot-logo">Paprika</span>
-            <span class="sp-foot-badge">Settings</span>
+        <!-- Full-Width Horizontal Sync Dock (hidden automatically on tiny windows <=440px wide or <=420px tall) -->
+        <div class="sp-sync-dock" id="sp-latency-channel" role="region" aria-label="Audio sync offset">
+          <div class="sp-sync-dock-left">
+            <span class="sp-sync-dock-label">Sync</span>
+            <label class="sp-num-wrap sp-sync-num-wrap" for="sync-dock-input" title="Type exact offset in milliseconds (-3000 to +3000)">
+              <input type="text" inputmode="numeric" id="sync-dock-input" class="sp-num-input sp-sync-num-input" value="0" aria-label="Sync offset milliseconds">
+              <span class="sp-num-unit">ms</span>
+            </label>
+            <span id="latency-display" class="sr-only" role="status" aria-live="polite">0ms</span>
           </div>
+
+          <div class="sp-sync-dock-track-wrap">
+            <span class="sp-scale-mark">-3s</span>
+            <div class="sp-modal-fader" id="modal-latency-fader" role="slider"
+                 aria-label="Audio sync latency fader"
+                 aria-valuemin="-3000" aria-valuemax="3000" aria-valuenow="0" aria-valuetext="0ms"
+                 tabindex="0">
+              <div class="sp-fader-track" id="modal-fader-track">
+                <div class="sp-fader-detent-notch" aria-hidden="true"></div>
+                <div class="sp-fader-fill" id="modal-fader-fill"></div>
+                <div class="sp-fader-knob" id="modal-fader-knob"></div>
+              </div>
+            </div>
+            <span class="sp-scale-mark">+3s</span>
+          </div>
+
+          <div class="sp-sync-dock-nudges">
+            <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(-50)" title="Later 50ms" aria-label="Minus 50 milliseconds">-50</button>
+            <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(-10)" title="Later 10ms" aria-label="Minus 10 milliseconds">-10</button>
+            <button type="button" class="sp-hardware-keycap sp-keycap-rst" onclick="resetLatencyToZero()" title="Reset to 0ms" aria-label="Reset latency to zero">0</button>
+            <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(10)" title="Earlier 10ms" aria-label="Plus 10 milliseconds">+10</button>
+            <button type="button" class="sp-hardware-keycap" onclick="nudgeLatency(50)" title="Earlier 50ms" aria-label="Plus 50 milliseconds">+50</button>
+          </div>
+        </div>
+
+        <!-- Settings footer -->
+        <footer class="sp-foot">
           <div class="sp-foot-attribution">
-            Lyrics powered by <a href="https://spicylyrics.org" class="sp-foot-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics</a>
+            Lyrics via <a href="https://spicylyrics.org" class="sp-foot-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics</a>
           </div>
           <div class="sp-foot-meta">
-            <span class="sp-foot-hint"><kbd>Esc</kbd> to dismiss</span>
+            <span class="sp-foot-hint"><kbd>Esc</kbd> close</span>
           </div>
         </footer>
       </div>
     </section>
 
     <!-- Quick Source & Profile Hub Floating Menu -->
-    <div class="quick-profile-popup" id="quick-profile-popup" data-no-drag hidden>
+    <div class="quick-profile-popup" id="quick-profile-popup" role="dialog" aria-label="Players and Profiles" data-no-drag hidden>
       <div class="qp-popup-header">
         <span class="qp-popup-title">Players & Profiles</span>
         <button class="qp-popup-close" onclick="closeQuickProfileMenu()">&times;</button>

@@ -593,7 +593,7 @@ assert(!modulesSource.includes('offsetWidth'), 'triggerScrollCascade and extensi
 pass('Fancy spring scroll animation with cascading inertia & zero synchronous reflow verified');
 
 // 4.6 Small Window / PiP Line Fitting & Wrap Containment Verification
-const appJsSource = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
+const appJsSource = require('./_helpers/app_source').readAppSource();
 assert(appJsSource.includes('effectiveColumn = Math.max(1, usable / Math.max(1.0, activeScale))'), 'fitLyricLines must precalculate activeScale');
 assert(appJsSource.includes("words[w].element.classList.toggle('is-wrapped', want)"), 'fitLyricLines must toggle is-wrapped on words exceeding column');
 assert(appJsSource.includes('widestBlock = totalW'), 'fitLyricLines must bound unbroken single lines against column');

@@ -1111,6 +1111,35 @@ class WindowApi:
             print(f"⚠️ [Customization] Failed to save preset '{name}': {exc}")
             return False
 
+    def customization_update_preset(self, preset_id: str, name=None, state=None) -> bool:
+        """
+        Updates an existing user-saved preset in place. Built-in presets are protected.
+        """
+        if not preset_id or not isinstance(preset_id, str):
+            return False
+        pid = preset_id.strip()
+        if not pid or CUSTOMIZATION_REGISTRY.get_builtin_preset(pid):
+            return False
+
+        from storage import CACHE
+        existing = CACHE.get_custom_preset(pid)
+        if not isinstance(existing, dict):
+            return False
+
+        try:
+            import time
+            updated = dict(existing)
+            if isinstance(name, str) and name.strip():
+                updated["name"] = name.strip()
+            if isinstance(state, dict):
+                updated["state"] = CUSTOMIZATION_REGISTRY.merge_with_defaults(state)
+            updated["updated_at"] = time.time()
+            CACHE.save_custom_preset(pid, updated)
+            return True
+        except Exception as exc:
+            print(f"⚠️ [Customization] Failed to update preset '{pid}': {exc}")
+            return False
+
     def customization_delete_preset(self, preset_id: str) -> bool:
         """
         Deletes a user-saved preset by ID. Built-in presets are protected.
@@ -1299,6 +1328,19 @@ class WindowApi:
         res["status"] = status_msg
         res["verified"] = verified
         return res
+
+    def clear_lyrics_cache(self) -> dict:
+        """
+        Clears only the disposable network cache (`tracks`, `lyrics` in
+        `lyrics_cache.json`). Durable user state (`user_state.json`) — latency
+        offsets, TTML bindings, window geometry, settings, profiles, and
+        customization presets — is preserved untouched.
+        """
+        try:
+            counts = CACHE.clear_lyrics_cache()
+            return {"ok": True, **counts}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 def _report_shutdown_failure(step: str, exc: BaseException) -> None:
@@ -1489,6 +1531,7 @@ if __name__ == '__main__':
         api.customization_list_presets,
         api.customization_apply_preset,
         api.customization_save_preset,
+        api.customization_update_preset,
         api.customization_delete_preset,
         api.customization_export_preset,
         api.customization_import_preset

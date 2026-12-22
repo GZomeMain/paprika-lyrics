@@ -4,7 +4,7 @@ const path = require('path');
 const rootDir = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(rootDir, 'ui', 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(rootDir, 'ui', 'style.css'), 'utf8');
-const js = fs.readFileSync(path.join(rootDir, 'ui', 'app.js'), 'utf8');
+const js = require('./_helpers/app_source').readAppSource();
 
 let failed = 0;
 function assert(condition, message) {
@@ -36,13 +36,12 @@ const requiredIds = [
   'slider-typescale',
   'badge-typescale',
   'sp-latency-channel',
+  'sync-dock-input',
   'latency-display',
-  'sp-detent-indicator',
   'modal-latency-fader',
   'modal-fader-track',
   'modal-fader-fill',
-  'modal-fader-knob',
-  'qp-latency'
+  'modal-fader-knob'
 ];
 
 for (const id of requiredIds) {
@@ -52,7 +51,7 @@ for (const id of requiredIds) {
 console.log('\n--- 2. Tactile Elements & Buttons Verification ---');
 assert(html.includes('class="sp-console-deck"'), 'Deck wrapper .sp-console-deck is present');
 assert(html.includes('class="sp-slates-area"'), 'Slates area .sp-slates-area is present');
-assert(html.includes('class="sp-louvers"'), 'Acoustic louvers are present');
+assert(html.includes('class="sp-sync-dock" id="sp-latency-channel"'), 'Horizontal .sp-sync-dock is present');
 assert(html.includes('nudgeLatency(-50)'), 'Quick-nudge button -50ms is present');
 assert(html.includes('nudgeLatency(-10)'), 'Quick-nudge button -10ms is present');
 assert(html.includes('resetLatencyToZero()'), 'Quick-nudge button RST (reset to 0) is present');

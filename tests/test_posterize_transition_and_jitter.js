@@ -13,7 +13,7 @@ console.log('=== TEST SUITE: Posterize Blur Transition & Edge Vibration Option =
 
 const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf-8');
 const css = fs.readFileSync(path.join(__dirname, '../ui/style.css'), 'utf-8');
-const js = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf-8');
+const js = require('./_helpers/app_source').readAppSource();
 
 // --- 1. Default Switched Off Verification ---
 console.log('--- 1. Default Switched Off Verification ---');

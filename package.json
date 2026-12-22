@@ -1,0 +1,15 @@
+{
+  "name": "paprika-lyrics-ui",
+  "private": true,
+  "description": "Build and JSDoc typecheck toolchain for Paprika Lyrics WebView2 frontend (zero runtime framework dependencies).",
+  "scripts": {
+    "build:ui": "node frontend/build.mjs",
+    "watch:ui": "node frontend/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test:js": "node frontend/run-js-tests.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
