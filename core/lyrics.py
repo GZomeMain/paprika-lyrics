@@ -12,12 +12,14 @@ from core.parser import count_syllables, parse_spicy_body, parse_lrc
 from core.ttml_library import TTML_LIBRARY
 from core.providers import (
     AmllTtmlProvider,
+    MusixmatchProvider,
     NetEaseYrcProvider,
     NegativeMissCache,
     QrcProvider,
     TrackQuery,
     build_amll_attribution,
     build_lrclib_attribution,
+    build_musixmatch_attribution,
     build_netease_attribution,
     build_qrc_attribution,
     lines_look_corrupt as _shared_lines_look_corrupt,
@@ -43,6 +45,7 @@ AMLL_PROVIDER = AmllTtmlProvider(
     http_get_fn=_spicy_http_get,
     spotify_resolver=_spicy_resolve_track_id,
 )
+MUSIXMATCH_PROVIDER = MusixmatchProvider(http_get_fn=_spicy_http_get)
 NETEASE_YRC_PROVIDER = NetEaseYrcProvider(http_get_fn=_spicy_http_get)
 QRC_PROVIDER = QrcProvider()
 
@@ -276,6 +279,8 @@ def _build_fallback_attribution(source: str | None = None, ttml: str = "") -> di
         return build_lrclib_attribution()
     if "amll" in s:
         return build_amll_attribution()
+    if "musixmatch" in s or "mxm" in s:
+        return build_musixmatch_attribution()
     if "netease" in s or "yrc" in s:
         return build_netease_attribution()
     if "qq" in s or "qrc" in s:
@@ -778,6 +783,7 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
 
     keyless_providers = {
         "amll": AMLL_PROVIDER,
+        "musixmatch": MUSIXMATCH_PROVIDER,
         "netease_yrc": NETEASE_YRC_PROVIDER,
         "qq_qrc": QRC_PROVIDER,
     }

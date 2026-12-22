@@ -4552,6 +4552,8 @@ function resolveAttributionProvider(attr, srcLabel) {
     provider = 'lrclib';
   } else if (rawProvider === 'amll' || rawProvider === 'amll-ttml-db' || rawProvider === 'amll_ttml_db') {
     provider = 'amll';
+  } else if (rawProvider === 'musixmatch' || rawProvider === 'mxm') {
+    provider = 'musixmatch';
   } else if (rawProvider === 'netease' || rawProvider === 'netease_yrc' || rawProvider === 'yrc') {
     provider = 'netease';
   } else if (rawProvider === 'qq_music' || rawProvider === 'qq_qrc' || rawProvider === 'qrc') {
@@ -4565,6 +4567,7 @@ function resolveAttributionProvider(attr, srcLabel) {
     else if (s.includes('apple')) provider = 'apple_music';
     else if (s.includes('spotify')) provider = 'spotify';
     else if (s.includes('amll')) provider = 'amll';
+    else if (s.includes('musixmatch') || s.includes('mxm')) provider = 'musixmatch';
     else if (s.includes('netease') || s.includes('yrc')) provider = 'netease';
     else if (s.includes('qq') || s.includes('qrc')) provider = 'qq_music';
     else if (s.includes('lrclib')) provider = 'lrclib';
@@ -4594,6 +4597,8 @@ function resolveAttributionProvider(attr, srcLabel) {
     label = 'Spotify';
   } else if (provider === 'amll') {
     label = 'AMLL TTML DB';
+  } else if (provider === 'musixmatch') {
+    label = 'Musixmatch';
   } else if (provider === 'netease') {
     label = 'NetEase YRC';
   } else if (provider === 'qq_music') {
@@ -4904,6 +4909,9 @@ function renderCornerAttribution() {
   } else if (provider === 'amll') {
     const aUrl = attrObj.url || 'https://github.com/amll-dev/amll-ttml-db';
     html += `<a class="hud-attr-link" href="${escapeHtml(aUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">AMLL TTML DB</span></a>`;
+  } else if (provider === 'musixmatch') {
+    const mUrl = attrObj.url || 'https://www.musixmatch.com';
+    html += `<a class="hud-attr-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Musixmatch</span></a>`;
   } else if (provider === 'netease') {
     const nUrl = attrObj.url || 'https://music.163.com';
     html += `<a class="hud-attr-link" href="${escapeHtml(nUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">NetEase YRC</span></a>`;
@@ -5486,8 +5494,8 @@ document.addEventListener('click', (e) => {
 // =========================================================
 var providerPrefsState = {
   providers: [],
-  order: ['spicy', 'amll', 'netease_yrc', 'qq_qrc', 'lrclib'],
-  enabled: { spicy: true, amll: true, netease_yrc: true, qq_qrc: false, lrclib: true },
+  order: ['spicy', 'amll', 'musixmatch', 'netease_yrc', 'qq_qrc', 'lrclib'],
+  enabled: { spicy: true, amll: true, musixmatch: true, netease_yrc: true, qq_qrc: false, lrclib: true },
   preferred: ''
 };
 var providerPrefsWired = false;

@@ -8,6 +8,7 @@ import config
 import core.lyrics as L
 from core.providers import (
     AmllTtmlProvider,
+    MusixmatchProvider,
     NegativeMissCache,
     NetEaseYrcProvider,
     ProviderCooldown,
@@ -15,6 +16,7 @@ from core.providers import (
     TrackQuery,
     parse_qrc,
     parse_retry_after,
+    parse_richsync,
     parse_yrc,
 )
 
@@ -122,18 +124,88 @@ class AmllProviderTest(unittest.TestCase):
         self.assertEqual(resolver_calls, [])
 
     def test_malformed_xml_and_429_cooldown(self):
-        provider = AmllTtmlProvider(
-            http_get_fn=lambda url, **k: _resp(200, text="<tt><broken"),
-        )
-        q = TrackQuery("T", "A", "T", "A", spotify_track_id="sp_1")
-        self.assertIsNone(provider.fetch(q))
-        self.assertFalse(provider.in_cooldown())
+        from pathlib import Path
+        import tempfile
 
-        cd_provider = AmllTtmlProvider(
-            http_get_fn=lambda url, **k: _resp(429, headers={"Retry-After": "30"}),
-        )
-        self.assertIsNone(cd_provider.fetch(q))
-        self.assertTrue(cd_provider.in_cooldown())
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = AmllTtmlProvider(
+                http_get_fn=lambda url, **k: _resp(200, text="<tt><broken"),
+                index_dir=Path(tmp),
+            )
+            q = TrackQuery("T", "A", "T", "A", spotify_track_id="sp_1")
+            self.assertIsNone(provider.fetch(q))
+            self.assertFalse(provider.in_cooldown())
+
+            cd_provider = AmllTtmlProvider(
+                http_get_fn=lambda url, **k: _resp(429, headers={"Retry-After": "30"}),
+                index_dir=Path(tmp),
+            )
+            self.assertIsNone(cd_provider.fetch(q))
+            self.assertTrue(cd_provider.in_cooldown())
+
+    def test_index_fallback_on_404_with_etag_304_and_tiebreak(self):
+        import json
+        from pathlib import Path
+        import tempfile
+
+        index_lines = "\n".join([
+            json.dumps({
+                "metadata": [["album", ["Other Album"]], ["artists", ["YOASOBI"]], ["musicName", ["Idol"]]],
+                "rawLyricFile": "1689089845000-1-older.ttml",
+            }),
+            json.dumps({
+                "metadata": [["album", ["Idol"]], ["artists", ["YOASOBI"]], ["musicName", ["Idol"]]],
+                "rawLyricFile": "1689103578000-1-newer.ttml",
+            }),
+            json.dumps({
+                "metadata": [["album", ["Idol"]], ["artists", ["YOASOBI"]], ["musicName", ["Idol"]]],
+                "rawLyricFile": "1689200000000-1-newest.ttml",
+            }),
+        ])
+        calls = []
+
+        def fake_get(url, headers=None, **k):
+            calls.append((url, dict(headers or {})))
+            if "spotify-lyrics/" in url:
+                return _resp(404)
+            if "raw-lyrics-index.jsonl" in url:
+                if (headers or {}).get("If-None-Match") == 'W/"abc123"':
+                    return _resp(304, headers={"ETag": 'W/"abc123"'})
+                return _resp(200, text=index_lines, headers={"ETag": 'W/"abc123"'})
+            if "raw-lyrics/1689200000000-1-newest.ttml" in url:
+                return _resp(200, text=SAMPLE_TTML)
+            return _resp(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            p1 = AmllTtmlProvider(http_get_fn=fake_get, index_dir=tmp_path, index_ttl_s=86400.0)
+            q = TrackQuery("Idol", "YOASOBI", "Idol", "YOASOBI", album="Idol", spotify_track_id="missing_id")
+            res = p1.fetch(q)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.source, "AMLL TTML DB")
+            self.assertTrue((tmp_path / "amll_index.jsonl").exists())
+            self.assertTrue((tmp_path / "amll_index.meta.json").exists())
+
+            # Second provider with expired TTL sends If-None-Match and accepts 304
+            meta_file = tmp_path / "amll_index.meta.json"
+            meta_file.write_text(json.dumps({"etag": 'W/"abc123"', "fetched_at": 0.0}), encoding="utf-8")
+            p2 = AmllTtmlProvider(http_get_fn=fake_get, index_dir=tmp_path, index_ttl_s=86400.0)
+            res2 = p2.fetch(q)
+            self.assertIsNotNone(res2)
+            idx_calls = [hdrs for url, hdrs in calls if "raw-lyrics-index.jsonl" in url]
+            self.assertEqual(idx_calls[-1].get("If-None-Match"), 'W/"abc123"')
+
+    def test_index_offline_graceful_miss(self):
+        from pathlib import Path
+        import tempfile
+
+        def boom(url, **k):
+            raise OSError("network offline")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = AmllTtmlProvider(http_get_fn=boom, index_dir=Path(tmp))
+            q = TrackQuery("Idol", "YOASOBI", "Idol", "YOASOBI", spotify_track_id="missing_id")
+            self.assertIsNone(p.fetch(q))
 
 
 class YrcParserAndProviderTest(unittest.TestCase):
@@ -238,7 +310,8 @@ class PipelineFallbackOrderTest(unittest.TestCase):
         L.QRC_PROVIDER.cooldown.reset()
 
     def test_keyless_falls_through_to_amll_and_clears_resolve_note(self):
-        with mock.patch.object(L, "get_spicy_api_key", return_value=""), \
+        with mock.patch.object(L, "get_provider_prefs", return_value=config.default_provider_prefs()), \
+             mock.patch.object(L, "get_spicy_api_key", return_value=""), \
              mock.patch.object(L, "fetch_lrclib", return_value=[]), \
              mock.patch.object(L, "resolve_spotify_track_id", return_value="sp_test_123"), \
              mock.patch.object(L, "http_get", return_value=_resp(200, text=SAMPLE_TTML)), \
@@ -261,7 +334,8 @@ class PipelineFallbackOrderTest(unittest.TestCase):
                 return _resp(404)
             return _resp(200, text=SAMPLE_TTML)
 
-        with mock.patch.object(L, "get_spicy_api_key", return_value="sl_pk_test"), \
+        with mock.patch.object(L, "get_provider_prefs", return_value=config.default_provider_prefs()), \
+             mock.patch.object(L, "get_spicy_api_key", return_value="sl_pk_test"), \
              mock.patch.object(L, "fetch_lrclib", return_value=[]), \
              mock.patch.object(L, "resolve_spotify_track_id", resolve_mock), \
              mock.patch.object(L, "http_get", side_effect=fake_get), \
@@ -283,13 +357,13 @@ class PipelineFallbackOrderTest(unittest.TestCase):
             "enabled": {"spicy": False, "amll": True},
             "preferred": "netease_yrc",
         })
-        self.assertEqual(prefs["order"], ["amll", "spicy", "netease_yrc", "qq_qrc", "lrclib"])
+        self.assertEqual(prefs["order"], ["amll", "spicy", "musixmatch", "netease_yrc", "qq_qrc", "lrclib"])
         self.assertFalse(prefs["enabled"]["spicy"])
         self.assertTrue(prefs["enabled"]["amll"])
         self.assertEqual(prefs["preferred"], "netease_yrc")
         self.assertEqual(
             config.effective_provider_order(prefs),
-            ["netease_yrc", "amll", "spicy", "qq_qrc", "lrclib"],
+            ["netease_yrc", "amll", "spicy", "musixmatch", "qq_qrc", "lrclib"],
         )
 
     def test_preferred_and_disabled_toggles_change_fetch_order(self):
@@ -330,6 +404,119 @@ class PipelineFallbackOrderTest(unittest.TestCase):
         self.assertEqual(spicy_called, [])
         self.assertIn("spicy:disabled", diag2["provider_chain"])
         self.assertIn("lrclib:disabled", diag2["provider_chain"])
+
+
+class MusixmatchParserAndProviderTest(unittest.TestCase):
+    def test_parse_richsync_offsets_whitespace_and_malformed(self):
+        import json
+
+        raw = json.dumps([
+            {
+                "ts": 10.0,
+                "te": 12.0,
+                "x": "Hello world",
+                "l": [
+                    {"c": "Hel", "o": 0.0},
+                    {"c": "lo", "o": 0.4},
+                    {"c": " ", "o": 0.8},
+                    {"c": "world", "o": 1.0},
+                ],
+            },
+            {
+                "ts": 13.0,
+                "x": "(yeah)",
+                "l": [{"c": "(yeah)", "o": 0.0}],
+            },
+        ])
+        lines = parse_richsync(raw)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["startTimeMs"], 10000.0)
+        self.assertEqual(lines[0]["text"], "Hello world")
+        self.assertEqual(len(lines[0]["words"]), 2)
+        self.assertEqual(lines[0]["words"][0]["text"], "Hello")
+        self.assertEqual(lines[0]["words"][1]["startTimeMs"], 11000.0)
+        self.assertTrue(lines[1]["isBackground"])
+        self.assertEqual(parse_richsync("{broken"), [])
+        self.assertEqual(parse_richsync(""), [])
+
+    def test_token_cache_401_refresh_and_captcha_cooldown(self):
+        import json
+        from pathlib import Path
+        import tempfile
+
+        rich_body = json.dumps([
+            {"ts": 1.0, "te": 2.5, "x": "Hi there", "l": [{"c": "Hi ", "o": 0.0}, {"c": "there", "o": 0.5}]}
+        ])
+        token_calls = 0
+        matcher_calls = 0
+
+        def fake_get(url, params=None, **k):
+            nonlocal token_calls, matcher_calls
+            if "token.get" in url:
+                token_calls += 1
+                return _resp(200, payload={
+                    "message": {"header": {"status_code": 200}, "body": {"user_token": f"tok_{token_calls}"}}
+                })
+            if "matcher.track.get" in url:
+                matcher_calls += 1
+                if matcher_calls == 1:
+                    return _resp(200, payload={
+                        "message": {"header": {"status_code": 401, "hint": "renew"}, "body": {}}
+                    })
+                return _resp(200, payload={
+                    "message": {
+                        "header": {"status_code": 200},
+                        "body": {"track": {"track_id": 99, "has_richsync": 1}},
+                    }
+                })
+            if "track.richsync.get" in url:
+                return _resp(200, payload={
+                    "message": {"header": {"status_code": 200}, "body": {"richsync": {"richsync_body": rich_body}}}
+                })
+            return _resp(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = MusixmatchProvider(http_get_fn=fake_get, token_dir=Path(tmp))
+            res = p.fetch(TrackQuery("Hi", "Artist", "Hi", "Artist", duration_ms=180_000))
+            self.assertIsNotNone(res)
+            self.assertEqual(res.source, "Musixmatch")
+            self.assertEqual(res.attribution["provider"], "musixmatch")
+            self.assertEqual(token_calls, 2)
+            self.assertTrue((Path(tmp) / "musixmatch_token.json").exists())
+
+            # Captcha response trips cooldown immediately
+            p_cap = MusixmatchProvider(
+                http_get_fn=lambda url, **k: _resp(200, payload={
+                    "message": {"header": {"status_code": 401, "hint": "captcha"}, "body": {}}
+                }),
+                token_dir=Path(tmp),
+            )
+            self.assertIsNone(p_cap.fetch(TrackQuery("Hi", "Artist", "Hi", "Artist")))
+            self.assertTrue(p_cap.in_cooldown())
+
+    def test_skips_richsync_when_has_richsync_is_false(self):
+        from pathlib import Path
+        import tempfile
+
+        rich_calls = []
+
+        def fake_get(url, **k):
+            if "token.get" in url:
+                return _resp(200, payload={
+                    "message": {"header": {"status_code": 200}, "body": {"user_token": "tok_ok"}}
+                })
+            if "matcher.track.get" in url:
+                return _resp(200, payload={
+                    "message": {"header": {"status_code": 200}, "body": {"track": {"track_id": 7, "has_richsync": 0}}}
+                })
+            if "track.richsync.get" in url:
+                rich_calls.append(url)
+            return _resp(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = MusixmatchProvider(http_get_fn=fake_get, token_dir=Path(tmp))
+            self.assertIsNone(p.fetch(TrackQuery("NoRich", "Artist", "NoRich", "Artist")))
+            self.assertEqual(rich_calls, [])
 
 
 if __name__ == "__main__":

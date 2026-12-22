@@ -12,6 +12,11 @@ from core.providers.base import (
 )
 from core.providers.amll import AmllTtmlProvider, build_amll_attribution
 from core.providers.lrclib import LrclibProvider, build_lrclib_attribution
+from core.providers.musixmatch import (
+    MusixmatchProvider,
+    build_musixmatch_attribution,
+    parse_richsync,
+)
 from core.providers.qrc import QrcProvider, build_qrc_attribution, parse_qrc
 from core.providers.spicy import SpicyProvider
 from core.providers.yrc import NetEaseYrcProvider, build_netease_attribution, parse_yrc
@@ -26,14 +31,17 @@ __all__ = [
     "lines_look_corrupt",
     "parse_retry_after",
     "AmllTtmlProvider",
+    "MusixmatchProvider",
     "NetEaseYrcProvider",
     "QrcProvider",
     "SpicyProvider",
     "LrclibProvider",
     "build_amll_attribution",
     "build_lrclib_attribution",
+    "build_musixmatch_attribution",
     "build_netease_attribution",
     "build_qrc_attribution",
     "parse_qrc",
+    "parse_richsync",
     "parse_yrc",
 ]
