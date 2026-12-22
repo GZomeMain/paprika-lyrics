@@ -297,6 +297,7 @@
   function predictedPlayhead() {
     return anchorPosMs + (performance.now() - anchorWallMs) + targetDriftMs;
   }
+  var SOFT_BACK_MAX_MS = 90;
   var MOTION_STYLES = ["auto", "subtle", "lively", "wild"];
   var motionStyle = "auto";
   var chorusCount = 0;
@@ -663,6 +664,13 @@
       renderFontPanel();
     });
   }
+  function importFonts() {
+    return fontRun("font_import", [], "Waiting for the file picker…");
+  }
+  function revealFonts() {
+    fontBridge("font_reveal", "").catch(() => {
+    });
+  }
   function flashOptionFeedback(el, kind) {
     if (!el) return;
     const host = el.closest ? el.closest(".sp-slider-card, .qp-row, .spicy-key-card, .sp-sync-dock, .sp-credits-card") || el : el;
@@ -1005,6 +1013,16 @@
     if (lyrics.length > 0) renderProgress((isPlaying ? predictedPlayhead() : playheadMs) + latencyOffsetMs);
     syncSettingsPanel();
   }
+  function applyLineSyncMode(mode) {
+    if (!LINESYNC_MODES.includes(mode)) mode = "auto";
+    lineSyncMode = mode;
+    Settings.set("lineSync", mode);
+    resolveLineSync();
+    syncSettingsPanel();
+  }
+  function cycleLineSync() {
+    applyLineSyncMode(LINESYNC_MODES[(LINESYNC_MODES.indexOf(lineSyncMode) + 1) % LINESYNC_MODES.length]);
+  }
   var BASE_FADE_TOP = 70;
   var FADE_CLEARANCE_MARGIN = 12;
   function syncLyricsClearance() {
@@ -1059,6 +1077,11 @@
     }
     if (window.airPipeline) window.airPipeline.resize();
     syncSettingsPanel();
+  }
+  function cycleLayout() {
+    const idx = LAYOUTS.indexOf(layoutMode);
+    layoutMode = LAYOUTS[(idx + 1) % LAYOUTS.length];
+    applyLayoutState();
   }
   function setFullscreen(on) {
     wakeRenderLoop();
@@ -1272,6 +1295,10 @@
     }
     window.addEventListener("pywebviewready", () => applyAlwaysOnTop());
   }
+  function toggleAlwaysOnTop() {
+    alwaysOnTop = !alwaysOnTop;
+    applyAlwaysOnTop();
+  }
   function toggleFullscreen() {
     if (miniMode && !isFullscreen) setMiniMode(false);
     if (window.pywebview?.api?.toggle_fullscreen) {
@@ -1308,6 +1335,9 @@
       });
     }
   }
+  function toggleMiniMode() {
+    setMiniMode(!miniMode);
+  }
   var MINI_BAR_REVEAL_PX = 64;
   function setMiniBarRevealed(on) {
     document.body.classList.toggle("bar-revealed", !!on);
@@ -1319,6 +1349,11 @@
     Settings.set("cardPosition", cardPosition);
     syncLyricsClearance();
     syncSettingsPanel();
+  }
+  function cycleCardPosition() {
+    const idx = CARD_POSITIONS.indexOf(cardPosition);
+    cardPosition = CARD_POSITIONS[(idx + 1) % CARD_POSITIONS.length];
+    applyCardPosition();
   }
   var OPACITY_LEVELS = [1, 0.95, 0.9, 0.8, 0.7, 0.6];
   var OPACITY_LABELS = ["Off", "95%", "90%", "80%", "70%", "60%"];
@@ -1346,6 +1381,20 @@
     appliedAlpha = target;
     const api = window.pywebview && window.pywebview.api;
     if (api && api.set_window_alpha) api.set_window_alpha(target);
+  }
+  function cycleWindowOpacity() {
+    opacityIndex = (opacityIndex + 1) % OPACITY_LEVELS.length;
+    Settings.set("opacity", String(opacityIndex));
+    applyWindowOpacity();
+    syncSettingsPanel();
+  }
+  function cycleHoverFade() {
+    const idx = HOVER_FADE_LEVELS.indexOf(hoverFade);
+    hoverFade = HOVER_FADE_LEVELS[(idx + 1) % HOVER_FADE_LEVELS.length];
+    Settings.set("hoverFade", hoverFade);
+    pushHoverFadeSetting();
+    applyWindowOpacity();
+    syncSettingsPanel();
   }
   window.setHoverFadeInside = function(inside) {
     hoverFadeInside = !!inside;
@@ -1468,6 +1517,20 @@
     if (loadMs < AUTO_LATENCY_MIN_MS || loadMs > AUTO_LATENCY_MAX_MS) return null;
     const raw = loadMs + AUTO_DETECT_PAD_MS + getAutoTrim(autoLatencyPlayer());
     return snapAutoLatency(raw);
+  }
+  function cycleAutoLatency() {
+    autoLatency = autoLatency === "on" ? "off" : "on";
+    Settings.set("autoLatency", autoLatency);
+    if (autoLatency === "off") {
+      lastAutoLatencyMs = 0;
+      lastAutoTrackKey = "";
+    }
+    syncSettingsPanel();
+  }
+  function cycleDefaultLatency() {
+    useDefaultLatency = !useDefaultLatency;
+    Settings.set("useDefaultLatency", useDefaultLatency ? "on" : "off");
+    syncSettingsPanel();
   }
   function nudgeLatency(deltaMs) {
     window.adjustLatency(deltaMs);
@@ -1629,6 +1692,21 @@
     if (reducedMotion) stopMomentEngine();
     else startMomentEngine();
     syncSettingsPanel();
+  }
+  function toggleMotion() {
+    reducedMotion = !reducedMotion;
+    Settings.set("motion", reducedMotion ? "reduced" : "full");
+    applyMotionPreference();
+  }
+  function cycleMotionStyle() {
+    const idx = MOTION_STYLES.indexOf(motionStyle);
+    motionStyle = MOTION_STYLES[(idx + 1) % MOTION_STYLES.length];
+    Settings.set("motionStyle", motionStyle);
+    clearSwayTransforms();
+    syncSettingsPanel();
+    renderDiagnostics();
+    wakeRenderLoop();
+    if (lyrics.length > 0) renderProgress(playheadMs + latencyOffsetMs);
   }
   var EFFECT_LEVEL_LABELS = ["Off", "Minimal", "Subtle", "Vivid", "Apex"];
   var BEAT_LEVEL_SCALES = [0, 0.4, 0.75, 1.05, 1.4];
@@ -2222,6 +2300,18 @@
     if (lyrics && lyrics.length > 0) renderProgress(playheadMs + latencyOffsetMs);
   }
   window.setEffectLevel = setEffectLevel;
+  function cycleBeatMode() {
+    setEffectLevel("beat", (beatLevel + 1) % 5);
+  }
+  function cycleMoments() {
+    setEffectLevel("moments", (momentLevel + 1) % 5);
+  }
+  function cycleAmbient() {
+    setEffectLevel("ambient", (ambientLevel + 1) % 5);
+  }
+  function cycleTilt() {
+    setEffectLevel("tilt", (tiltLevel + 1) % 5);
+  }
   var beatPlan = null;
   var beatPlanIndex = 0;
   var beatPhaseIndex = 0;
@@ -4229,6 +4319,17 @@
       box.appendChild(row);
     }
   }
+  function toggleDiagnostics() {
+    const info = document.getElementById("qp-info");
+    const caret = document.getElementById("qp-info-caret");
+    const toggle = document.getElementById("qp-info-toggle");
+    if (!info) return;
+    const open = !info.classList.contains("open");
+    info.classList.toggle("open", open);
+    if (caret) caret.textContent = open ? "Hide" : "Show";
+    if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) renderDiagnostics();
+  }
   var clickThrough = false;
   window.setClickThrough = function(enabled) {
     clickThrough = !!enabled;
@@ -4238,6 +4339,14 @@
     syncSettingsPanel();
     if (clickThrough) openSettings(false);
   };
+  function toggleClickThrough() {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_click_through) return;
+    if (!clickThrough) openSettings(false);
+    window.pywebview.api.set_click_through(!clickThrough).then((state) => {
+      if (typeof state === "boolean") window.setClickThrough(state);
+    }).catch(() => {
+    });
+  }
   var ttmlSnapshot = null;
   var ttmlBusy = false;
   var ttmlRemoveArmed = "";
@@ -4301,6 +4410,16 @@
       setTtmlStatus("That did not work: " + (err && err.message ? err.message : err));
     }).then(() => {
       setTtmlBusy(false);
+    });
+  }
+  function importTtml() {
+    return ttmlRun("ttml_import", ttmlTrackArgs(), "Waiting for the file picker…");
+  }
+  function rescanTtml() {
+    return ttmlRun("ttml_rescan", ttmlTrackArgs());
+  }
+  function revealTtml(file) {
+    return ttmlBridge("ttml_reveal", file || "").catch(() => {
     });
   }
   function bindTtml(file) {
@@ -5416,6 +5535,11 @@
       resetAllLines();
       renderProgress(playheadMs + latencyOffsetMs);
     }
+  }
+  function cycleLyricAlign() {
+    const idx = LYRIC_ALIGNS.indexOf(lyricAlign);
+    lyricAlign = LYRIC_ALIGNS[(idx + 1) % LYRIC_ALIGNS.length];
+    applyLyricAlign();
   }
   function applyZoom(size) {
     wakeRenderLoop();
@@ -7542,6 +7666,16 @@
         wakeRenderLoop();
       }, 2400);
     }, { passive: true });
+  }
+  function skipNext() {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.skip_next) {
+      window.pywebview.api.skip_next();
+    }
+  }
+  function skipPrevious() {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.skip_previous) {
+      window.pywebview.api.skip_previous();
+    }
   }
   function formatTime(ms) {
     const totalSec = Math.max(0, Math.floor(ms / 1e3));
@@ -10977,6 +11111,202 @@
       ProfileManager.switchAndLockSource(key, cur && cur.name || "Current Player");
     }
   };
+  if (typeof window !== "undefined") {
+    Object.assign(window, {
+      applyAmbientMode,
+      applyFont,
+      applySeek,
+      applySettingsGroup,
+      applyTiltMode,
+      applyWindowOpacity,
+      cycleAmbient,
+      cycleAutoLatency,
+      cycleBeatMode,
+      cycleCardPosition,
+      cycleDefaultLatency,
+      cycleHoverFade,
+      cycleLayout,
+      cycleLineSync,
+      cycleLyricAlign,
+      cycleMoments,
+      cycleMotionStyle,
+      cycleTilt,
+      cycleWindowOpacity,
+      importFonts,
+      importTtml,
+      momentHooks,
+      momentStarts,
+      openSettingsTab,
+      predictedPlayhead,
+      refreshFonts,
+      refreshTtml,
+      renderDiagnostics,
+      renderFontPanel,
+      renderTtmlPanel,
+      rescanTtml,
+      resetAllLines,
+      resetTilt,
+      revealFonts,
+      revealTtml,
+      runSettingsSearch,
+      setFullscreen,
+      setMiniBarRevealed,
+      setMiniMode,
+      setSyllableState,
+      settingsGroupOpen,
+      skipNext,
+      skipPrevious,
+      startBeatEngine,
+      startMomentEngine,
+      syncSettingsPanel,
+      tick,
+      toggleAlwaysOnTop,
+      toggleClickThrough,
+      toggleDiagnostics,
+      toggleFullscreen,
+      toggleMiniMode,
+      toggleMotion,
+      toggleTranslations,
+      updateArtProgress,
+      updateLineDepthOfField,
+      updateMoment,
+      wakeRenderLoop,
+      windowAlphaTarget
+    });
+    Object.defineProperties(window, {
+      ACCENT_GRID: { get: () => ACCENT_GRID, configurable: true },
+      SOFT_BACK_MAX_MS: { get: () => SOFT_BACK_MAX_MS, configurable: true },
+      SYNC_GLIDE_MS: { get: () => SYNC_GLIDE_MS, configurable: true },
+      SYNC_SNAP_MS: { get: () => SYNC_SNAP_MS, configurable: true },
+      airPipeline: { get: () => airPipeline, configurable: true },
+      fontFacePromises: { get: () => fontFacePromises, configurable: true },
+      fontFaceState: { get: () => fontFaceState, configurable: true },
+      tiltRects: { get: () => tiltRects, configurable: true },
+      activeLineIdx: { get: () => activeLineIdx, set: (v) => {
+        activeLineIdx = v;
+      }, configurable: true },
+      ambientLevel: { get: () => ambientLevel, set: (v) => {
+        ambientLevel = v;
+      }, configurable: true },
+      anchorPosMs: { get: () => anchorPosMs, set: (v) => {
+        anchorPosMs = v;
+      }, configurable: true },
+      anchorWallMs: { get: () => anchorWallMs, set: (v) => {
+        anchorWallMs = v;
+      }, configurable: true },
+      appliedAlpha: { get: () => appliedAlpha, set: (v) => {
+        appliedAlpha = v;
+      }, configurable: true },
+      beatLevel: { get: () => beatLevel, set: (v) => {
+        beatLevel = v;
+      }, configurable: true },
+      beatPlan: { get: () => beatPlan, set: (v) => {
+        beatPlan = v;
+      }, configurable: true },
+      clickThrough: { get: () => clickThrough, set: (v) => {
+        clickThrough = v;
+      }, configurable: true },
+      currentTrackMeta: { get: () => currentTrackMeta, set: (v) => {
+        currentTrackMeta = v;
+      }, configurable: true },
+      diagnostics: { get: () => diagnostics, set: (v) => {
+        diagnostics = v;
+      }, configurable: true },
+      fontLibrary: { get: () => fontLibrary, set: (v) => {
+        fontLibrary = v;
+      }, configurable: true },
+      fontListSig: { get: () => fontListSig, set: (v) => {
+        fontListSig = v;
+      }, configurable: true },
+      fontStatusText: { get: () => fontStatusText, set: (v) => {
+        fontStatusText = v;
+      }, configurable: true },
+      glideUntilMs: { get: () => glideUntilMs, set: (v) => {
+        glideUntilMs = v;
+      }, configurable: true },
+      hoverFade: { get: () => hoverFade, set: (v) => {
+        hoverFade = v;
+      }, configurable: true },
+      hoverFadeCtrl: { get: () => hoverFadeCtrl, set: (v) => {
+        hoverFadeCtrl = v;
+      }, configurable: true },
+      hoverFadeInside: { get: () => hoverFadeInside, set: (v) => {
+        hoverFadeInside = v;
+      }, configurable: true },
+      isFullscreen: { get: () => isFullscreen, set: (v) => {
+        isFullscreen = v;
+      }, configurable: true },
+      isPlaying: { get: () => isPlaying, set: (v) => {
+        isPlaying = v;
+      }, configurable: true },
+      lastActiveSig: { get: () => lastActiveSig, set: (v) => {
+        lastActiveSig = v;
+      }, configurable: true },
+      lastTick: { get: () => lastTick, set: (v) => {
+        lastTick = v;
+      }, configurable: true },
+      lastUserSeekAt: { get: () => lastUserSeekAt, set: (v) => {
+        lastUserSeekAt = v;
+      }, configurable: true },
+      latencyOffsetMs: { get: () => latencyOffsetMs, set: (v) => {
+        latencyOffsetMs = v;
+      }, configurable: true },
+      lineSyncMode: { get: () => lineSyncMode, set: (v) => {
+        lineSyncMode = v;
+      }, configurable: true },
+      lyricDom: { get: () => lyricDom, set: (v) => {
+        lyricDom = v;
+      }, configurable: true },
+      lyricFontName: { get: () => lyricFontName, set: (v) => {
+        lyricFontName = v;
+      }, configurable: true },
+      lyrics: { get: () => lyrics, set: (v) => {
+        lyrics = v;
+      }, configurable: true },
+      miniMode: { get: () => miniMode, set: (v) => {
+        miniMode = v;
+      }, configurable: true },
+      momentLevel: { get: () => momentLevel, set: (v) => {
+        momentLevel = v;
+      }, configurable: true },
+      momentPlan: { get: () => momentPlan, set: (v) => {
+        momentPlan = v;
+      }, configurable: true },
+      opacityIndex: { get: () => opacityIndex, set: (v) => {
+        opacityIndex = v;
+      }, configurable: true },
+      playheadMs: { get: () => playheadMs, set: (v) => {
+        playheadMs = v;
+      }, configurable: true },
+      renderLoopActive: { get: () => renderLoopActive, set: (v) => {
+        renderLoopActive = v;
+      }, configurable: true },
+      renderMs: { get: () => renderMs, set: (v) => {
+        renderMs = v;
+      }, configurable: true },
+      savedLineSync: { get: () => savedLineSync, set: (v) => {
+        savedLineSync = v;
+      }, configurable: true },
+      sliderParticles: { get: () => sliderParticles, set: (v) => {
+        sliderParticles = v;
+      }, configurable: true },
+      targetDriftMs: { get: () => targetDriftMs, set: (v) => {
+        targetDriftMs = v;
+      }, configurable: true },
+      tiltFrame: { get: () => tiltFrame, set: (v) => {
+        tiltFrame = v;
+      }, configurable: true },
+      tiltLevel: { get: () => tiltLevel, set: (v) => {
+        tiltLevel = v;
+      }, configurable: true },
+      tiltMode: { get: () => tiltMode, set: (v) => {
+        tiltMode = v;
+      }, configurable: true },
+      ttmlSnapshot: { get: () => ttmlSnapshot, set: (v) => {
+        ttmlSnapshot = v;
+      }, configurable: true }
+    });
+  }
 
   // frontend/src/entry.js
   if (typeof window !== "undefined") {

@@ -136,6 +136,24 @@ async function main() {
   );
   console.log(`[PASS] All ${ipcMod.HOST_IPC_ENTRYPOINTS.length} Python->JS window.* IPC entrypoints verified on compiled bundle`);
 
+  // 3b. Verify every inline HTML handler matching a legacy-app.js top-level fn is exported on window
+  const html = fs.readFileSync(path.join(rootDir, 'ui', 'index.html'), 'utf8');
+  const legacySrc = fs.readFileSync(path.join(rootDir, 'frontend', 'src', 'legacy-app.js'), 'utf8');
+  const topFuncs = new Set([...legacySrc.matchAll(/^function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm)].map((m) => m[1]));
+  const inlineHandlers = new Set();
+  for (const m of html.matchAll(/\bon(?:click|change|input|keydown|keyup|mousedown|mouseup|submit|focus|blur|dblclick)\s*=\s*"([^"]*)"/g)) {
+    for (const c of m[1].matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+      if (topFuncs.has(c[1])) inlineHandlers.add(c[1]);
+    }
+  }
+  const missingInline = [...inlineHandlers].filter((name) => typeof sandbox[name] !== 'function');
+  assert.strictEqual(
+    missingInline.length,
+    0,
+    `Inline HTML handlers missing from window.* in bundled ui/app.js: ${missingInline.join(', ')}`
+  );
+  console.log(`[PASS] All ${inlineHandlers.size} inline HTML handler functions exposed on window`);
+
   // 4. Verify all 4 performance invariants remain present in compiled bundle
   assert(bundleCode.includes('COVER_BAKE_SIZE = 256'), '256x256 offscreen cover bake invariant missing');
   assert(bundleCode.includes('this.dpr = 1'), '1.0 DPR canvas cap invariant missing');
