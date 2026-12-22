@@ -41,12 +41,15 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 datas = [
     # The whole overlay: index.html, app.js, style.css and any assets beside them.
     ("ui", "ui"),
+    # Runtime tray icon loaded via RESOURCE_DIR / "assets" / "icon.ico".
+    ("assets/icon.ico", "assets"),
 ]
 
 # pywebview's WinForms/WebView2 backend needs its native loader and its managed
 # assemblies at runtime; neither is importable as a Python module, so PyInstaller
 # cannot find them by following imports.
 datas += collect_data_files("webview")
+datas += collect_data_files("uroman")
 binaries = collect_dynamic_libs("webview")
 
 a = Analysis(

@@ -924,7 +924,7 @@ class ShutdownTest(unittest.TestCase):
         # Flattened so line wrapping is not what is under test.
         wired = " ".join(src.split())
         self.assertIn(
-            "shutdown_app(api, HOTKEY_MANAGER, CACHE, ASYNC_EXECUTOR, SHUTDOWN_SIGNAL)",
+            "shutdown_app(api, HOTKEY_MANAGER, CACHE, ASYNC_EXECUTOR, SHUTDOWN_SIGNAL, TRAY_MANAGER)",
             wired)
 
 class FatalStartupErrorTest(unittest.TestCase):
@@ -1003,9 +1003,45 @@ class ExposedApiMethodsTest(unittest.TestCase):
             "api.lock_source",
             "api.unlock_source",
             "api.get_available_sources",
+            "api.get_start_with_windows",
+            "api.set_start_with_windows",
+            "api.get_update_status",
+            "api.check_for_updates",
+            "api.clear_lyrics_cache",
         ]
         for method in required_exposed:
             self.assertIn(method, src)
+
+    def test_shutdown_app_stops_tray_manager_cleanly(self):
+        stopped = []
+
+        class _FakeTray:
+            def stop(self):
+                stopped.append("tray")
+
+        class _FakeExecutor:
+            def shutdown(self, wait=False):
+                stopped.append("executor")
+
+        class _FakeCache:
+            def flush_sync(self):
+                stopped.append("cache")
+                return True
+
+        class _FakeSignal:
+            def set(self):
+                stopped.append("signal")
+
+        failures = paprika_app.shutdown_app(
+            None,
+            None,
+            _FakeCache(),
+            _FakeExecutor(),
+            _FakeSignal(),
+            tray_manager=_FakeTray(),
+        )
+        self.assertEqual(failures, [])
+        self.assertIn("tray", stopped)
 
 
 if __name__ == "__main__":

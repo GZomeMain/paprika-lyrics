@@ -18,7 +18,9 @@ from urllib.request import Request, urlopen
 from config import default_latency_for, debug_log
 from core.beat import build_beat_plan
 from core.lyrics import fetch_lyrics
+from core.metadata import extract_clean_metadata, track_cache_key
 from core.native_window import dock_to_parent, undock_from_parent, resize_docked, hwnd_for
+from core.romanize import enrich_lines_secondary, needs_romanization
 from storage import CACHE
 
 SIMPMUSIC_IPC_PORT = 28795
@@ -318,6 +320,28 @@ class SimpMusicBridge:
                     f"window.applyTrackBundle({bundle_json});\n"
                     f"window.syncPlayhead({live_pos}, 'snap');\n"
                 )
+
+                if needs_romanization(lines, source):
+                    try:
+                        enriched, patches = enrich_lines_secondary(lines, source)
+                    except Exception as exc:
+                        debug_log("[SimpMusicBridge] romanization failed:", exc)
+                        enriched, patches = lines, []
+                    with self._lock:
+                        still_current = (gen == self.request_generation and not self.shutdown_signal.is_set())
+                    if still_current and patches:
+                        if source and "local" not in source.lower():
+                            try:
+                                c_title, p_artist = extract_clean_metadata(title, artist)
+                                cache_key = track_cache_key(c_title, p_artist, duration_ms, album)
+                                CACHE.update_lyrics_lines(cache_key, enriched)
+                            except Exception as exc:
+                                debug_log("[SimpMusicBridge] cache update failed:", exc)
+                        tk_json = json.dumps(track_key)
+                        patches_json = json.dumps(patches)
+                        self._push_js(
+                            f"window.applySecondaryLines && window.applySecondaryLines({tk_json}, {patches_json});"
+                        )
 
             threading.Thread(target=_async_resolve, daemon=True).start()
 

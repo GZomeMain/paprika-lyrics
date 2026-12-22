@@ -18,10 +18,14 @@ export const HOST_IPC_ENTRYPOINTS = Object.freeze([
   'transportResult',
   'showLoading',
   'applyTrackBundle',
+  'applySecondaryLines',
+  'applyAudioFrame',
   'setPlaybackState',
   'syncPlayhead',
   'adjustLatency',
   'toggleSettings',
+  'openSettings',
+  'setUpdateStatus',
 ]);
 
 /**
@@ -95,6 +99,11 @@ export const ipc = {
     /** @param {string} url */
     openExternalUrl: (url) => callHost('open_external_url', url),
     clearLyricsCache: () => callHost('clear_lyrics_cache'),
+    getStartWithWindows: () => callHost('get_start_with_windows'),
+    /** @param {boolean} enabled */
+    setStartWithWindows: (enabled) => callHost('set_start_with_windows', enabled),
+    getUpdateStatus: () => callHost('get_update_status'),
+    checkForUpdates: () => callHost('check_for_updates'),
   },
   transport: {
     togglePlayback: () => callHost('toggle_playback'),
@@ -143,6 +152,13 @@ export const ipc = {
     /** @param {string} sourceKey */
     lockSource: (sourceKey) => callHost('lock_source', sourceKey),
     unlockSource: () => callHost('unlock_source'),
+  },
+  audio: {
+    /** @param {boolean} enabled */
+    setReactive: (enabled) => callHost('set_audio_reactive', enabled),
+    getStatus: () => callHost('get_audio_reactive_status'),
+    /** @param {boolean} hidden */
+    setWindowHidden: (hidden) => callHost('set_window_hidden', hidden),
   },
   customization: {
     getState: () => callHost('customization_get_state'),

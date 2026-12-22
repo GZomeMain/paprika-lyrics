@@ -20,7 +20,8 @@ from core.media_meta import (
     build_track_signature,
     media_meta_from_smtc,
 )
-from core.metadata import normalize_weak_title
+from core.metadata import extract_clean_metadata, normalize_weak_title, track_cache_key
+from core.romanize import enrich_lines_secondary, needs_romanization
 from core.timeline import (
     PositionClock,
     clamp_rate,
@@ -177,6 +178,7 @@ class SmtcBridge:
         self._fetch_task: asyncio.Task | None = None
         self._fetch_retry_after = 0.0
         self._last_playing = False
+        self.audio_engine = None
         self.simpmusic_bridge = None
         self._simpmusic_owning = False
         self._pending_full: str | None = None
@@ -220,6 +222,54 @@ class SmtcBridge:
 
     def set_simpmusic_bridge(self, bridge):
         self.simpmusic_bridge = bridge
+
+    def set_audio_engine(self, engine):
+        self.audio_engine = engine
+
+    def _notify_audio_playing(self, playing: bool):
+        eng = self.audio_engine
+        if eng is not None:
+            try:
+                eng.set_playing(bool(playing))
+            except Exception:
+                pass
+
+    async def _enrich_secondary_async(
+        self, window, lines, source, title, artist, duration_ms, album,
+        track_key, f_gen=None, vlc_sig=None,
+    ):
+        if not needs_romanization(lines, source):
+            return
+        loop = self.event_loop or asyncio.get_running_loop()
+        try:
+            enriched, patches = await loop.run_in_executor(
+                None, enrich_lines_secondary, lines, source
+            )
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            debug_log("Secondary romanization failed:", exc)
+            return
+        if not patches or self.shutdown_event.is_set():
+            return
+        if f_gen is not None and f_gen != self.request_generation:
+            return
+        if vlc_sig is not None and vlc_sig != self._vlc_track_sig:
+            return
+        # Update disposable cache entry strictly preserving its original saved_at.
+        if source and "local" not in source.lower():
+            try:
+                c_title, p_artist = extract_clean_metadata(title, artist)
+                cache_key = track_cache_key(c_title, p_artist, duration_ms, album)
+                CACHE.update_lyrics_lines(cache_key, enriched)
+            except Exception as exc:
+                debug_log("Failed to persist enriched secondary lines:", exc)
+        try:
+            tk_json = json.dumps(track_key)
+            patches_json = json.dumps(patches)
+            window.evaluate_js(f"window.applySecondaryLines && window.applySecondaryLines({tk_json}, {patches_json});")
+        except Exception as exc:
+            debug_log("Failed to push secondary lines:", exc)
 
     def has_other_playing_session(self) -> bool:
         for item in self._last_available_sources:
@@ -751,6 +801,7 @@ class SmtcBridge:
                             self._paused_since = None
                             self._last_pushed_pos_ms = None
                             window.evaluate_js("window.setPlaybackState(false);")
+                            self._notify_audio_playing(False)
                             window.evaluate_js("window.setCoverArt(null);")
                         # Sleep longer when no media player is active
                         await asyncio.sleep(self.IDLE_POLL_S)
@@ -783,6 +834,7 @@ class SmtcBridge:
                 if is_playing != self._last_playing:
                     self._last_playing = is_playing
                     self._force_snap = True
+                    self._notify_audio_playing(is_playing)
                     window.evaluate_js(f"window.setPlaybackState({str(is_playing).lower()});")
 
                 # Read track metadata safely. The duration comes from this tick's
@@ -956,12 +1008,21 @@ class SmtcBridge:
                         })
                         window.evaluate_js(f"window.applyTrackBundle({bundle_json});")
                         self._last_playing = live_playing
+                        self._notify_audio_playing(live_playing)
                         self._push_transport_state(f_app_id, bool(self._timeline_published), f_dur)
 
                         self._loaded_core = f_core
                         self._loaded_full = f_sig
                         self._loaded_album = f_album
                         self._loaded_duration = f_dur
+
+                        if needs_romanization(lines, source):
+                            self.event_loop.create_task(
+                                self._enrich_secondary_async(
+                                    window, lines, source, f_title, f_artist,
+                                    f_dur, f_album, track_key, f_gen=f_gen,
+                                )
+                            )
 
                     self._fetch_task = self.event_loop.create_task(
                         _fetch_and_load(
@@ -1095,7 +1156,18 @@ class SmtcBridge:
             "playing": bool(state.playing),
         })
         window.evaluate_js(f"window.applyTrackBundle({bundle_json});")
+        self._notify_audio_playing(bool(state.playing))
         self._push_transport_state("VLC", True, state.length_ms)
+        if self.event_loop is not None and needs_romanization(lines, source):
+            try:
+                self.event_loop.create_task(
+                    self._enrich_secondary_async(
+                        window, lines, source, state.title, state.artist,
+                        state.length_ms, state.album, track_sig, vlc_sig=track_sig,
+                    )
+                )
+            except Exception as exc:
+                debug_log("Failed to schedule VLC romanization:", exc)
 
     def _finalize_vlc_tick(self, window, state, reading):
         self._publish_duration(window, state.length_ms or None)

@@ -770,6 +770,10 @@
                 <span class="qp-label">Card position</span>
                 <span class="qp-state" id="qp-card-position-state">Left</span>
               </button>
+              <button class="qp-row qp-action" id="qp-autostart" onclick="toggleStartWithWindows()">
+                <span class="qp-label">Start with Windows</span>
+                <span class="qp-state" id="qp-autostart-state">Off</span>
+              </button>
               <p class="sp-hint">Windowed only — <kbd>Ctrl</kbd> holds opacity. With click-through on, press <kbd>Ctrl+Shift+M</kbd> to grab the mouse.</p>
             </section>
 
@@ -894,6 +898,26 @@
               </div>
             </section>
 
+            <!-- Lyric Providers: preferred override, enable/disable toggles, and priority order -->
+            <section class="sp-group" id="provider-prefs-group">
+              <h2 class="sp-group-title">Lyric Providers</h2>
+              <div class="spicy-key-card provider-prefs-card" id="provider-prefs-card">
+                <div class="provider-pref-row">
+                  <label class="provider-pref-label" for="provider-preferred-select">Preferred provider</label>
+                  <select id="provider-preferred-select" class="provider-select" aria-label="Preferred lyric provider">
+                    <option value="">Auto (follow priority order)</option>
+                  </select>
+                </div>
+                <div class="provider-list" id="provider-order-list" role="list" aria-label="Lyric provider priority order"></div>
+                <div class="provider-actions">
+                  <button type="button" class="spicy-btn spicy-btn-save" id="provider-prefs-save" title="Save provider settings and refetch current track">Save &amp; Refetch</button>
+                  <button type="button" class="spicy-btn spicy-btn-clear" id="provider-prefs-reset" title="Reset provider order and toggles to defaults">Reset</button>
+                </div>
+                <div class="spicy-key-feedback" id="provider-prefs-feedback" role="status" aria-live="polite"></div>
+                <div class="spicy-key-hint">Local TTML files always take priority. Changes apply in the order shown above.</div>
+              </div>
+            </section>
+
 
             <!-- Local TTML library. The panel is rendered entirely from the
                  snapshot the Python library returns (ui/app.js renderTtmlPanel):
@@ -929,6 +953,10 @@
               <button class="qp-row qp-action" id="qp-anim-fps" onclick="cycleAnimFps()">
                 <span class="qp-label">Animation FPS</span>
                 <span class="qp-state" id="qp-anim-fps-state">Auto</span>
+              </button>
+              <button class="qp-row qp-action" id="qp-audio-mode" onclick="toggleAudioReactiveMode()">
+                <span class="qp-label">Beat source</span>
+                <span class="qp-state" id="qp-audio-mode-state">Lyric onset</span>
               </button>
 
               <!-- Advanced Continuous Visual Effects Sliders -->
@@ -1931,6 +1959,19 @@
                  carries the disclosure (Show / Hide), so a second toggle on the
                  heading would be a dropdown that opens onto a single row with a
                  chevron of its own. See initSettingsGroups in app.js. -->
+            <section class="sp-group" id="qp-group-updates" data-static>
+              <div class="sp-group-head">
+                <h2 class="sp-group-title">Version &amp; Updates</h2>
+                <div class="sp-group-actions">
+                  <button class="sp-credits-badge" id="qp-update-badge" onclick="openUpdateRelease()" hidden>Update available</button>
+                </div>
+              </div>
+              <button class="qp-row qp-action" id="qp-check-updates" onclick="checkForUpdates()">
+                <span class="qp-label">Check for updates <span class="sp-hint" id="qp-version-label"></span></span>
+                <span class="qp-state" id="qp-update-state">Check</span>
+              </button>
+            </section>
+
             <section class="sp-group" data-static>
               <div class="sp-group-head">
                 <h2 class="sp-group-title">Diagnostics</h2>

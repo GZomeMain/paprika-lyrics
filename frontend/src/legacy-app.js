@@ -1405,6 +1405,13 @@ function toggleMiniMode() {
   setMiniMode(!miniMode);
 }
 
+window.setMiniMode = function(on) {
+  const wants = !!on;
+  if (wants === miniMode) return;
+  miniMode = wants;
+  applyMiniState();
+};
+
 // The mini bar hides itself. A lyrics-only window should be lyrics and nothing
 // else, so the buttons slide in only when the pointer reaches the top band, and
 // away again when it drops below it. The drag surface behind them stays live the
@@ -1628,6 +1635,27 @@ function initCursorIdle() {
 // Translations / transliteration (spec: subordinate metadata layer)
 // =========================================================
 let showSecondary = true;
+let audioReactiveMode = 'lyric-onset';
+let liveAudioFrame = { sub: 0, mid: 0, high: 0, flux: 0, active: false };
+let lastAudioBeatImpulseAt = 0;
+
+function applyAudioReactiveSetting() {
+  const wantAudio = audioReactiveMode === 'audio-reactive';
+  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_audio_reactive === 'function') {
+    Promise.resolve(window.pywebview.api.set_audio_reactive(wantAudio)).catch(() => {});
+  }
+  syncSettingsPanel();
+}
+
+function toggleAudioReactiveMode() {
+  audioReactiveMode = audioReactiveMode === 'audio-reactive' ? 'lyric-onset' : 'audio-reactive';
+  if (audioReactiveMode !== 'audio-reactive') {
+    liveAudioFrame = { sub: 0, mid: 0, high: 0, flux: 0, active: false };
+  }
+  Settings.set('audio_mode', audioReactiveMode);
+  applyAudioReactiveSetting();
+}
+window.toggleAudioReactiveMode = toggleAudioReactiveMode;
 
 function applySecondaryVisibility() {
   if (container) container.classList.toggle('hide-secondary', !showSecondary);
@@ -1818,6 +1846,10 @@ function syncSettingsPanel() {
     setValueText(document.getElementById('qp-anim-fps-state'), animFpsLabel(animFpsMode));
   }
   setValueText(document.getElementById('qp-beat-state'), EFFECT_LEVEL_LABELS[beatLevel] || 'Subtle');
+  setValueText(
+    document.getElementById('qp-audio-mode-state'),
+    audioReactiveMode === 'audio-reactive' ? 'Audio loopback' : 'Lyric onset'
+  );
   setValueText(document.getElementById('qp-moments-state'), EFFECT_LEVEL_LABELS[momentLevel] || 'Subtle');
   setValueText(document.getElementById('qp-ambient-state'), EFFECT_LEVEL_LABELS[ambientLevel] || 'Subtle');
   setValueText(document.getElementById('qp-tilt-state'), EFFECT_LEVEL_LABELS[tiltLevel] || 'Subtle');
@@ -6460,6 +6492,8 @@ function openSettings(open) {
     const runOpenSync = () => {
       refreshTtml();
       refreshSpicyApiKey();
+      refreshStartWithWindows();
+      refreshUpdateStatus();
       syncSettingsTabPill(true, true);
       if (window.renderModalLatencyFader) {
         window.renderModalLatencyFader();
@@ -6507,7 +6541,141 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+window.openSettings = function(open, tab) {
+  openSettings(!!open);
+  if (open && tab && typeof openSettingsTab === 'function') {
+    openSettingsTab(tab);
+  }
+};
 window.closeSettings = function() { openSettings(false); };
+
+let _startWithWindows = false;
+let _latestUpdateStatus = {
+  status: 'idle',
+  current_version: '',
+  latest_version: null,
+  update_available: false,
+  release_url: 'https://github.com/GZomeMain/paprika-lyrics/releases',
+};
+
+function renderStartWithWindowsState(enabled) {
+  _startWithWindows = !!enabled;
+  const el = document.getElementById('qp-autostart-state');
+  if (el) setValueText(el, _startWithWindows ? 'On' : 'Off');
+}
+
+async function refreshStartWithWindows() {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || typeof api.get_start_with_windows !== 'function') return;
+  try {
+    const enabled = await api.get_start_with_windows();
+    renderStartWithWindowsState(!!enabled);
+  } catch (err) {
+    console.warn('refreshStartWithWindows failed:', err);
+  }
+}
+
+async function toggleStartWithWindows() {
+  const api = window.pywebview && window.pywebview.api;
+  const btn = document.getElementById('qp-autostart');
+  if (!api || typeof api.set_start_with_windows !== 'function') return;
+  const next = !_startWithWindows;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api.set_start_with_windows(next);
+    if (res && typeof res.enabled === 'boolean') {
+      renderStartWithWindowsState(res.enabled);
+    } else if (res && res.ok) {
+      renderStartWithWindowsState(next);
+    }
+    if (res && !res.ok && typeof showToast === 'function') {
+      showToast('Could not update Start with Windows');
+    }
+  } catch (err) {
+    console.warn('toggleStartWithWindows failed:', err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.toggleStartWithWindows = toggleStartWithWindows;
+
+function renderUpdateStatus(info) {
+  if (!info || typeof info !== 'object') return;
+  _latestUpdateStatus = Object.assign({}, _latestUpdateStatus, info);
+  const verEl = document.getElementById('qp-version-label');
+  if (verEl && _latestUpdateStatus.current_version) {
+    verEl.textContent = `v${_latestUpdateStatus.current_version}`;
+  }
+  const badgeEl = document.getElementById('qp-update-badge');
+  const stateEl = document.getElementById('qp-update-state');
+  const available = !!_latestUpdateStatus.update_available && !!_latestUpdateStatus.latest_version;
+  if (badgeEl) {
+    if (available) {
+      badgeEl.hidden = false;
+      badgeEl.textContent = `v${_latestUpdateStatus.latest_version} available`;
+    } else {
+      badgeEl.hidden = true;
+    }
+  }
+  if (stateEl) {
+    const st = _latestUpdateStatus.status;
+    if (available) {
+      setValueText(stateEl, `Update v${_latestUpdateStatus.latest_version}`);
+    } else if (st === 'up_to_date') {
+      setValueText(stateEl, 'Up to date');
+    } else if (st === 'offline') {
+      setValueText(stateEl, 'Offline');
+    } else if (st === 'error') {
+      setValueText(stateEl, 'Unavailable');
+    } else if (st === 'checking') {
+      setValueText(stateEl, 'Checking\u2026');
+    } else {
+      setValueText(stateEl, 'Check');
+    }
+  }
+}
+window.setUpdateStatus = renderUpdateStatus;
+
+async function refreshUpdateStatus() {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || typeof api.get_update_status !== 'function') return;
+  try {
+    const info = await api.get_update_status();
+    renderUpdateStatus(info);
+  } catch (err) {
+    console.warn('refreshUpdateStatus failed:', err);
+  }
+}
+
+async function checkForUpdates() {
+  const api = window.pywebview && window.pywebview.api;
+  const btn = document.getElementById('qp-check-updates');
+  if (!api || typeof api.check_for_updates !== 'function') {
+    renderUpdateStatus({ status: 'error' });
+    return;
+  }
+  if (btn) btn.disabled = true;
+  renderUpdateStatus({ status: 'checking' });
+  try {
+    const info = await api.check_for_updates();
+    renderUpdateStatus(info);
+  } catch (err) {
+    console.warn('checkForUpdates failed:', err);
+    renderUpdateStatus({ status: 'offline' });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.checkForUpdates = checkForUpdates;
+
+function openUpdateRelease() {
+  const url = (_latestUpdateStatus && _latestUpdateStatus.release_url)
+    || 'https://github.com/GZomeMain/paprika-lyrics/releases';
+  if (typeof openExternalUrl === 'function') {
+    openExternalUrl(url);
+  }
+}
+window.openUpdateRelease = openUpdateRelease;
 
 // Clicking the dimmed area behind the sheet closes it, the way any full-window
 // sheet behaves. Clicks that land on the sheet itself must not.
@@ -6671,6 +6839,12 @@ try {
   const savedUiFont = Settings.get('uiFont', null);
   if (savedUiFont) uiFontName = savedUiFont;
   showSecondary = Settings.get('secondary', '1') !== '0';
+  audioReactiveMode = Settings.get('audio_mode', 'lyric-onset') === 'audio-reactive'
+    ? 'audio-reactive'
+    : 'lyric-onset';
+  if (audioReactiveMode === 'audio-reactive') {
+    applyAudioReactiveSetting();
+  }
   motionPref = Settings.get('motion', osPrefersReducedMotion ? 'reduced' : 'full');
   const savedLayout = Settings.get('layout', 'compact');
   layoutMode = LAYOUTS.includes(savedLayout) ? savedLayout : 'compact';
@@ -9606,7 +9780,11 @@ function wakeRenderLoop() {
 
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) wakeRenderLoop();
+    const hidden = Boolean(document.hidden);
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_window_hidden === 'function') {
+      try { window.pywebview.api.set_window_hidden(hidden); } catch (_) {}
+    }
+    if (!hidden) wakeRenderLoop();
   });
 }
 
@@ -11486,6 +11664,75 @@ window.applyTrackBundle = function(bundle) {
   if (bundle.playing !== undefined && typeof window.setPlaybackState === 'function') {
     window.setPlaybackState(Boolean(bundle.playing));
   }
+};
+
+window.applySecondaryLines = function(trackKey, patches) {
+  if (!Array.isArray(patches) || patches.length === 0) return;
+  if (trackKey && typeof currentTrackKey === 'string' && currentTrackKey && trackKey !== currentTrackKey) {
+    return;
+  }
+  for (let i = 0; i < patches.length; i++) {
+    const patch = patches[i];
+    if (!patch || typeof patch.index !== 'number') continue;
+    const idx = patch.index;
+    const line = lyrics[idx];
+    const domObj = lyricDom[idx];
+    if (!line || !domObj || !domObj.element || line.isBackground) continue;
+
+    if (patch.transliteration && typeof patch.transliteration === 'string') {
+      line.transliteration = patch.transliteration;
+      let romEl = domObj.element.querySelector ? domObj.element.querySelector('.line-romaji') : null;
+      if (!romEl) {
+        romEl = document.createElement('div');
+        romEl.className = 'line-secondary line-romaji';
+        domObj.element.appendChild(romEl);
+      }
+      romEl.textContent = patch.transliteration;
+    }
+
+    if (patch.translation && typeof patch.translation === 'string' && patch.translation !== line.transliteration) {
+      line.translation = patch.translation;
+      let transEl = domObj.element.querySelector ? domObj.element.querySelector('.line-trans') : null;
+      if (!transEl) {
+        transEl = document.createElement('div');
+        transEl.className = 'line-secondary line-trans';
+        domObj.element.appendChild(transEl);
+      }
+      transEl.textContent = patch.translation;
+    }
+  }
+  applySecondaryVisibility();
+};
+
+window.applyAudioFrame = function(frame) {
+  if (!frame || typeof frame !== 'object') return;
+  if (!frame.active || audioReactiveMode !== 'audio-reactive') {
+    liveAudioFrame.active = false;
+    return;
+  }
+  const sub = Math.max(0, Math.min(1, Number(frame.sub) || 0));
+  const mid = Math.max(0, Math.min(1, Number(frame.mid) || 0));
+  const high = Math.max(0, Math.min(1, Number(frame.high) || 0));
+  const flux = Math.max(0, Math.min(1, Number(frame.flux) || 0));
+  liveAudioFrame = { sub, mid, high, flux, active: true };
+
+  if (reducedMotion || !isPlaying || (typeof document !== 'undefined' && document.hidden)) return;
+  if (sliderBeat === 0 || beatLevel === 0) return;
+
+  const strength = Math.max(sub * 0.85, mid * 0.45 + flux * 0.65);
+  const strengthStr = Math.min(1, strength).toFixed(3);
+  if (typeof document !== 'undefined' && document.body && document.body.style) {
+    document.body.style.setProperty('--beat-strength', strengthStr);
+  }
+
+  const now = performance.now();
+  if (flux > 0.28 && (now - lastAudioBeatImpulseAt) > 120) {
+    lastAudioBeatImpulseAt = now;
+    triggerBeatTransient(Math.min(1, flux * 0.9 + sub * 0.3), sub > 0.72 && flux > 0.55);
+  } else if (high > 0.35 && (now - lastAudioBeatImpulseAt) > 90 && sliderBeat >= 35) {
+    subSpringVel = Math.min(1.2, subSpringVel + high * 0.45);
+  }
+  wakeRenderLoop();
 };
 
 window.setPlaybackState = function(playing) {

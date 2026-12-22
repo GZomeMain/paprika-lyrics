@@ -10,10 +10,14 @@
     "transportResult",
     "showLoading",
     "applyTrackBundle",
+    "applySecondaryLines",
+    "applyAudioFrame",
     "setPlaybackState",
     "syncPlayhead",
     "adjustLatency",
-    "toggleSettings"
+    "toggleSettings",
+    "openSettings",
+    "setUpdateStatus"
   ]);
   function getHostApi() {
     if (typeof window === "undefined") return null;
@@ -60,7 +64,12 @@
       getHotkeyBinding: () => callHost("get_hotkey_binding"),
       /** @param {string} url */
       openExternalUrl: (url) => callHost("open_external_url", url),
-      clearLyricsCache: () => callHost("clear_lyrics_cache")
+      clearLyricsCache: () => callHost("clear_lyrics_cache"),
+      getStartWithWindows: () => callHost("get_start_with_windows"),
+      /** @param {boolean} enabled */
+      setStartWithWindows: (enabled) => callHost("set_start_with_windows", enabled),
+      getUpdateStatus: () => callHost("get_update_status"),
+      checkForUpdates: () => callHost("check_for_updates")
     },
     transport: {
       togglePlayback: () => callHost("toggle_playback"),
@@ -102,6 +111,12 @@
       /** @param {string} key */
       set: (key) => callHost("set_spicy_api_key", key)
     },
+    providers: {
+      get: () => callHost("get_provider_settings"),
+      /** @param {unknown} prefs @param {boolean} clearCache */
+      set: (prefs, clearCache) => callHost("set_provider_settings", prefs, Boolean(clearCache)),
+      reset: () => callHost("reset_provider_settings")
+    },
     profiles: {
       get: () => callHost("get_profiles"),
       /** @param {unknown} data */
@@ -109,6 +124,13 @@
       /** @param {string} sourceKey */
       lockSource: (sourceKey) => callHost("lock_source", sourceKey),
       unlockSource: () => callHost("unlock_source")
+    },
+    audio: {
+      /** @param {boolean} enabled */
+      setReactive: (enabled) => callHost("set_audio_reactive", enabled),
+      getStatus: () => callHost("get_audio_reactive_status"),
+      /** @param {boolean} hidden */
+      setWindowHidden: (hidden) => callHost("set_window_hidden", hidden)
     },
     customization: {
       getState: () => callHost("customization_get_state"),
@@ -1338,6 +1360,12 @@
   function toggleMiniMode() {
     setMiniMode(!miniMode);
   }
+  window.setMiniMode = function(on) {
+    const wants = !!on;
+    if (wants === miniMode) return;
+    miniMode = wants;
+    applyMiniState();
+  };
   var MINI_BAR_REVEAL_PX = 64;
   function setMiniBarRevealed(on) {
     document.body.classList.toggle("bar-revealed", !!on);
@@ -1474,6 +1502,26 @@
     window.addEventListener("blur", () => document.body.classList.remove("cursor-hidden"));
   }
   var showSecondary = true;
+  var audioReactiveMode = "lyric-onset";
+  var liveAudioFrame = { sub: 0, mid: 0, high: 0, flux: 0, active: false };
+  var lastAudioBeatImpulseAt = 0;
+  function applyAudioReactiveSetting() {
+    const wantAudio = audioReactiveMode === "audio-reactive";
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_audio_reactive === "function") {
+      Promise.resolve(window.pywebview.api.set_audio_reactive(wantAudio)).catch(() => {
+      });
+    }
+    syncSettingsPanel();
+  }
+  function toggleAudioReactiveMode() {
+    audioReactiveMode = audioReactiveMode === "audio-reactive" ? "lyric-onset" : "audio-reactive";
+    if (audioReactiveMode !== "audio-reactive") {
+      liveAudioFrame = { sub: 0, mid: 0, high: 0, flux: 0, active: false };
+    }
+    Settings.set("audio_mode", audioReactiveMode);
+    applyAudioReactiveSetting();
+  }
+  window.toggleAudioReactiveMode = toggleAudioReactiveMode;
   function applySecondaryVisibility() {
     if (container) container.classList.toggle("hide-secondary", !showSecondary);
     syncSettingsPanel();
@@ -1602,6 +1650,10 @@
       setValueText(document.getElementById("qp-anim-fps-state"), animFpsLabel(animFpsMode));
     }
     setValueText(document.getElementById("qp-beat-state"), EFFECT_LEVEL_LABELS[beatLevel] || "Subtle");
+    setValueText(
+      document.getElementById("qp-audio-mode-state"),
+      audioReactiveMode === "audio-reactive" ? "Audio loopback" : "Lyric onset"
+    );
     setValueText(document.getElementById("qp-moments-state"), EFFECT_LEVEL_LABELS[momentLevel] || "Subtle");
     setValueText(document.getElementById("qp-ambient-state"), EFFECT_LEVEL_LABELS[ambientLevel] || "Subtle");
     setValueText(document.getElementById("qp-tilt-state"), EFFECT_LEVEL_LABELS[tiltLevel] || "Subtle");
@@ -4581,6 +4633,198 @@
     if (action === "use") bindTtml(row.dataset.file);
     else if (action === "remove") removeTtml(row.dataset.file);
   });
+  var providerPrefsState = {
+    providers: [],
+    order: ["spicy", "amll", "netease_yrc", "qq_qrc", "lrclib"],
+    enabled: { spicy: true, amll: true, netease_yrc: true, qq_qrc: false, lrclib: true },
+    preferred: ""
+  };
+  var providerPrefsWired = false;
+  function setProviderFeedback(text, modifier) {
+    const fb = document.getElementById("provider-prefs-feedback");
+    if (!fb) return;
+    fb.className = "spicy-key-feedback visible" + (modifier ? " " + modifier : "");
+    fb.textContent = text;
+    if (!modifier || modifier === "is-success" || modifier === "is-info") {
+      setTimeout(() => {
+        if (fb.textContent === text) fb.classList.remove("visible");
+      }, 4000);
+    }
+  }
+  function wireProviderControls() {
+    if (providerPrefsWired) return;
+    const saveBtn = document.getElementById("provider-prefs-save");
+    const resetBtn = document.getElementById("provider-prefs-reset");
+    const prefSel = document.getElementById("provider-preferred-select");
+    if (saveBtn) saveBtn.addEventListener("click", () => saveProviderSettings(true));
+    if (resetBtn) resetBtn.addEventListener("click", () => resetProviderSettings());
+    if (prefSel) {
+      prefSel.addEventListener("change", () => {
+        providerPrefsState.preferred = prefSel.value || "";
+        renderProviderSettings();
+      });
+    }
+    providerPrefsWired = true;
+  }
+  function moveProviderOrder(pid, delta) {
+    const order = providerPrefsState.order.slice();
+    const idx = order.indexOf(pid);
+    if (idx < 0) return;
+    const target = idx + delta;
+    if (target < 0 || target >= order.length) return;
+    const tmp = order[idx];
+    order[idx] = order[target];
+    order[target] = tmp;
+    providerPrefsState.order = order;
+    renderProviderSettings();
+  }
+  function renderProviderSettings() {
+    wireProviderControls();
+    const listEl = document.getElementById("provider-order-list");
+    const prefSel = document.getElementById("provider-preferred-select");
+    const metaById = {};
+    (providerPrefsState.providers || []).forEach((p) => {
+      if (p && p.id) metaById[p.id] = p;
+    });
+    if (prefSel) {
+      const current = providerPrefsState.preferred || "";
+      prefSel.textContent = "";
+      const autoOpt = document.createElement("option");
+      autoOpt.value = "";
+      autoOpt.textContent = "Auto (follow priority order)";
+      prefSel.appendChild(autoOpt);
+      providerPrefsState.order.forEach((pid) => {
+        const meta = metaById[pid] || { id: pid, label: pid };
+        const opt = document.createElement("option");
+        opt.value = pid;
+        opt.textContent = meta.label || pid;
+        prefSel.appendChild(opt);
+      });
+      prefSel.value = current;
+    }
+    if (!listEl) return;
+    listEl.textContent = "";
+    providerPrefsState.order.forEach((pid, idx) => {
+      const meta = metaById[pid] || { id: pid, label: pid, detail: "" };
+      const isEnabled = Boolean(providerPrefsState.enabled[pid]);
+      const isPreferred = Boolean(providerPrefsState.preferred && providerPrefsState.preferred === pid);
+      const row = document.createElement("div");
+      row.className = "provider-item" + (isEnabled ? "" : " is-disabled") + (isPreferred ? " is-preferred" : "");
+      row.setAttribute("role", "listitem");
+
+      const main = document.createElement("div");
+      main.className = "provider-item-main";
+
+      const rank = document.createElement("span");
+      rank.className = "provider-rank";
+      rank.textContent = String(idx + 1);
+      main.appendChild(rank);
+
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.className = "provider-toggle";
+      toggle.checked = isEnabled;
+      toggle.setAttribute("aria-label", "Enable " + (meta.label || pid));
+      toggle.addEventListener("change", () => {
+        providerPrefsState.enabled[pid] = Boolean(toggle.checked);
+        renderProviderSettings();
+      });
+      main.appendChild(toggle);
+
+      const textWrap = document.createElement("div");
+      textWrap.className = "provider-item-text";
+      const nameEl = document.createElement("span");
+      nameEl.className = "provider-name";
+      nameEl.textContent = (meta.label || pid) + (isPreferred ? " ★" : "");
+      const detailEl = document.createElement("span");
+      detailEl.className = "provider-detail";
+      detailEl.textContent = meta.detail || "";
+      textWrap.appendChild(nameEl);
+      textWrap.appendChild(detailEl);
+      main.appendChild(textWrap);
+      row.appendChild(main);
+
+      const move = document.createElement("div");
+      move.className = "provider-move";
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "provider-move-btn";
+      upBtn.textContent = "↑";
+      upBtn.title = "Move up";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () => moveProviderOrder(pid, -1));
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "provider-move-btn";
+      downBtn.textContent = "↓";
+      downBtn.title = "Move down";
+      downBtn.disabled = idx === providerPrefsState.order.length - 1;
+      downBtn.addEventListener("click", () => moveProviderOrder(pid, 1));
+      move.appendChild(upBtn);
+      move.appendChild(downBtn);
+      row.appendChild(move);
+
+      listEl.appendChild(row);
+    });
+  }
+  function applyProviderSnapshot(res) {
+    if (!res || res.ok === false) return;
+    if (Array.isArray(res.providers)) providerPrefsState.providers = res.providers;
+    if (Array.isArray(res.order)) providerPrefsState.order = res.order.slice();
+    if (res.enabled && typeof res.enabled === "object") providerPrefsState.enabled = Object.assign({}, res.enabled);
+    providerPrefsState.preferred = typeof res.preferred === "string" ? res.preferred : "";
+    renderProviderSettings();
+  }
+  function refreshProviderSettings() {
+    wireProviderControls();
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_provider_settings) {
+      return Promise.resolve();
+    }
+    return window.pywebview.api.get_provider_settings().then((res) => {
+      applyProviderSnapshot(res);
+    }).catch(() => {});
+  }
+  function saveProviderSettings(clearCache) {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_provider_settings) {
+      setProviderFeedback("Native bridge unavailable in browser mode.", "is-error");
+      return;
+    }
+    const payload = {
+      order: providerPrefsState.order.slice(),
+      enabled: Object.assign({}, providerPrefsState.enabled),
+      preferred: providerPrefsState.preferred || ""
+    };
+    setProviderFeedback("Saving provider settings…", "is-info");
+    window.pywebview.api.set_provider_settings(payload, Boolean(clearCache)).then((res) => {
+      if (res && res.ok !== false) {
+        applyProviderSnapshot(res);
+        setProviderFeedback("Saved! Refetching current track…", "is-success");
+        flashOptionFeedback(document.getElementById("provider-prefs-card"), "heal");
+      } else {
+        setProviderFeedback((res && res.error) || "Could not save provider settings.", "is-error");
+        flashOptionFeedback(document.getElementById("provider-prefs-card"), "damage");
+      }
+    }).catch((err) => {
+      setProviderFeedback("Save failed: " + (err && err.message ? err.message : err), "is-error");
+      flashOptionFeedback(document.getElementById("provider-prefs-card"), "damage");
+    });
+  }
+  function resetProviderSettings() {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.reset_provider_settings) {
+      setProviderFeedback("Native bridge unavailable in browser mode.", "is-error");
+      return;
+    }
+    window.pywebview.api.reset_provider_settings().then((res) => {
+      if (res && res.ok !== false) {
+        applyProviderSnapshot(res);
+        setProviderFeedback("Reset to default priority order.", "is-info");
+      } else {
+        setProviderFeedback((res && res.error) || "Could not reset provider settings.", "is-error");
+      }
+    }).catch(() => {
+      setProviderFeedback("Reset failed.", "is-error");
+    });
+  }
   var spicyKeyVisible = false;
   var spicyKeyBusy = false;
   function refreshSpicyApiKey() {
@@ -5408,6 +5652,9 @@
       const runOpenSync = () => {
         refreshTtml();
         refreshSpicyApiKey();
+        refreshProviderSettings();
+        refreshStartWithWindows();
+        refreshUpdateStatus();
         syncSettingsTabPill(true, true);
         if (window.renderModalLatencyFader) {
           window.renderModalLatencyFader();
@@ -5442,9 +5689,134 @@
       first.focus();
     }
   });
+  window.openSettings = function(open, tab) {
+    openSettings(!!open);
+    if (open && tab && typeof openSettingsTab === "function") {
+      openSettingsTab(tab);
+    }
+  };
   window.closeSettings = function() {
     openSettings(false);
   };
+  var _startWithWindows = false;
+  var _latestUpdateStatus = {
+    status: "idle",
+    current_version: "",
+    latest_version: null,
+    update_available: false,
+    release_url: "https://github.com/GZomeMain/paprika-lyrics/releases"
+  };
+  function renderStartWithWindowsState(enabled) {
+    _startWithWindows = !!enabled;
+    const el = document.getElementById("qp-autostart-state");
+    if (el) setValueText(el, _startWithWindows ? "On" : "Off");
+  }
+  async function refreshStartWithWindows() {
+    const api = window.pywebview && window.pywebview.api;
+    if (!api || typeof api.get_start_with_windows !== "function") return;
+    try {
+      const enabled = await api.get_start_with_windows();
+      renderStartWithWindowsState(!!enabled);
+    } catch (err) {
+      console.warn("refreshStartWithWindows failed:", err);
+    }
+  }
+  async function toggleStartWithWindows() {
+    const api = window.pywebview && window.pywebview.api;
+    const btn = document.getElementById("qp-autostart");
+    if (!api || typeof api.set_start_with_windows !== "function") return;
+    const next = !_startWithWindows;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.set_start_with_windows(next);
+      if (res && typeof res.enabled === "boolean") {
+        renderStartWithWindowsState(res.enabled);
+      } else if (res && res.ok) {
+        renderStartWithWindowsState(next);
+      }
+      if (res && !res.ok && typeof showToast === "function") {
+        showToast("Could not update Start with Windows");
+      }
+    } catch (err) {
+      console.warn("toggleStartWithWindows failed:", err);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  window.toggleStartWithWindows = toggleStartWithWindows;
+  function renderUpdateStatus(info) {
+    if (!info || typeof info !== "object") return;
+    _latestUpdateStatus = Object.assign({}, _latestUpdateStatus, info);
+    const verEl = document.getElementById("qp-version-label");
+    if (verEl && _latestUpdateStatus.current_version) {
+      verEl.textContent = `v${_latestUpdateStatus.current_version}`;
+    }
+    const badgeEl = document.getElementById("qp-update-badge");
+    const stateEl = document.getElementById("qp-update-state");
+    const available = !!_latestUpdateStatus.update_available && !!_latestUpdateStatus.latest_version;
+    if (badgeEl) {
+      if (available) {
+        badgeEl.hidden = false;
+        badgeEl.textContent = `v${_latestUpdateStatus.latest_version} available`;
+      } else {
+        badgeEl.hidden = true;
+      }
+    }
+    if (stateEl) {
+      const st = _latestUpdateStatus.status;
+      if (available) {
+        setValueText(stateEl, `Update v${_latestUpdateStatus.latest_version}`);
+      } else if (st === "up_to_date") {
+        setValueText(stateEl, "Up to date");
+      } else if (st === "offline") {
+        setValueText(stateEl, "Offline");
+      } else if (st === "error") {
+        setValueText(stateEl, "Unavailable");
+      } else if (st === "checking") {
+        setValueText(stateEl, "Checking…");
+      } else {
+        setValueText(stateEl, "Check");
+      }
+    }
+  }
+  window.setUpdateStatus = renderUpdateStatus;
+  async function refreshUpdateStatus() {
+    const api = window.pywebview && window.pywebview.api;
+    if (!api || typeof api.get_update_status !== "function") return;
+    try {
+      const info = await api.get_update_status();
+      renderUpdateStatus(info);
+    } catch (err) {
+      console.warn("refreshUpdateStatus failed:", err);
+    }
+  }
+  async function checkForUpdates() {
+    const api = window.pywebview && window.pywebview.api;
+    const btn = document.getElementById("qp-check-updates");
+    if (!api || typeof api.check_for_updates !== "function") {
+      renderUpdateStatus({ status: "error" });
+      return;
+    }
+    if (btn) btn.disabled = true;
+    renderUpdateStatus({ status: "checking" });
+    try {
+      const info = await api.check_for_updates();
+      renderUpdateStatus(info);
+    } catch (err) {
+      console.warn("checkForUpdates failed:", err);
+      renderUpdateStatus({ status: "offline" });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  window.checkForUpdates = checkForUpdates;
+  function openUpdateRelease() {
+    const url = _latestUpdateStatus && _latestUpdateStatus.release_url || "https://github.com/GZomeMain/paprika-lyrics/releases";
+    if (typeof openExternalUrl === "function") {
+      openExternalUrl(url);
+    }
+  }
+  window.openUpdateRelease = openUpdateRelease;
   document.addEventListener("click", (e) => {
     const panel = document.getElementById("quick-panel");
     if (panel && e.target === panel) openSettings(false);
@@ -5565,6 +5937,10 @@
     const savedUiFont = Settings.get("uiFont", null);
     if (savedUiFont) uiFontName = savedUiFont;
     showSecondary = Settings.get("secondary", "1") !== "0";
+    audioReactiveMode = Settings.get("audio_mode", "lyric-onset") === "audio-reactive" ? "audio-reactive" : "lyric-onset";
+    if (audioReactiveMode === "audio-reactive") {
+      applyAudioReactiveSetting();
+    }
     motionPref = Settings.get("motion", osPrefersReducedMotion ? "reduced" : "full");
     const savedLayout = Settings.get("layout", "compact");
     layoutMode = LAYOUTS.includes(savedLayout) ? savedLayout : "compact";
@@ -8109,7 +8485,14 @@
   }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) wakeRenderLoop();
+      const hidden = Boolean(document.hidden);
+      if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_window_hidden === "function") {
+        try {
+          window.pywebview.api.set_window_hidden(hidden);
+        } catch (_) {
+        }
+      }
+      if (!hidden) wakeRenderLoop();
     });
   }
   renderLoopActive = true;
@@ -9592,6 +9975,68 @@
     if (bundle.playing !== void 0 && typeof window.setPlaybackState === "function") {
       window.setPlaybackState(Boolean(bundle.playing));
     }
+  };
+  window.applySecondaryLines = function(trackKey, patches) {
+    if (!Array.isArray(patches) || patches.length === 0) return;
+    if (trackKey && typeof currentTrackKey === "string" && currentTrackKey && trackKey !== currentTrackKey) {
+      return;
+    }
+    for (let i = 0; i < patches.length; i++) {
+      const patch = patches[i];
+      if (!patch || typeof patch.index !== "number") continue;
+      const idx = patch.index;
+      const line = lyrics[idx];
+      const domObj = lyricDom[idx];
+      if (!line || !domObj || !domObj.element || line.isBackground) continue;
+      if (patch.transliteration && typeof patch.transliteration === "string") {
+        line.transliteration = patch.transliteration;
+        let romEl = domObj.element.querySelector ? domObj.element.querySelector(".line-romaji") : null;
+        if (!romEl) {
+          romEl = document.createElement("div");
+          romEl.className = "line-secondary line-romaji";
+          domObj.element.appendChild(romEl);
+        }
+        romEl.textContent = patch.transliteration;
+      }
+      if (patch.translation && typeof patch.translation === "string" && patch.translation !== line.transliteration) {
+        line.translation = patch.translation;
+        let transEl = domObj.element.querySelector ? domObj.element.querySelector(".line-trans") : null;
+        if (!transEl) {
+          transEl = document.createElement("div");
+          transEl.className = "line-secondary line-trans";
+          domObj.element.appendChild(transEl);
+        }
+        transEl.textContent = patch.translation;
+      }
+    }
+    applySecondaryVisibility();
+  };
+  window.applyAudioFrame = function(frame) {
+    if (!frame || typeof frame !== "object") return;
+    if (!frame.active || audioReactiveMode !== "audio-reactive") {
+      liveAudioFrame.active = false;
+      return;
+    }
+    const sub = Math.max(0, Math.min(1, Number(frame.sub) || 0));
+    const mid = Math.max(0, Math.min(1, Number(frame.mid) || 0));
+    const high = Math.max(0, Math.min(1, Number(frame.high) || 0));
+    const flux = Math.max(0, Math.min(1, Number(frame.flux) || 0));
+    liveAudioFrame = { sub, mid, high, flux, active: true };
+    if (reducedMotion || !isPlaying || typeof document !== "undefined" && document.hidden) return;
+    if (sliderBeat === 0 || beatLevel === 0) return;
+    const strength = Math.max(sub * 0.85, mid * 0.45 + flux * 0.65);
+    const strengthStr = Math.min(1, strength).toFixed(3);
+    if (typeof document !== "undefined" && document.body && document.body.style) {
+      document.body.style.setProperty("--beat-strength", strengthStr);
+    }
+    const now = performance.now();
+    if (flux > 0.28 && now - lastAudioBeatImpulseAt > 120) {
+      lastAudioBeatImpulseAt = now;
+      triggerBeatTransient(Math.min(1, flux * 0.9 + sub * 0.3), sub > 0.72 && flux > 0.55);
+    } else if (high > 0.35 && now - lastAudioBeatImpulseAt > 90 && sliderBeat >= 35) {
+      subSpringVel = Math.min(1.2, subSpringVel + high * 0.45);
+    }
+    wakeRenderLoop();
   };
   window.setPlaybackState = function(playing) {
     const wasPlaying = isPlaying;

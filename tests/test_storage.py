@@ -348,7 +348,7 @@ class ShutdownFlushTest(unittest.TestCase):
         # function with the real objects.
         wired = " ".join(src.split())
         self.assertIn(
-            "shutdown_app(api, HOTKEY_MANAGER, CACHE, ASYNC_EXECUTOR, SHUTDOWN_SIGNAL)",
+            "shutdown_app(api, HOTKEY_MANAGER, CACHE, ASYNC_EXECUTOR, SHUTDOWN_SIGNAL, TRAY_MANAGER)",
             wired)
 
 

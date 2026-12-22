@@ -1,4 +1,5 @@
 import ctypes
+import json
 import sys
 import threading
 import time
@@ -77,6 +78,7 @@ try:
         DEFAULT_HEIGHT,
         INDEX_HTML_PATH,
         PARSER_VERSION,
+        RESOURCE_DIR,
         WEBVIEW_PROFILE_DIR,
         log_to_file,
     )
@@ -86,8 +88,10 @@ try:
     from core.hotkeys import GlobalHotkeyManager
     from core.ttml_library import TTML_LIBRARY
     from core.font_library import FONT_LIBRARY
-    from core import native_window
+    from core import autostart, native_window, updater
+    from core.tray import SystemTrayManager
     from core.simpmusic_bridge import SimpMusicBridge
+    from core.audio_reactive import AudioReactiveEngine
     from core.customization import CUSTOMIZATION_REGISTRY
 except ImportError as exc:
     _fatal(f"Failed to load a core module: {exc}\n" + DEPENDENCY_HINT)
@@ -96,7 +100,21 @@ except ImportError as exc:
 SHUTDOWN_SIGNAL = threading.Event()
 SMTC_BRIDGE = SmtcBridge(SHUTDOWN_SIGNAL)
 SIMPMUSIC_BRIDGE = SimpMusicBridge(SHUTDOWN_SIGNAL)
+
+
+def _push_audio_frame(frame: dict):
+    if not WINDOW_REF or SHUTDOWN_SIGNAL.is_set():
+        return
+    try:
+        payload = json.dumps(frame)
+        WINDOW_REF.evaluate_js(f"window.applyAudioFrame && window.applyAudioFrame({payload});")
+    except Exception:
+        pass
+
+
+AUDIO_ENGINE = AudioReactiveEngine(on_frame=_push_audio_frame)
 HOTKEY_MANAGER = None
+TRAY_MANAGER = None
 WINDOW_REF = None
 WINDOW_API_REF = None
 CLICK_THROUGH_ENABLED = False
@@ -210,6 +228,15 @@ class WindowApi:
         self._hover_probe_thread = None
         self._hover_probe_stop = threading.Event()
         self._hover_probe_inside = None
+        self._hidden = False
+        self._update_lock = threading.Lock()
+        self._update_status = {
+            "status": "idle",
+            "current_version": APP_VERSION,
+            "latest_version": None,
+            "update_available": False,
+            "release_url": updater.RELEASES_PAGE_URL,
+        }
 
     def open_external_url(self, url: str) -> bool:
         """Opens an external URL in the default web browser."""
@@ -999,6 +1026,19 @@ class WindowApi:
         return True
 
     # =========================================================================
+    # Opt-in WASAPI Loopback Audio Reactivity (default OFF / zero capture)
+    # =========================================================================
+    def set_audio_reactive(self, enabled: bool) -> dict:
+        status = AUDIO_ENGINE.set_enabled(bool(enabled))
+        return {"ok": True, "enabled": bool(enabled), "status": status}
+
+    def get_audio_reactive_status(self) -> dict:
+        return {"status": AUDIO_ENGINE.status}
+
+    def set_window_hidden(self, hidden: bool) -> None:
+        AUDIO_ENGINE.set_hidden(bool(hidden))
+
+    # =========================================================================
     # Advanced Customization API Bridge
     # =========================================================================
     def customization_get_state(self) -> dict:
@@ -1342,6 +1382,151 @@ class WindowApi:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _provider_settings_snapshot(self) -> dict:
+        raw = CACHE.get_setting("provider_prefs")
+        prefs = config.normalize_provider_prefs(raw)
+        return {
+            "ok": True,
+            "providers": [dict(p) for p in config.PROVIDER_META],
+            "order": list(prefs["order"]),
+            "enabled": dict(prefs["enabled"]),
+            "preferred": prefs["preferred"],
+            "effective_order": config.effective_provider_order(prefs),
+        }
+
+    def get_provider_settings(self) -> dict:
+        """Returns persisted lyric provider toggles, priority order, and preferred override."""
+        try:
+            return self._provider_settings_snapshot()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def set_provider_settings(self, prefs: dict, clear_cache: bool = False) -> dict:
+        """Saves lyric provider toggles, priority order, and preferred override."""
+        try:
+            normalized = config.normalize_provider_prefs(prefs)
+            CACHE.set_setting("provider_prefs", normalized)
+            try:
+                import core.lyrics as L
+                L._MISS_CACHE.clear()
+            except Exception:
+                pass
+            if clear_cache:
+                try:
+                    CACHE.clear_lyrics_cache()
+                except Exception:
+                    pass
+            try:
+                SMTC_BRIDGE.request_reload()
+                if SIMPMUSIC_BRIDGE is not None:
+                    SIMPMUSIC_BRIDGE.request_reload()
+            except Exception:
+                pass
+            snap = self._provider_settings_snapshot()
+            snap["cleared_cache"] = bool(clear_cache)
+            return snap
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def reset_provider_settings(self) -> dict:
+        """Resets lyric provider preferences to defaults and reloads the active track."""
+        try:
+            CACHE.set_setting("provider_prefs", None)
+            try:
+                import core.lyrics as L
+                L._MISS_CACHE.clear()
+            except Exception:
+                pass
+            try:
+                SMTC_BRIDGE.request_reload()
+                if SIMPMUSIC_BRIDGE is not None:
+                    SIMPMUSIC_BRIDGE.request_reload()
+            except Exception:
+                pass
+            return self._provider_settings_snapshot()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def show_overlay(self) -> bool:
+        """Show/restore the overlay window (used by the system tray icon)."""
+        ok = native_window.show_window(self.window)
+        if not ok and hasattr(self.window, "show"):
+            try:
+                self.window.show()
+                ok = True
+            except Exception:
+                ok = False
+        if ok:
+            self._hidden = False
+        return ok
+
+    def hide_overlay(self) -> bool:
+        """Hide the overlay window without exiting (used by the system tray icon)."""
+        ok = native_window.hide_window(self.window)
+        if not ok and hasattr(self.window, "hide"):
+            try:
+                self.window.hide()
+                ok = True
+            except Exception:
+                ok = False
+        if ok:
+            self._hidden = True
+        return ok
+
+    def is_overlay_visible(self) -> bool:
+        if self._hidden:
+            return False
+        return native_window.is_window_visible(self.window)
+
+    def toggle_overlay_visible(self) -> bool:
+        if self.is_overlay_visible():
+            self.hide_overlay()
+            return False
+        self.show_overlay()
+        return True
+
+    def get_start_with_windows(self) -> bool:
+        """Return live HKCU Run state and sync user_state.json if needed."""
+        enabled = autostart.is_startup_enabled()
+        try:
+            if bool(CACHE.get_setting("start_with_windows", False)) != enabled:
+                CACHE.set_setting("start_with_windows", enabled)
+        except Exception:
+            pass
+        return enabled
+
+    def set_start_with_windows(self, enabled: bool) -> dict:
+        """Toggle Start with Windows via HKCU\\...\\Run and persist in user_state.json."""
+        desired = bool(enabled)
+        ok, error = autostart.set_startup_enabled(desired)
+        if ok:
+            try:
+                CACHE.set_setting("start_with_windows", desired)
+            except Exception:
+                pass
+            return {"ok": True, "enabled": desired}
+        return {"ok": False, "enabled": autostart.is_startup_enabled(), "error": error or "Unknown error"}
+
+    def get_update_status(self) -> dict:
+        """Return cached GitHub Releases update status without network I/O."""
+        with self._update_lock:
+            return dict(self._update_status)
+
+    def check_for_updates(self) -> dict:
+        """Check GitHub Releases for a newer version and notify the UI."""
+        result = updater.check_for_updates(APP_VERSION)
+        with self._update_lock:
+            self._update_status = dict(result)
+        self._push_js(f"window.setUpdateStatus && window.setUpdateStatus({json.dumps(result)});")
+        return result
+
+    def _check_updates_async(self) -> None:
+        def _worker():
+            if SHUTDOWN_SIGNAL.is_set():
+                return
+            self.check_for_updates()
+        self._spawn_detached(_worker)
+
 
 def _report_shutdown_failure(step: str, exc: BaseException) -> None:
     """Says out loud that one shutdown step failed, without raising."""
@@ -1353,7 +1538,7 @@ def _report_shutdown_failure(step: str, exc: BaseException) -> None:
         pass
 
 
-def shutdown_app(api, hotkey_manager, cache, executor, shutdown_signal):
+def shutdown_app(api, hotkey_manager, cache, executor, shutdown_signal, tray_manager=None):
     """
     Tears the launch down one step at a time; no step may skip another.
 
@@ -1379,6 +1564,7 @@ def shutdown_app(api, hotkey_manager, cache, executor, shutdown_signal):
 
     steps = (
         ("shutdown signal", lambda: shutdown_signal.set()),
+        ("tray", lambda: tray_manager.stop() if tray_manager is not None else None),
         # `is not None`, not truthiness, and defensive on purpose: a manager that
         # was never constructed (or a future build without hotkeys) must not
         # cost the user the two writes below it.
@@ -1534,7 +1720,15 @@ if __name__ == '__main__':
         api.customization_update_preset,
         api.customization_delete_preset,
         api.customization_export_preset,
-        api.customization_import_preset
+        api.customization_import_preset,
+        api.get_start_with_windows,
+        api.set_start_with_windows,
+        api.get_update_status,
+        api.check_for_updates,
+        api.clear_lyrics_cache,
+        api.set_audio_reactive,
+        api.get_audio_reactive_status,
+        api.set_window_hidden,
     )
 
     docked_applied = threading.Event()
@@ -1565,20 +1759,78 @@ if __name__ == '__main__':
         else:
             apply_native_window_frame(window)
 
+    def _tray_toggle_click_through():
+        with api._click_lock:
+            target = not CLICK_THROUGH_ENABLED
+        applied = api.set_click_through(target)
+        api._push_js(f"window.setClickThrough && window.setClickThrough({'true' if applied else 'false'});")
+
+    def _tray_toggle_mini():
+        api.show_overlay()
+        new_state = api.set_mini_mode(not api._mini)
+        api._push_js(
+            f"typeof window.setMiniMode === 'function' && window.setMiniMode({'true' if new_state else 'false'});"
+        )
+
+    def _tray_toggle_ontop():
+        api.set_always_on_top(not api._ontop)
+
+    def _tray_open_settings():
+        api.show_overlay()
+        api._push_js("window.openSettings && window.openSettings(true);")
+
+    def _tray_check_updates():
+        api.show_overlay()
+        api._push_js("window.openSettings && window.openSettings(true, 'diag');")
+        api._check_updates_async()
+
+    def _tray_get_state():
+        return {
+            "visible": api.is_overlay_visible(),
+            "click_through": bool(CLICK_THROUGH_ENABLED),
+            "click_through_allowed": bool(HOTKEY_MANAGER.click_through_bound) if HOTKEY_MANAGER else False,
+            "mini": bool(api._mini),
+            "ontop": bool(api._ontop),
+        }
+
+    TRAY_MANAGER = SystemTrayManager(
+        icon_path=RESOURCE_DIR / "assets" / "icon.ico",
+        tooltip="Paprika Lyrics",
+        callbacks={
+            "toggle_visible": api.toggle_overlay_visible,
+            "toggle_click_through": _tray_toggle_click_through,
+            "toggle_mini": _tray_toggle_mini,
+            "toggle_ontop": _tray_toggle_ontop,
+            "open_settings": _tray_open_settings,
+            "check_updates": _tray_check_updates,
+            "quit": api.close,
+        },
+        get_state=_tray_get_state,
+    )
+
     def on_closed():
-        shutdown_app(api, HOTKEY_MANAGER, CACHE, ASYNC_EXECUTOR, SHUTDOWN_SIGNAL)
+        AUDIO_ENGINE.stop()
+        shutdown_app(api, HOTKEY_MANAGER, CACHE, ASYNC_EXECUTOR, SHUTDOWN_SIGNAL, TRAY_MANAGER)
 
     def on_app_started(*args, **kwargs):
         win = args[0] if args else window
         SMTC_BRIDGE.start(win)
         if is_docked_launch:
             do_initial_dock()
+        else:
+            TRAY_MANAGER.start()
+        try:
+            autostart.reconcile_startup_setting()
+        except Exception:
+            pass
+        api._check_updates_async()
 
     window.events.before_show += on_before_show
     window.events.shown += on_shown
     window.events.closed += on_closed
     HOTKEY_MANAGER.start()
     SMTC_BRIDGE.set_simpmusic_bridge(SIMPMUSIC_BRIDGE)
+    SMTC_BRIDGE.set_audio_engine(AUDIO_ENGINE)
     SIMPMUSIC_BRIDGE.set_window(window, api)
     SIMPMUSIC_BRIDGE.start()
     try:

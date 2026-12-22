@@ -477,6 +477,23 @@ class CacheManager:
             lyrics_map[cache_key] = payload
             self._schedule_cache_save()
 
+    def update_lyrics_lines(self, cache_key: str, lines: list[dict]) -> bool:
+        """
+        Updates only the `lines` payload of an existing, unexpired cache entry
+        while preserving its original `saved_at` timestamp so enrichment never
+        extends the Section 7 TTL cap.
+        """
+        with self._lock:
+            lyrics_map = self._cache_data["lyrics"]
+            entry = lyrics_map.get(cache_key)
+            if not isinstance(entry, dict) or self._is_expired(entry):
+                return False
+            updated = dict(entry)
+            updated["lines"] = lines
+            lyrics_map[cache_key] = updated
+            self._schedule_cache_save()
+            return True
+
     def drop_lyrics(self, cache_key: str) -> bool:
         """Evicts one lyric payload. Used when a cached copy fails validation."""
         with self._lock:

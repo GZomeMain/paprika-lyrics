@@ -17,10 +17,14 @@ interface PyWebViewApi {
   resize_window?(width: number, height: number, dir: string): Promise<void> | void;
   save_window_size?(width: number, height: number): Promise<void> | void;
 
-  // Hotkeys, links, cache
+  // Hotkeys, links, cache, startup, updates
   get_hotkey_binding?(): Promise<{ bound?: boolean; label?: string; [key: string]: unknown }>;
   open_external_url?(url: string): Promise<boolean> | boolean;
   clear_lyrics_cache?(): Promise<{ ok?: boolean; [key: string]: unknown }>;
+  get_start_with_windows?(): Promise<boolean> | boolean;
+  set_start_with_windows?(enabled: boolean): Promise<{ ok?: boolean; enabled?: boolean; error?: string }>;
+  get_update_status?(): Promise<UpdateStatus>;
+  check_for_updates?(): Promise<UpdateStatus>;
 
   // Transport & sync
   toggle_playback?(): Promise<void> | void;
@@ -56,6 +60,11 @@ interface PyWebViewApi {
   lock_source?(sourceKey: string): Promise<unknown>;
   unlock_source?(): Promise<unknown>;
 
+  // Opt-in WASAPI loopback audio reactivity
+  set_audio_reactive?(enabled: boolean): Promise<{ ok?: boolean; enabled?: boolean; status?: string }>;
+  get_audio_reactive_status?(): Promise<{ status?: string }>;
+  set_window_hidden?(hidden: boolean): Promise<void> | void;
+
   // Customization engine
   customization_get_state?(): Promise<unknown>;
   customization_save_state?(state: unknown): Promise<unknown>;
@@ -66,6 +75,14 @@ interface PyWebViewApi {
   customization_delete_preset?(presetId: string): Promise<unknown>;
   customization_export_preset?(presetId: string): Promise<unknown>;
   customization_import_preset?(jsonStr: string): Promise<unknown>;
+}
+
+interface UpdateStatus {
+  status?: string;
+  current_version?: string;
+  latest_version?: string | null;
+  update_available?: boolean;
+  release_url?: string;
 }
 
 interface TrackBundle {
@@ -82,6 +99,20 @@ interface TrackBundle {
   playing?: boolean;
   latencyMs?: number;
   [key: string]: unknown;
+}
+
+interface SecondaryLinePatch {
+  index: number;
+  transliteration?: string;
+  translation?: string;
+}
+
+interface AudioFrame {
+  sub: number;
+  mid: number;
+  high: number;
+  flux: number;
+  active: boolean;
 }
 
 interface CustomizationEngineApi {
@@ -111,8 +142,13 @@ interface Window {
   transportResult?(payload: unknown): void;
   showLoading?(title?: string, artist?: string): void;
   applyTrackBundle?(bundle: TrackBundle): void;
+  applySecondaryLines?(trackKey: string, patches: SecondaryLinePatch[]): void;
+  applyAudioFrame?(frame: AudioFrame): void;
   setPlaybackState?(playing: boolean): void;
   syncPlayhead?(posMs: number, mode?: string): void;
   adjustLatency?(deltaMs: number): void;
   toggleSettings?(e?: Event): void;
+  openSettings?(open?: boolean, tab?: string): void;
+  setUpdateStatus?(status: UpdateStatus): void;
+  setMiniMode?(on: boolean): void;
 }

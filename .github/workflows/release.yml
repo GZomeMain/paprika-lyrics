@@ -51,6 +51,30 @@ jobs:
         run: |
           Compress-Archive -Path dist/PaprikaLyrics/* -DestinationPath dist/PaprikaLyrics-windows-x64.zip
 
+      - name: Build Inno Setup installer and Winget manifests
+        shell: pwsh
+        run: |
+          $rawTag = "${{ github.ref_name }}"
+          if ($rawTag -match '^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)') {
+            $version = $Matches[1]
+          } else {
+            $version = python -c "import config; print(config.APP_VERSION)"
+          }
+          $tag = if ($rawTag -match '^v') { $rawTag } else { "v$version" }
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              choco install innosetup --no-progress -y
+              $iscc = if (Test-Path $defaultPath) { $defaultPath } else { (Get-Command ISCC.exe).Source }
+            }
+          }
+          & $iscc "/DAppVersion=$version" installer\PaprikaLyrics.iss
+          $installerUrl = "https://github.com/GZomeMain/paprika-lyrics/releases/download/$tag/PaprikaLyrics-Setup-windows-x64.exe"
+          python tools/generate_winget_manifest.py --version $version --installer dist/PaprikaLyrics-Setup-windows-x64.exe --url $installerUrl --out dist/winget
+
       # A tag with a suffix (`v0.2.2-rc1`) is published as a GitHub PRE-release, a
       # plain one (`v0.2.2`) as a normal release — so a build for people to try
       # before it is the release is a naming decision rather than a second
@@ -62,6 +86,8 @@ jobs:
           files: |
             dist/PaprikaLyrics-windows-x64.zip
             dist-onefile/PaprikaLyrics.exe
+            dist/PaprikaLyrics-Setup-windows-x64.exe
+            dist/winget/*.yaml
           draft: false
           prerelease: ${{ startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-') }}
           generate_release_notes: true

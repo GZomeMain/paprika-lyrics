@@ -455,6 +455,101 @@ ENABLE_QQ_QRC_LIVE = _env_bool("ENABLE_QQ_QRC_LIVE", False)
 PROVIDER_MISS_TTL_SECONDS = 3600
 PROVIDER_MISS_MAX_ENTRIES = 500
 
+DEFAULT_PROVIDER_ORDER = ("spicy", "amll", "netease_yrc", "qq_qrc", "lrclib")
+PROVIDER_META = (
+    {
+        "id": "spicy",
+        "label": "Spicy Lyrics",
+        "detail": "Syllable sync · requires sl_pk_ key",
+        "requires_key": True,
+    },
+    {
+        "id": "amll",
+        "label": "AMLL TTML DB",
+        "detail": "Syllable sync · keyless CC0 CDN",
+        "requires_key": False,
+    },
+    {
+        "id": "netease_yrc",
+        "label": "NetEase YRC",
+        "detail": "Word sync · keyless best-effort",
+        "requires_key": False,
+    },
+    {
+        "id": "qq_qrc",
+        "label": "QQ Music QRC",
+        "detail": "Word sync · plaintext hook (off by default)",
+        "requires_key": False,
+    },
+    {
+        "id": "lrclib",
+        "label": "LRCLIB",
+        "detail": "Line sync · keyless open fallback",
+        "requires_key": False,
+    },
+)
+
+
+def default_provider_prefs() -> dict:
+    """Default online provider toggles, priority order, and preferred override."""
+    return {
+        "order": list(DEFAULT_PROVIDER_ORDER),
+        "enabled": {
+            "spicy": True,
+            "amll": bool(ENABLE_AMLL_PROVIDER),
+            "netease_yrc": bool(ENABLE_NETEASE_YRC),
+            "qq_qrc": bool(ENABLE_QQ_QRC_LIVE),
+            "lrclib": True,
+        },
+        "preferred": "",
+    }
+
+
+def normalize_provider_prefs(raw: dict | None) -> dict:
+    """Validates and normalizes persisted provider preferences against known IDs."""
+    defaults = default_provider_prefs()
+    if not isinstance(raw, dict):
+        return defaults
+
+    valid_ids = set(DEFAULT_PROVIDER_ORDER)
+    order: list[str] = []
+    raw_order = raw.get("order")
+    if isinstance(raw_order, list):
+        for item in raw_order:
+            pid = str(item or "").strip().lower()
+            if pid in valid_ids and pid not in order:
+                order.append(pid)
+    for pid in DEFAULT_PROVIDER_ORDER:
+        if pid not in order:
+            order.append(pid)
+
+    enabled = dict(defaults["enabled"])
+    raw_enabled = raw.get("enabled")
+    if isinstance(raw_enabled, dict):
+        for pid in DEFAULT_PROVIDER_ORDER:
+            if pid in raw_enabled:
+                enabled[pid] = bool(raw_enabled[pid])
+
+    raw_pref = str(raw.get("preferred") or "").strip().lower()
+    preferred = raw_pref if raw_pref in valid_ids else ""
+
+    return {
+        "order": order,
+        "enabled": enabled,
+        "preferred": preferred,
+    }
+
+
+def effective_provider_order(prefs: dict | None) -> list[str]:
+    """Returns effective waterfall order, hoisting `preferred` to the front when set."""
+    norm = normalize_provider_prefs(prefs)
+    order = list(norm["order"])
+    pref = norm["preferred"]
+    if pref and pref in order:
+        order.remove(pref)
+        order.insert(0, pref)
+    return order
+
 
 DEFAULT_WIDTH = 430
 DEFAULT_HEIGHT = 680

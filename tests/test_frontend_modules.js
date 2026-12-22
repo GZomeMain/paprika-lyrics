@@ -134,6 +134,11 @@ async function main() {
     true,
     `Missing Python->JS IPC entrypoints on window: ${check.missing.join(', ')}`
   );
+  assert(ipcMod.HOST_IPC_ENTRYPOINTS.includes('applySecondaryLines'), 'HOST_IPC_ENTRYPOINTS must include applySecondaryLines');
+  assert(ipcMod.HOST_IPC_ENTRYPOINTS.includes('applyAudioFrame'), 'HOST_IPC_ENTRYPOINTS must include applyAudioFrame');
+  assert.strictEqual(typeof sandbox.applySecondaryLines, 'function', 'window.applySecondaryLines must be registered');
+  assert.strictEqual(typeof sandbox.applyAudioFrame, 'function', 'window.applyAudioFrame must be registered');
+  assert.strictEqual(typeof sandbox.toggleAudioReactiveMode, 'function', 'window.toggleAudioReactiveMode must be registered');
   console.log(`[PASS] All ${ipcMod.HOST_IPC_ENTRYPOINTS.length} Python->JS window.* IPC entrypoints verified on compiled bundle`);
 
   // 3b. Verify every inline HTML handler matching a legacy-app.js top-level fn is exported on window

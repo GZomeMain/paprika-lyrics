@@ -277,6 +277,60 @@ class PipelineFallbackOrderTest(unittest.TestCase):
         self.assertEqual(L._build_fallback_attribution("NetEase (YRC)")["provider"], "netease")
         self.assertEqual(L._build_fallback_attribution("QQ Music (QRC)")["provider"], "qq_music")
 
+    def test_normalize_and_effective_provider_order(self):
+        prefs = config.normalize_provider_prefs({
+            "order": ["amll", "bogus", "amll", "spicy"],
+            "enabled": {"spicy": False, "amll": True},
+            "preferred": "netease_yrc",
+        })
+        self.assertEqual(prefs["order"], ["amll", "spicy", "netease_yrc", "qq_qrc", "lrclib"])
+        self.assertFalse(prefs["enabled"]["spicy"])
+        self.assertTrue(prefs["enabled"]["amll"])
+        self.assertEqual(prefs["preferred"], "netease_yrc")
+        self.assertEqual(
+            config.effective_provider_order(prefs),
+            ["netease_yrc", "amll", "spicy", "qq_qrc", "lrclib"],
+        )
+
+    def test_preferred_and_disabled_toggles_change_fetch_order(self):
+        spicy_called = []
+        prefs = {
+            "order": ["spicy", "amll", "netease_yrc", "qq_qrc", "lrclib"],
+            "enabled": {"spicy": True, "amll": True, "netease_yrc": False, "qq_qrc": False, "lrclib": False},
+            "preferred": "amll",
+        }
+        with mock.patch.object(L, "get_provider_prefs", return_value=prefs), \
+             mock.patch.object(L, "get_spicy_api_key", return_value="sl_pk_test"), \
+             mock.patch.object(L, "fetch_spicy_with_id", side_effect=lambda *a, **k: spicy_called.append(a)), \
+             mock.patch.object(L, "resolve_spotify_track_id", return_value="sp_test_123"), \
+             mock.patch.object(L, "http_get", return_value=_resp(200, text=SAMPLE_TTML)), \
+             mock.patch.object(L.CACHE, "get_lyrics", return_value=None), \
+             mock.patch.object(L.CACHE, "set_lyrics", return_value=None):
+            _, source, _, diag = L.fetch_lyrics("Hello", "World", 200_000)
+
+        self.assertEqual(source, "AMLL TTML DB")
+        self.assertEqual(spicy_called, [])
+        self.assertEqual(diag["provider_chain"][0], "amll:hit")
+
+        # Now disable AMLL and Spicy and LRCLIB -> returns None cleanly
+        prefs_all_off = {
+            "order": ["spicy", "amll", "netease_yrc", "qq_qrc", "lrclib"],
+            "enabled": {"spicy": False, "amll": False, "netease_yrc": False, "qq_qrc": False, "lrclib": False},
+            "preferred": "",
+        }
+        with mock.patch.object(L, "get_provider_prefs", return_value=prefs_all_off), \
+             mock.patch.object(L, "get_spicy_api_key", return_value="sl_pk_test"), \
+             mock.patch.object(L, "fetch_spicy_with_id", side_effect=lambda *a, **k: spicy_called.append(a)), \
+             mock.patch.object(L, "fetch_lrclib", return_value=[{"text": "x", "startTimeMs": 0, "endTimeMs": 100, "words": []}]), \
+             mock.patch.object(L.CACHE, "get_lyrics", return_value=None), \
+             mock.patch.object(L.CACHE, "set_lyrics", return_value=None):
+            _, source2, _, diag2 = L.fetch_lyrics("Hello", "World", 200_000)
+
+        self.assertEqual(source2, "None")
+        self.assertEqual(spicy_called, [])
+        self.assertIn("spicy:disabled", diag2["provider_chain"])
+        self.assertIn("lrclib:disabled", diag2["provider_chain"])
+
 
 if __name__ == "__main__":
     unittest.main()

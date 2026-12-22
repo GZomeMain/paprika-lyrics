@@ -83,6 +83,8 @@ WS_EX_CONTROLPARENT = 0x00010000
 LWA_ALPHA = 0x00000002
 MONITOR_DEFAULTTONEAREST = 2
 # ShowWindow commands. SW_RESTORE is how a window leaves the maximized state.
+SW_HIDE = 0
+SW_SHOW = 5
 SW_RESTORE = 9
 
 # Styles stripped and added when docking into a parent HWND as a seamless child.
@@ -637,6 +639,40 @@ def is_window_minimized_or_hidden(window, user32=None) -> bool:
     except Exception:
         return False
     return False
+
+
+def is_window_visible(window, user32=None) -> bool:
+    """Returns True when the window is visible (not hidden and not minimized)."""
+    return not is_window_minimized_or_hidden(window, user32=user32)
+
+
+def show_window(window, user32=None) -> bool:
+    """Show/restore the window and bring it to the foreground."""
+    hwnd = _hwnd_of(window)
+    if not hwnd:
+        return False
+    user32 = user32 or ctypes.windll.user32
+    try:
+        cmd = SW_RESTORE if (hasattr(user32, "IsIconic") and user32.IsIconic(hwnd)) else SW_SHOW
+        _show_window(user32, hwnd, cmd)
+        if hasattr(user32, "SetForegroundWindow"):
+            _declare(user32.SetForegroundWindow, ctypes.c_int, [ctypes.c_void_p])
+            user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+        return True
+    except Exception:
+        return False
+
+
+def hide_window(window, user32=None) -> bool:
+    """Hide the window without closing it (used by the system tray icon)."""
+    hwnd = _hwnd_of(window)
+    if not hwnd:
+        return False
+    user32 = user32 or ctypes.windll.user32
+    try:
+        return _show_window(user32, hwnd, SW_HIDE)
+    except Exception:
+        return False
 
 
 def cursor_over_window(window, user32=None) -> bool:
