@@ -1990,7 +1990,6 @@ async function run(label) {
   if (!result.fontAddCall) problems.push('Add font\u2026 never asks the host for a file picker');
   document.getElementById('qp-font-open').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  }
   result.fontRevealCall = fontCalls.some((c) => c[0] === 'reveal');
   if (!result.fontRevealCall) problems.push('Open folder never asks the host to show the folder');
   result.fontStatusLine = document.getElementById('qp-font-status').textContent;
@@ -2006,6 +2005,7 @@ async function run(label) {
   fontFacePromises.clear();
   fontStatusText = "";
   renderFontPanel();
+  }
   if (savedFontsOpen === null) {
     localStorage.removeItem('sl_spGroup_fonts');
   } else {
