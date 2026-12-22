@@ -7,8 +7,8 @@ console.log('=== TEST SUITE: Sidebar Hover & Flicker Elimination Verification ==
 const appJsPath = path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js');
 const styleCssPath = path.join(__dirname, '..', 'ui', 'style.css');
 
-const js = fs.readFileSync(appJsPath, 'utf8');
-const css = fs.readFileSync(styleCssPath, 'utf8');
+const js = fs.readFileSync(appJsPath, 'utf8').replace(/\r\n/g, '\n');
+const css = fs.readFileSync(styleCssPath, 'utf8').replace(/\r\n/g, '\n');
 
 let checksPassed = 0;
 function pass(msg) {
