@@ -11143,6 +11143,7 @@
       renderDiagnostics,
       renderFontPanel,
       renderTtmlPanel,
+      reportRenderLoopError,
       rescanTtml,
       resetAllLines,
       resetTilt,

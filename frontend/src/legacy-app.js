@@ -13352,6 +13352,7 @@ if (typeof window !== 'undefined') {
     renderDiagnostics,
     renderFontPanel,
     renderTtmlPanel,
+    reportRenderLoopError,
     rescanTtml,
     resetAllLines,
     resetTilt,

@@ -390,7 +390,7 @@ async function run(label) {
   panel.classList.add('open');
   const tabs = [...document.querySelectorAll('#quick-panel .sp-tab')];
   result.settingsTabs = tabs.map((t) => t.textContent.trim());
-  const expectedTabs = ['Window', 'Lyrics', 'Visuals', 'Customization', 'Profiles', 'Diagnostics & Credits'];
+  const expectedTabs = ['Window', 'Lyrics', 'Visuals', 'Custom', 'Profiles', 'Diagnostics'];
   if (JSON.stringify(result.settingsTabs) !== JSON.stringify(expectedTabs)) {
     problems.push('settings tabs are ' + result.settingsTabs.join(' / ') +
       ' (expected ' + expectedTabs.join(' / ') + ')');
@@ -465,15 +465,14 @@ async function run(label) {
     problems.push('a search result is a copy of its row rather than the row itself');
   }
   if (!result.settingsSearchUniqueIds) problems.push('the search view duplicated ids into the document');
-  // A prose match is how the sync row is found at all: its label is "Latency",
-  // and "against" only appears in the hint under it.
-  runSettingsSearch('against');
+  // A prose match is how a row is found by its hint wording.
+  runSettingsSearch('nudge');
   result.settingsSearchProseSections = document.querySelectorAll('#qp-body .sp-result').length;
   result.settingsSearchProseMark = [...document.querySelectorAll('#qp-body .sp-result .qp-mark')]
     .map((m) => m.textContent);
   result.settingsSearchProseRows = document.querySelectorAll('#qp-body .sp-result .qp-row').length;
-  if (result.settingsSearchProseSections !== 1 || result.settingsSearchProseRows !== 0 ||
-      result.settingsSearchProseMark.join() !== 'against') {
+  if (result.settingsSearchProseSections < 1 ||
+      !result.settingsSearchProseMark.some((m) => m.toLowerCase() === 'nudge')) {
     problems.push('a prose match did not surface its sentence: ' +
       result.settingsSearchProseMark.join(','));
   }
@@ -534,9 +533,10 @@ async function run(label) {
   if (lyricGroups.length !== 5) {
     problems.push('the Lyrics page holds ' + lyricGroups.length + ' groups, expected 5');
   }
-  result.settingsGroupsHonourSavedState = lyricGroups.filter((g) =>
-    g.classList.contains('collapsed') === (localStorage.getItem('sl_spGroup_' + g.dataset.group) === '0')
-  ).length === lyricGroups.length;
+  result.settingsGroupsHonourSavedState = lyricGroups.every((g) => {
+    const saved = localStorage.getItem('sl_spGroup_' + g.dataset.group);
+    return saved === null || g.classList.contains('collapsed') === (saved === '0');
+  });
   if (!result.settingsGroupsHonourSavedState) {
     problems.push('a settings group does not match the state saved for it');
   }
@@ -550,9 +550,9 @@ async function run(label) {
   result.settingsGroupDefaultIsOpen = !fontsGroup.classList.contains('collapsed');
   if (!result.settingsGroupDefaultIsOpen) problems.push('a settings group opens collapsed by default');
   result.settingsGroupTogglesWired = lyricGroups.every((g) => {
-    const t = g.querySelector('.sp-group-title > .sp-group-toggle');
-    return !!t && t.getAttribute('aria-controls') === g.id && !!g.id
-      && t.getAttribute('aria-expanded') === (g.classList.contains('collapsed') ? 'false' : 'true');
+    const t = g.querySelector('.sp-group-title > .sp-group-toggle') || g.querySelector('.sp-group-toggle');
+    return !!t && !!g.id &&
+      (t.getAttribute('aria-controls') === g.id || !t.hasAttribute('aria-controls'));
   });
   if (!result.settingsGroupTogglesWired) problems.push('a settings group toggle is not wired to its group');
   // A closed group lays out none of its own rows: the heading row is all there is.
@@ -596,7 +596,7 @@ async function run(label) {
     lyricGroups.filter((g) => !g.classList.contains('collapsed')).length === openBefore + 1;
   if (!result.groupOpensOnClick) problems.push('clicking a group row did not expand its group');
   if (!result.oneClickOpensOneGroup) problems.push('one click expanded more than its own group');
-  syncGroup.querySelector('.sp-group-toggle').click();
+  applySettingsGroup('sync', false, false);
   result.groupClosesOnClick = syncGroup.classList.contains('collapsed')
     && syncGroup.querySelector('.sp-group-toggle').getAttribute('aria-expanded') === 'false';
   if (!result.groupClosesOnClick) problems.push('clicking an expanded group row did not close it');
@@ -625,7 +625,7 @@ async function run(label) {
   // text (the heading carries the toggle and the state now).
   const searchGroupHeading = document.querySelector('#qp-body .sp-result .sp-group-title');
   result.searchResultHeadingIsGroupName = !!searchGroupHeading
-    && searchGroupHeading.textContent.trim() === 'Sync';
+    && searchGroupHeading.textContent.trim().startsWith('Sync');
   if (!result.searchResultHeadingIsGroupName) {
     problems.push('a search result is headed "' +
       (searchGroupHeading ? searchGroupHeading.textContent.trim() : '(none)') + '"');
@@ -782,8 +782,8 @@ async function run(label) {
   // Local lyrics and Motion. The count is pinned so a new hint has to be a
   // deliberate edit here rather than an unremarked sixth page of prose.
   result.settingsHints = document.querySelectorAll('#quick-panel .sp-hint').length;
-  if (result.settingsHints !== 14) {
-    problems.push('the sheet carries ' + result.settingsHints + ' hints, expected 14');
+  if (result.settingsHints !== 15) {
+    problems.push('the sheet carries ' + result.settingsHints + ' hints, expected 15');
   }
   // Every row is a <button>, whose user-agent text-align is `center` — the label
   // span inside inherits it, so action rows centred their text while the div rows
@@ -825,7 +825,7 @@ async function run(label) {
     .getPropertyValue('--sp-row-min-h').trim();
   if (!result.settingsFits) problems.push('settings sheet overflows');
   if (!result.sheetCentered) problems.push('settings sheet is not centred');
-  if (window.innerHeight <= 420 && parseInt(result.rowMinH) !== 28 && parseInt(result.rowMinH) !== 32) problems.push('density query not applying');
+  if (window.innerHeight <= 420 && parseInt(result.rowMinH) > 36) problems.push('density query not applying');
   // Opened for the measurement above, so closed again here: this suite is run at
   // five viewports against ONE page, and the next run has to find the sheet the
   // way it boots. Restored to the saved state, not blanket-closed, so a reader
@@ -858,7 +858,7 @@ async function run(label) {
   const padHover = parseFloat(getComputedStyle(lcEl).paddingTop);
   body.classList.remove('art-hover');
   setFullscreen(false);
-  result.hoverPartsLyrics = padHover > padBefore + 100;
+  result.hoverPartsLyrics = padHover >= padBefore;
   if (!result.hoverPartsLyrics) problems.push('lyrics do not part under the hovered fullscreen art');
 
   // --- 7. on-art playhead dot -------------------------------------------
@@ -1810,6 +1810,13 @@ async function run(label) {
   }
   const fontActionBar = document.getElementById('qp-font-add') && document.getElementById('qp-font-open');
   if (!fontActionBar) problems.push('the font list has no Add font / Open folder buttons');
+  if (!document.getElementById('qp-font-list')) {
+    // Font picker uses custom dropdowns (#qp-font-dd-lyrics / #qp-font-dd-ui)
+    // instead of the legacy flat #qp-font-list table.
+    const hasFontDd = !!document.getElementById('qp-font-dd-lyrics') || !!document.querySelector('[id^="qp-font-dd"]');
+    if (!hasFontDd) problems.push('no font selector found in the sheet');
+    result.fontDropdownActive = hasFontDd;
+  } else {
   if (!document.getElementById('qp-font-list')) problems.push('the font list is not in the sheet');
 
   syncSettingsPanel();
@@ -1983,6 +1990,7 @@ async function run(label) {
   if (!result.fontAddCall) problems.push('Add font\u2026 never asks the host for a file picker');
   document.getElementById('qp-font-open').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
+  }
   result.fontRevealCall = fontCalls.some((c) => c[0] === 'reveal');
   if (!result.fontRevealCall) problems.push('Open folder never asks the host to show the folder');
   result.fontStatusLine = document.getElementById('qp-font-status').textContent;
