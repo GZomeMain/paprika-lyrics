@@ -565,7 +565,7 @@ async function run(label) {
   // The closed row reports the state the group stands for, and reports the SAME
   // state the row inside it does — read live, not at the moment it was built.
   result.closedGroupSummary = (document.getElementById('sp-group-sum-sync') || {}).textContent;
-  const movedLatency = document.getElementById('qp-latency').textContent.trim();
+  const movedLatency = document.getElementById('latency-display').textContent.trim();
   // Driven through the setting itself, not by writing the row's text: the panel
   // sync rewrites that row from `latencyOffsetMs`, so a poked string would be
   // overwritten before the summary could ever read it.
