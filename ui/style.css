@@ -1376,7 +1376,7 @@ body.mini .fx-canvas,
    tools/ui-preview-regression.js at all five viewports. */
 #lyrics-container > .line {
   content-visibility: auto;
-  contain-intrinsic-size: auto 130px;
+  contain-intrinsic-size: auto 58px;
 }
 
 /* The live line's glow must bleed past its own box (up to ~30px of blur plus
@@ -1510,7 +1510,7 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
   display: inline-block;
   flex-shrink: 0;   /* a syllable is never squeezed; the word wraps instead */
   white-space: pre;
-  transform-origin: bottom center;
+  transform-origin: center 65%;
   /* Per-frame transform is owned exclusively by lyric-spring-engine.js. */
   transition: none;
 }
@@ -1528,7 +1528,7 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 .char-glyph {
   display: inline-block;
   white-space: pre;
-  transform-origin: bottom center;
+  transform-origin: center 65%;
   transition: none;
 }
 

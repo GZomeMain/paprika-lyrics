@@ -150,12 +150,17 @@ class PipelineLatencyTest(unittest.TestCase):
             return [{'text': 'x', 'startTimeMs': 0, 'endTimeMs': 1, 'words': []}], "Spicy (test)"
 
         orig = (L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id,
-                L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics)
+                L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics,
+                L.get_provider_prefs)
         L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id = \
             slow_lrclib, fast_resolve, fake_fetch
         L.get_spicy_api_key = lambda: "sl_pk_test"
         L.CACHE.get_lyrics = lambda *a, **k: None
         L.CACHE.set_lyrics = lambda *a, **k: None
+        L.get_provider_prefs = lambda: {
+            "order": ["spicy", "lrclib"],
+            "enabled": {"spicy": True, "lrclib": True},
+        }
         with L._SPICY_COOLDOWN_LOCK:
             orig_cooldown = L._SPICY_COOLDOWN_UNTIL
             L._SPICY_COOLDOWN_UNTIL = 0.0
@@ -168,7 +173,8 @@ class PipelineLatencyTest(unittest.TestCase):
             with L._SPICY_COOLDOWN_LOCK:
                 L._SPICY_COOLDOWN_UNTIL = orig_cooldown
             (L.fetch_lrclib, L.resolve_spotify_track_id, L.fetch_spicy_with_id,
-             L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics) = orig
+             L.get_spicy_api_key, L.CACHE.get_lyrics, L.CACHE.set_lyrics,
+             L.get_provider_prefs) = orig
 
         self.assertEqual(source, "Spicy (test)")
         self.assertEqual(fetch_calls, [("tid_123", None, True)])

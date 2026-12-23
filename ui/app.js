@@ -361,6 +361,8 @@
   var SPRING_MASS = 1;
   var MAX_DT_MS = 45;
   var SUBSTEP_THRESHOLD_MS = 16.67;
+  var X_SETTLE_EPS = 0.02;
+  var VX_SETTLE_EPS = 0.1;
   var Y_SETTLE_EPS = 0.02;
   var VY_SETTLE_EPS = 0.1;
   var S_SETTLE_EPS = 5e-4;
@@ -370,14 +372,64 @@
   var LINE_Y_SETTLE_EPS = 0.08;
   var LINE_VY_SETTLE_EPS = 0.5;
   var DEFAULT_FONT_SIZE_PX = 36;
-  var SUSTAIN_MIN_DURATION_MS = 350;
-  var SUSTAIN_MAX_DURATION_MS = 950;
+  var SUSTAIN_MIN_DURATION_MS = 260;
+  var SUSTAIN_MAX_DURATION_MS = 780;
   var FAST_MIN_DURATION_MS = 140;
   var FAST_MAX_DURATION_MS = 320;
   var CHAR_WAVE_SIGMA = 0.22;
   var BASELINE_SETTLE_MS = 520;
   var CHORUS_SWELL_BOOST = 1.15;
   var PASSED_ACTIVE_ENERGY = 0.42;
+  var WORD_ACCENTS = {
+    center_swell: { id: "center_swell", liftMult: 1, scaleMult: 1.15, speedMult: 1, glowMult: 1, xRatio: 0 },
+    pure_halo: { id: "pure_halo", liftMult: 0.25, scaleMult: 1.55, speedMult: 0.95, glowMult: 1.35, xRatio: 0 },
+    glide_forward: { id: "glide_forward", liftMult: 0.65, scaleMult: 1.05, speedMult: 1, glowMult: 1, xRatio: 0.045 },
+    weighted_rise: { id: "weighted_rise", liftMult: 1.25, scaleMult: 1.1, speedMult: 1.3, glowMult: 1.05, xRatio: 0 }
+  };
+  var HOLD_EFFECT_IDS = ["wave_glide", "center_bloom", "staircase_lift", "shimmer_swell"];
+  function hashWordKey(lineIdx, wordIdx, salt = 0) {
+    const l = typeof lineIdx === "number" && Number.isFinite(lineIdx) ? lineIdx | 0 : 0;
+    const w = typeof wordIdx === "number" && Number.isFinite(wordIdx) ? wordIdx | 0 : 0;
+    let h = l * 374761393 + w * 668265263 + (salt | 0) * 1442695041 | 0;
+    h = Math.imul(h ^ h >>> 13, 1274126177);
+    h = h ^ h >>> 16;
+    return h >>> 0;
+  }
+  function pickWordAccent(lineIdx, wordIdx, ctx = {}) {
+    const h = hashWordKey(lineIdx, wordIdx, 0) % 100;
+    let key;
+    if (wordIdx === 0 || ctx.isAccented) {
+      key = h < 45 ? "weighted_rise" : h < 70 ? "center_swell" : h < 88 ? "pure_halo" : "glide_forward";
+    } else {
+      key = h < 35 ? "center_swell" : h < 60 ? "pure_halo" : h < 80 ? "glide_forward" : "weighted_rise";
+    }
+    const base = WORD_ACCENTS[key];
+    let liftMult = base.liftMult;
+    let scaleMult = base.scaleMult;
+    let speedMult = base.speedMult;
+    let glowMult = base.glowMult;
+    let xRatio = base.xRatio;
+    if (ctx.isBackground || ctx.isAdlib) {
+      liftMult *= 0.65;
+      speedMult *= 0.7;
+      glowMult *= 0.8;
+      xRatio *= 0.5;
+    } else if (ctx.isChorus) {
+      liftMult *= 1.15;
+      scaleMult *= 1.15;
+      glowMult *= 1.15;
+    }
+    return { id: base.id, liftMult, scaleMult, speedMult, glowMult, xRatio };
+  }
+  function pickHoldEffect(lineIdx, wordIdx) {
+    const l = typeof lineIdx === "number" && Number.isFinite(lineIdx) ? lineIdx | 0 : 0;
+    const w = typeof wordIdx === "number" && Number.isFinite(wordIdx) ? wordIdx | 0 : 0;
+    const n = HOLD_EFFECT_IDS.length;
+    const start = ((l & 1) === 0 ? 0 : 1) + (hashWordKey(l, 0, 17) & 1) * 2;
+    const stride = (l & 1) === 0 ? 1 : 3;
+    const idx = (start + (w % n + n) % n * stride) % n;
+    return HOLD_EFFECT_IDS[idx];
+  }
   function computeSustainWeight(durationMs = 250) {
     const dur = typeof durationMs === "number" && Number.isFinite(durationMs) ? durationMs : 250;
     return smoothstep(SUSTAIN_MIN_DURATION_MS, SUSTAIN_MAX_DURATION_MS, dur);
@@ -438,16 +490,16 @@
   }
   function computeSyllableTarget(state, opts = {}) {
     if (opts.reducedMotion) {
-      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+      return { xTarget: 0, yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const style = opts.mainAnimationStyle || "apple_flow";
     if (style === "minimal_fade") {
-      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+      return { xTarget: 0, yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const rawIntensity = typeof opts.wordMotionIntensity === "number" ? opts.wordMotionIntensity : 1;
     const intensity = Number.isFinite(rawIntensity) ? clamp(rawIntensity, 0, 2) : 1;
     if (intensity <= 0) {
-      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+      return { xTarget: 0, yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
     const fontSize = safeFontSize(opts.fontSizePx);
@@ -455,48 +507,64 @@
     const stretchEnabled = opts.syllableStretchEnabled !== false;
     const dur = typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) ? opts.durationMs : 250;
     if (state === "future") {
-      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+      return { xTarget: 0, yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     if (state === "passed") {
-      if (opts.isLineActive) {
-        return {
-          yTarget: popEnabled ? preset.yRestRatio * fontSize * intensity : 0,
-          sTarget: popEnabled ? 1 + (preset.sPassedActive - 1) * intensity : 1,
-          eTarget: PASSED_ACTIVE_ENERGY
-        };
-      }
-      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+      return {
+        xTarget: 0,
+        yTarget: 0,
+        sTarget: 1,
+        eTarget: opts.isLineActive ? PASSED_ACTIVE_ENERGY : 0
+      };
     }
+    const hasWordKey = Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx);
+    const accent = hasWordKey ? pickWordAccent(
+      /** @type {number} */
+      opts.lineIdx,
+      /** @type {number} */
+      opts.wordIdx,
+      {
+        isChorus: Boolean(opts.isChorus),
+        isBackground: Boolean(opts.isBackground),
+        isAdlib: Boolean(opts.isAdlib),
+        isAccented: Boolean(opts.isAccented)
+      }
+    ) : null;
+    const liftMult = accent ? accent.liftMult : 1;
+    const scaleMult = accent ? accent.scaleMult : 1;
+    const glowMult = accent ? accent.glowMult : 1;
+    const xRatio = accent ? accent.xRatio : 0;
+    const chorusBoost = !accent && opts.isChorus ? CHORUS_SWELL_BOOST : 1;
     const p = clamp(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
     const fastWeight = computeFastWeight(dur);
     const sustainWeight = computeSustainWeight(dur);
     const rampEnd = 0.45 - 0.2 * fastWeight;
     const rise = smoothstep(0, rampEnd, p);
-    const restY = popEnabled ? preset.yRestRatio * fontSize * intensity : 0;
+    let xTarget = popEnabled ? xRatio * fontSize * intensity * rise : 0;
+    const restY = popEnabled ? preset.yRestRatio * fontSize * intensity * liftMult : 0;
     let yTarget = restY * rise || 0;
-    const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity : 1;
+    const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity * scaleMult : 1;
     let sTarget = 1 + (normalScale - 1) * rise;
-    let eTarget = 0.35 + 0.65 * rise;
+    let eTarget = clamp((0.35 + 0.65 * rise) * glowMult, 0, 1);
     if (stretchEnabled && sustainWeight > 0) {
       let heldEnv = 1;
       if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
       else if (p > 0.7) heldEnv = 1 - smoothstep(0.7, 1, p);
-      const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1;
       if (popEnabled) {
-        const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity;
+        const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity * liftMult;
         yTarget += heldExtraY * heldEnv;
       }
-      const peakBonus = (preset.sPeakMax - 1) * sustainWeight * chorusBoost * intensity;
+      const peakBonus = (preset.sPeakMax - 1) * sustainWeight * chorusBoost * intensity * scaleMult;
       const sustainScale = 1 + peakBonus * heldEnv;
       sTarget = Math.max(sTarget, sustainScale);
-      eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost), 0, 1);
+      eTarget = clamp(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
     }
     if (p > 0.7 && opts.isLineActive) {
       const tail = smoothstep(0.7, 1, p);
-      const passedScale = popEnabled ? 1 + (preset.sPassedActive - 1) * intensity : 1;
-      sTarget = sTarget + (passedScale - sTarget) * tail;
+      sTarget = sTarget + (1 - sTarget) * tail;
+      xTarget = xTarget * (1 - tail);
     }
-    return { yTarget, sTarget, eTarget };
+    return { xTarget: xTarget || 0, yTarget, sTarget, eTarget };
   }
   function computeCharWaveBump(charIdx, numChars, progress, durationMs) {
     if (numChars <= 1) return 0;
@@ -511,14 +579,53 @@
     const dist = norm - p;
     return Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA)) * env * sustainW;
   }
-  function formatTransform(y, s) {
-    return `translate3d(0, ${y.toFixed(3)}px, 0) scale(${s.toFixed(4)})`;
+  function computeCharHoldTransform(effectId, charIdx, numChars, progress, sustainWeight, fontSizePx = DEFAULT_FONT_SIZE_PX, intensity = 1) {
+    if (numChars <= 1) return { y: 0, s: 1 };
+    const p = clamp(typeof progress === "number" ? progress : 0, 0, 1);
+    if (p <= 0 || p >= 1) return { y: 0, s: 1 };
+    const sustainW = typeof sustainWeight === "number" && Number.isFinite(sustainWeight) ? clamp(sustainWeight, 0, 1) : 0;
+    if (sustainW <= 0) return { y: 0, s: 1 };
+    const safeInt = typeof intensity === "number" && Number.isFinite(intensity) ? clamp(intensity, 0, 2) : 1;
+    if (safeInt <= 0) return { y: 0, s: 1 };
+    const sinP = Math.sin(p * Math.PI);
+    const env = sinP * sinP;
+    if (env <= 0) return { y: 0, s: 1 };
+    const fontSize = safeFontSize(fontSizePx);
+    const u = charIdx / (numChars - 1);
+    const amp = env * sustainW * safeInt;
+    if (effectId === "center_bloom") {
+      const t = 2 * u - 1;
+      const arch = 1 - t * t;
+      const w2 = arch * amp;
+      return { y: -0.055 * fontSize * w2, s: 1 + 0.045 * w2 };
+    }
+    if (effectId === "staircase_lift") {
+      const local = smoothstep(u * 0.55, u * 0.55 + 0.35, p) * (1 - smoothstep(0.75, 1, p));
+      const w2 = local * amp;
+      return { y: -0.06 * fontSize * w2, s: 1 + 0.03 * w2 };
+    }
+    if (effectId === "shimmer_swell") {
+      const dist2 = u - p;
+      const g2 = Math.exp(-(dist2 * dist2) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA));
+      const w2 = g2 * amp;
+      return { y: -0.018 * fontSize * w2, s: 1 + 0.055 * w2 };
+    }
+    const dist = u - p;
+    const g = Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA));
+    const w = g * amp;
+    return { y: -0.055 * fontSize * w, s: 1 + 0.035 * w };
+  }
+  function formatTransform(x, y, s) {
+    return `translate3d(${x.toFixed(3)}px, ${y.toFixed(3)}px, 0) scale(${s.toFixed(4)})`;
   }
   function createLyricSpringEngine() {
     const active = /* @__PURE__ */ new Set();
     function ensureState(sylDom) {
       if (!sylDom._spring) {
         sylDom._spring = {
+          x: 0,
+          vx: 0,
+          xTarget: 0,
           y: 0,
           vy: 0,
           yTarget: 0,
@@ -560,6 +667,9 @@
       if (opts.reducedMotion || style === "minimal_fade" || intensity <= 0) {
         if (sylDom._spring) {
           const st2 = sylDom._spring;
+          st2.x = 0;
+          st2.vx = 0;
+          st2.xTarget = 0;
           st2.y = 0;
           st2.vy = 0;
           st2.yTarget = 0;
@@ -575,12 +685,12 @@
         }
         return;
       }
-      const { yTarget, sTarget, eTarget } = computeSyllableTarget(state, opts);
+      const { xTarget, yTarget, sTarget, eTarget } = computeSyllableTarget(state, opts);
       const hasExisting = Boolean(sylDom._spring && active.has(sylDom));
-      if (!hasExisting && yTarget === 0 && sTarget === 1 && eTarget === 0) {
+      if (!hasExisting && xTarget === 0 && yTarget === 0 && sTarget === 1 && eTarget === 0) {
         if (sylDom._spring) {
           const st2 = sylDom._spring;
-          const atRest = st2.y === 0 && st2.s === 1 && st2.e === 0;
+          const atRest = st2.x === 0 && st2.y === 0 && st2.s === 1 && st2.e === 0;
           st2.prevState = state;
           if (atRest) return;
         } else {
@@ -589,10 +699,29 @@
       }
       const st = ensureState(sylDom);
       const preset = resolveSyllablePreset(style, opts.syllableSettleMs, opts.durationMs);
+      let speedMult = 1;
+      if (state === "passed") {
+        speedMult = 0.8;
+      } else if (Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx)) {
+        const accent = pickWordAccent(
+          /** @type {number} */
+          opts.lineIdx,
+          /** @type {number} */
+          opts.wordIdx,
+          {
+            isChorus: Boolean(opts.isChorus),
+            isBackground: Boolean(opts.isBackground),
+            isAdlib: Boolean(opts.isAdlib),
+            isAccented: Boolean(opts.isAccented)
+          }
+        );
+        speedMult = accent.speedMult;
+      }
       const prevState = st.prevState;
-      st.k = preset.k;
-      st.c = preset.c;
+      st.k = preset.k * speedMult * speedMult;
+      st.c = preset.c * speedMult;
       st.fontSizePx = fontSize;
+      st.xTarget = xTarget;
       st.yTarget = yTarget;
       st.sTarget = sTarget;
       st.eTarget = eTarget;
@@ -621,6 +750,8 @@
         const k = st.k;
         const c = st.c;
         if (k <= 0) {
+          st.x = 0;
+          st.vx = 0;
           st.y = 0;
           st.vy = 0;
           st.s = 1;
@@ -632,6 +763,9 @@
           continue;
         }
         for (let i = 0; i < steps; i++) {
+          const ax = -k * (st.x - st.xTarget) - c * st.vx;
+          st.vx += ax * h;
+          st.x += st.vx * h;
           const ay = -k * (st.y - st.yTarget) - c * st.vy;
           st.vy += ay * h;
           st.y += st.vy * h;
@@ -642,9 +776,14 @@
           st.ve += ae * h;
           st.e += st.ve * h;
         }
+        const xSettled = Math.abs(st.x - st.xTarget) < X_SETTLE_EPS && Math.abs(st.vx) < VX_SETTLE_EPS;
         const ySettled = Math.abs(st.y - st.yTarget) < Y_SETTLE_EPS && Math.abs(st.vy) < VY_SETTLE_EPS;
         const sSettled = Math.abs(st.s - st.sTarget) < S_SETTLE_EPS && Math.abs(st.vs) < VS_SETTLE_EPS;
         const eSettled = Math.abs(st.e - st.eTarget) < E_SETTLE_EPS && Math.abs(st.ve) < VE_SETTLE_EPS;
+        if (xSettled) {
+          st.x = st.xTarget;
+          st.vx = 0;
+        }
         if (ySettled) {
           st.y = st.yTarget;
           st.vy = 0;
@@ -657,12 +796,12 @@
           st.e = st.eTarget;
           st.ve = 0;
         }
-        if (ySettled && sSettled && eSettled && st.yTarget === 0 && st.sTarget === 1 && st.eTarget === 0) {
+        if (xSettled && ySettled && sSettled && eSettled && st.xTarget === 0 && st.yTarget === 0 && st.sTarget === 1 && st.eTarget === 0) {
           clearElementStyles(el, st);
           active.delete(sylDom);
           continue;
         }
-        const tf = formatTransform(st.y, st.s);
+        const tf = formatTransform(st.x, st.y, st.s);
         if (tf !== st.lastTf) {
           st.lastTf = tf;
           el.style.transform = tf;
@@ -679,6 +818,9 @@
       for (const sylDom of active) {
         const st = sylDom._spring;
         if (st) {
+          st.x = 0;
+          st.vx = 0;
+          st.xTarget = 0;
           st.y = 0;
           st.vy = 0;
           st.yTarget = 0;
@@ -698,6 +840,9 @@
       if (!sylDom) return;
       if (sylDom._spring) {
         const st = sylDom._spring;
+        st.x = 0;
+        st.vx = 0;
+        st.xTarget = 0;
         st.y = 0;
         st.vy = 0;
         st.yTarget = 0;
@@ -729,6 +874,7 @@
           y: initialY,
           vy: 0,
           targetY: initialY,
+          pendingTargetY: initialY,
           k: 105,
           c: 19.45,
           delayMs: 0,
@@ -763,6 +909,8 @@
         if (!wasActive) {
           st.y = safeBase;
           st.vy = 0;
+          st.targetY = safeBase;
+          st.pendingTargetY = safeBase;
         }
         let delayMs = 0;
         if (i !== activeIdx) {
@@ -774,8 +922,14 @@
         }
         st.k = preset.k;
         st.c = preset.c;
-        st.targetY = safeTarget;
-        st.delayMs = delayMs;
+        if (delayMs === 0) {
+          st.targetY = safeTarget;
+          st.pendingTargetY = safeTarget;
+          st.delayMs = 0;
+        } else {
+          st.pendingTargetY = safeTarget;
+          st.delayMs = delayMs;
+        }
         active.add(lDom);
       }
     }
@@ -800,15 +954,17 @@
           st.delayMs -= clampedMs;
           if (st.delayMs <= 0) {
             st.delayMs = 0;
+            st.targetY = st.pendingTargetY;
           }
-        } else {
-          for (let i = 0; i < steps; i++) {
-            const a = -st.k * (st.y - st.targetY) - st.c * st.vy;
-            st.vy += a * h;
-            st.y += st.vy * h;
-          }
+        } else if (st.targetY !== st.pendingTargetY) {
+          st.targetY = st.pendingTargetY;
         }
-        const lineSettled = st.delayMs <= 0 && Math.abs(st.y - st.targetY) < LINE_Y_SETTLE_EPS && Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
+        for (let i = 0; i < steps; i++) {
+          const a = -st.k * (st.y - st.targetY) - st.c * st.vy;
+          st.vy += a * h;
+          st.y += st.vy * h;
+        }
+        const lineSettled = st.delayMs <= 0 && st.targetY === st.pendingTargetY && Math.abs(st.y - st.targetY) < LINE_Y_SETTLE_EPS && Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
         if (lineSettled) {
           st.y = st.targetY;
           st.vy = 0;
@@ -836,6 +992,7 @@
         const st = lDom._cascade;
         if (st) {
           st.y = st.targetY;
+          st.pendingTargetY = st.targetY;
           st.vy = 0;
           st.delayMs = 0;
           st.lastTranslate = "";
@@ -1264,6 +1421,11 @@
       createLyricSpringEngine,
       createLineCascadeEngine,
       computeCharWaveBump,
+      computeCharHoldTransform,
+      pickWordAccent,
+      pickHoldEffect,
+      WORD_ACCENTS,
+      HOLD_EFFECT_IDS,
       computeSustainWeight,
       computeFastWeight,
       resolveScrollPreset,
@@ -1389,6 +1551,8 @@
   var lyricSpringEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLyricSpringEngine === "function" ? window.__paprikaModules.createLyricSpringEngine() : null;
   var lineCascadeEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLineCascadeEngine === "function" ? window.__paprikaModules.createLineCascadeEngine() : null;
   var computeCharWaveBumpFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeCharWaveBump === "function" ? window.__paprikaModules.computeCharWaveBump : null;
+  var computeCharHoldTransformFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeCharHoldTransform === "function" ? window.__paprikaModules.computeCharHoldTransform : null;
+  var pickHoldEffectFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.pickHoldEffect === "function" ? window.__paprikaModules.pickHoldEffect : null;
   var computeSustainWeightFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeSustainWeight === "function" ? window.__paprikaModules.computeSustainWeight : null;
   var applyLegacySyllableMotionFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.applyLegacySyllableMotion === "function" ? window.__paprikaModules.applyLegacySyllableMotion : null;
   var clearLegacySyllableTransformsFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.clearLegacySyllableTransforms === "function" ? window.__paprikaModules.clearLegacySyllableTransforms : null;
@@ -9433,11 +9597,15 @@
       const clusterLeft = firstLine.element.offsetLeft;
       const clusterRight = lastLine.element.offsetLeft + (lastLine.element.offsetWidth || lastLine.element.clientWidth);
       const clusterCenterX = (clusterLeft + clusterRight) / 2;
-      targetScrollY = Math.max(0, clusterCenterX - container.clientWidth / 2);
+      const rawTargetX = Math.max(0, clusterCenterX - container.clientWidth / 2);
+      const maxScrollX = container.scrollWidth > 0 ? Math.max(0, container.scrollWidth - (container.clientWidth || 0)) : Infinity;
+      targetScrollY = Math.min(rawTargetX, maxScrollX);
     } else {
       const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
       const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
-      targetScrollY = Math.max(0, lineCenterY - container.clientHeight * 0.32);
+      const rawTargetY = Math.max(0, lineCenterY - container.clientHeight * 0.32);
+      const maxScroll = container.scrollHeight > 0 ? Math.max(0, container.scrollHeight - (container.clientHeight || 0)) : Infinity;
+      targetScrollY = Math.min(rawTargetY, maxScroll);
     }
     const primaryIdx = indices[0];
     if (primaryIdx !== activeScrollLineIdx) {
@@ -9585,7 +9753,8 @@
       }
       springSettled = updateSpringScroll(delta);
       const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
-      const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, currentScrollY) : true;
+      const actualScrollY = container ? container.scrollTop : currentScrollY;
+      const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, actualScrollY) : true;
       const beatEnvSettled = updateBeatEnvelope(delta);
       const beatSpringSettled = updateBeatSprings(delta);
       if (window.customizationModules && window.customizationModules.reactive) {
@@ -10045,11 +10214,17 @@
     const syllablePopEnabled = cust ? cust.get("lyrics.syllable_pop_enabled") !== false : true;
     const syllableStretchEnabled = cust ? cust.get("lyrics.syllable_stretch_enabled") !== false : true;
     const fontSizePx = getActiveLyricFontSizePx();
+    const lineIdx = lDom && Number.isInteger(lDom.index) ? lDom.index : sylDom && Number.isInteger(sylDom.lineIdx) ? sylDom.lineIdx : void 0;
+    const wordIdx = sylDom && Number.isInteger(sylDom.wordIdx) ? sylDom.wordIdx : void 0;
     return {
       durationMs: sylDom && sylDom.durationMs || 250,
       progress: progress !== null ? progress : 0.5,
       fontSizePx,
+      lineIdx,
+      wordIdx,
       isChorus: Boolean(lDom && lDom.isChorus),
+      isBackground: Boolean(lDom && lDom.isBackground),
+      isAdlib: Boolean(lDom && lDom.isAdlib),
       isLineActive: Boolean(isLineActive),
       mainAnimationStyle,
       wordMotionIntensity,
@@ -10123,7 +10298,26 @@
       lyricSpringEngine.setTarget(sylDom, state, springOpts);
     }
     const sustainWeight = computeSustainWeightFn ? computeSustainWeightFn(sylDom.durationMs) : sylDom.durationMs >= 650 ? 1 : 0;
-    if (state === "singing" && !reducedMotion && computeCharWaveBumpFn && sustainWeight > 0.05 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.wordMotionIntensity > 0) {
+    if (state === "singing" && !reducedMotion && computeCharHoldTransformFn && sustainWeight > 0.05 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.mainAnimationStyle !== "classic_vibrato" && springOpts.wordMotionIntensity > 0) {
+      sylDom._hasCharWave = true;
+      const p = springOpts.progress;
+      const intensity = Math.max(0, Math.min(2, springOpts.wordMotionIntensity));
+      const effectId = pickHoldEffectFn ? pickHoldEffectFn(springOpts.lineIdx ?? 0, springOpts.wordIdx ?? 0) : "wave_glide";
+      for (let c = 0; c < sylDom.numChars; c++) {
+        const { y, s } = computeCharHoldTransformFn(
+          effectId,
+          c,
+          sylDom.numChars,
+          p,
+          sustainWeight,
+          springOpts.fontSizePx,
+          intensity
+        );
+        const tf = Math.abs(y) > 0.05 || Math.abs(s - 1) > 5e-4 ? `translate3d(0, ${y.toFixed(2)}px, 0) scale(${s.toFixed(4)})` : "";
+        if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
+        if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
+      }
+    } else if (state === "singing" && !reducedMotion && computeCharWaveBumpFn && sustainWeight > 0.05 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.mainAnimationStyle !== "classic_vibrato" && springOpts.wordMotionIntensity > 0) {
       sylDom._hasCharWave = true;
       const p = springOpts.progress;
       const intensity = Math.max(0, Math.min(2, springOpts.wordMotionIntensity));
@@ -10594,6 +10788,8 @@
               numChars: Array.from(s.text).length,
               state: "future",
               fill: 0,
+              lineIdx: lIdx,
+              wordIdx: wIdx,
               isExtended: s.isExtended,
               durationMs: Math.max(150, s.endTimeMs - s.startTimeMs || 0),
               startTimeMs: s.startTimeMs,

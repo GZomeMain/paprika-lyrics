@@ -160,7 +160,13 @@ class SimpMusicBridgeTest(unittest.TestCase):
 
         # /shutdown returns HTTP 200 before destroying the window
         destroyed = []
-        self.fake_window.destroy = lambda: destroyed.append(True)
+        destroyed_event = threading.Event()
+
+        def _on_destroy():
+            destroyed.append(True)
+            destroyed_event.set()
+
+        self.fake_window.destroy = _on_destroy
         req = Request(
             f"http://127.0.0.1:{SIMPMUSIC_IPC_PORT}/shutdown",
             data=b"{}",
@@ -169,7 +175,8 @@ class SimpMusicBridgeTest(unittest.TestCase):
         )
         with urlopen(req, timeout=2.0) as resp:
             self.assertEqual(resp.status, 200)
-        time.sleep(0.05)
+            resp.read()
+        self.assertTrue(destroyed_event.wait(timeout=1.0))
         self.assertEqual(destroyed, [True])
 
 

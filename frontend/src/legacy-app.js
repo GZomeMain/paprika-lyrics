@@ -183,6 +183,14 @@ const computeCharWaveBumpFn = (typeof window !== 'undefined' && window.__paprika
   typeof window.__paprikaModules.computeCharWaveBump === 'function')
   ? window.__paprikaModules.computeCharWaveBump
   : null;
+const computeCharHoldTransformFn = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.computeCharHoldTransform === 'function')
+  ? window.__paprikaModules.computeCharHoldTransform
+  : null;
+const pickHoldEffectFn = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.pickHoldEffect === 'function')
+  ? window.__paprikaModules.pickHoldEffect
+  : null;
 const computeSustainWeightFn = (typeof window !== 'undefined' && window.__paprikaModules &&
   typeof window.__paprikaModules.computeSustainWeight === 'function')
   ? window.__paprikaModules.computeSustainWeight
@@ -9896,11 +9904,19 @@ function scrollToActiveCluster(indices) {
     const clusterLeft = firstLine.element.offsetLeft;
     const clusterRight = lastLine.element.offsetLeft + (lastLine.element.offsetWidth || lastLine.element.clientWidth);
     const clusterCenterX = (clusterLeft + clusterRight) / 2;
-    targetScrollY = Math.max(0, clusterCenterX - (container.clientWidth / 2));
+    const rawTargetX = Math.max(0, clusterCenterX - (container.clientWidth / 2));
+    const maxScrollX = container.scrollWidth > 0
+      ? Math.max(0, container.scrollWidth - (container.clientWidth || 0))
+      : Infinity;
+    targetScrollY = Math.min(rawTargetX, maxScrollX);
   } else {
     const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
     const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
-    targetScrollY = Math.max(0, lineCenterY - (container.clientHeight * 0.32));
+    const rawTargetY = Math.max(0, lineCenterY - (container.clientHeight * 0.32));
+    const maxScroll = container.scrollHeight > 0
+      ? Math.max(0, container.scrollHeight - (container.clientHeight || 0))
+      : Infinity;
+    targetScrollY = Math.min(rawTargetY, maxScroll);
   }
 
   const primaryIdx = indices[0];
@@ -10101,7 +10117,8 @@ function tick() {
 
     springSettled = updateSpringScroll(delta);
     const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
-    const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, currentScrollY) : true;
+    const actualScrollY = container ? container.scrollTop : currentScrollY;
+    const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, actualScrollY) : true;
     const beatEnvSettled = updateBeatEnvelope(delta);
     const beatSpringSettled = updateBeatSprings(delta);
     if (window.customizationModules && window.customizationModules.reactive) {
@@ -10705,11 +10722,19 @@ function getSyllableSpringOpts(sylDom, progress, lDom, isLineActive = false) {
   const syllablePopEnabled = cust ? (cust.get('lyrics.syllable_pop_enabled') !== false) : true;
   const syllableStretchEnabled = cust ? (cust.get('lyrics.syllable_stretch_enabled') !== false) : true;
   const fontSizePx = getActiveLyricFontSizePx();
+  const lineIdx = (lDom && Number.isInteger(lDom.index))
+    ? lDom.index
+    : (sylDom && Number.isInteger(sylDom.lineIdx) ? sylDom.lineIdx : undefined);
+  const wordIdx = (sylDom && Number.isInteger(sylDom.wordIdx)) ? sylDom.wordIdx : undefined;
   return {
     durationMs: (sylDom && sylDom.durationMs) || 250,
     progress: progress !== null ? progress : 0.5,
     fontSizePx,
+    lineIdx,
+    wordIdx,
     isChorus: Boolean(lDom && lDom.isChorus),
+    isBackground: Boolean(lDom && lDom.isBackground),
+    isAdlib: Boolean(lDom && lDom.isAdlib),
     isLineActive: Boolean(isLineActive),
     mainAnimationStyle,
     wordMotionIntensity,
@@ -10804,13 +10829,41 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     lyricSpringEngine.setTarget(sylDom, state, springOpts);
   }
 
-  // Smooth duration-blended traveling Gaussian swell with Hann boundary fade (zero cliff).
+  // Smooth duration-blended single-pass held-note char effect with Hann boundary fade.
   const sustainWeight = computeSustainWeightFn
     ? computeSustainWeightFn(sylDom.durationMs)
     : (sylDom.durationMs >= 650 ? 1 : 0);
-  if (state === 'singing' && !reducedMotion && computeCharWaveBumpFn &&
+  if (state === 'singing' && !reducedMotion && computeCharHoldTransformFn &&
       sustainWeight > 0.05 && sylDom.numChars > 1 &&
       springOpts.mainAnimationStyle !== 'minimal_fade' &&
+      springOpts.mainAnimationStyle !== 'classic_vibrato' &&
+      springOpts.wordMotionIntensity > 0) {
+    sylDom._hasCharWave = true;
+    const p = springOpts.progress;
+    const intensity = Math.max(0, Math.min(2.0, springOpts.wordMotionIntensity));
+    const effectId = pickHoldEffectFn
+      ? pickHoldEffectFn(springOpts.lineIdx ?? 0, springOpts.wordIdx ?? 0)
+      : 'wave_glide';
+    for (let c = 0; c < sylDom.numChars; c++) {
+      const { y, s } = computeCharHoldTransformFn(
+        effectId,
+        c,
+        sylDom.numChars,
+        p,
+        sustainWeight,
+        springOpts.fontSizePx,
+        intensity
+      );
+      const tf = (Math.abs(y) > 0.05 || Math.abs(s - 1.0) > 0.0005)
+        ? `translate3d(0, ${y.toFixed(2)}px, 0) scale(${s.toFixed(4)})`
+        : '';
+      if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
+      if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
+    }
+  } else if (state === 'singing' && !reducedMotion && computeCharWaveBumpFn &&
+      sustainWeight > 0.05 && sylDom.numChars > 1 &&
+      springOpts.mainAnimationStyle !== 'minimal_fade' &&
+      springOpts.mainAnimationStyle !== 'classic_vibrato' &&
       springOpts.wordMotionIntensity > 0) {
     sylDom._hasCharWave = true;
     const p = springOpts.progress;
@@ -11501,6 +11554,8 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
             numChars: Array.from(s.text).length,
             state: 'future',
             fill: 0,
+            lineIdx: lIdx,
+            wordIdx: wIdx,
             isExtended: s.isExtended,
             durationMs: Math.max(150, (s.endTimeMs - s.startTimeMs) || 0),
             startTimeMs: s.startTimeMs,

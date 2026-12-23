@@ -1210,7 +1210,7 @@ body.beat-live .cover-art-wrap {
 #lyrics-container .syllable-base,
 #lyrics-container .char-glyph {
   transition: none;
-  transform-origin: bottom center;
+  transform-origin: center 65%;
 }
 
 #lyrics-container .syllable:not(.singing) .syllable-highlight {
@@ -1227,11 +1227,7 @@ body.beat-live .cover-art-wrap {
   transform: none;
 }
 
-/* Optional Leading-Edge Bloom Pointer & Left-Origin Directional Swell (glyph-only, zero ::after orb) */
-html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable.singing {
-  transform-origin: left center;
-}
-
+/* Optional Leading-Edge Bloom Pointer (glyph-only, zero ::after orb; symmetrical center 65% anchor) */
 html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable-highlight {
   -webkit-mask-image: linear-gradient(
     to right,
