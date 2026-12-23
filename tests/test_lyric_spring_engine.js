@@ -576,7 +576,7 @@ async function main() {
   assert(!custCss.includes('html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable {'), 'customization.css must NOT override .syllable transform-origin to left center');
   assert(styleCss.includes('transform-origin: center 65%;'), 'style.css must set .syllable transform-origin to center 65%');
   assert(custCss.includes('transform-origin: center 65%;'), 'customization.css must set .syllable transform-origin to center 65%');
-  assert(custCss.includes('filter: brightness(1.06);'), 'customization.css must boost glyph brightness during active sweep');
+  assert(custCss.includes('filter: brightness(1.14);'), 'customization.css must boost glyph brightness during active sweep');
 
   // Verify classic_vibrato CSS is strictly scoped and preserves origin/main accents
   assert(custCss.includes('html[data-main-anim-style="classic_vibrato"]:not(.reduce-motion) #lyrics-container .line.is-active .syllable.passed'), 'classic_vibrato CSS must be strictly scoped');
