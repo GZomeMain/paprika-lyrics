@@ -400,7 +400,7 @@ async function run(label) {
   // lives on.
   const expectedTabGroups = {
     window: ['Window', 'Interface Elements'],
-    lyrics: ['Sync', 'Lyrics', 'Fonts', 'Spicy Lyrics API', 'Local lyrics'],
+    lyrics: ['Sync', 'Lyrics', 'Fonts', 'Spicy Lyrics API', 'Lyric Providers', 'Local lyrics'],
     visuals: ['Motion', 'Background'],
     customization: [
       'Presets & Themes Hub',
@@ -411,7 +411,7 @@ async function run(label) {
       'Color & Theme Palette',
     ],
     profiles: ['Active Profile', 'Auto-Switch By Player'],
-    diag: ['Diagnostics', 'Contribution & Credits'],
+    diag: ['Version & Updates', 'Diagnostics', 'Contribution & Credits'],
   };
   result.settingsTabGroups = {};
   for (const tab of tabs) {
@@ -530,8 +530,8 @@ async function run(label) {
   openSettingsTab('lyrics');
   const lyricGroups = [...document.querySelectorAll('#qp-panel-lyrics .sp-group[data-group]')];
   result.settingsGroupCount = lyricGroups.length;
-  if (lyricGroups.length !== 5) {
-    problems.push('the Lyrics page holds ' + lyricGroups.length + ' groups, expected 5');
+  if (lyricGroups.length !== 6) {
+    problems.push('the Lyrics page holds ' + lyricGroups.length + ' groups, expected 6');
   }
   result.settingsGroupsHonourSavedState = lyricGroups.every((g) => {
     const saved = localStorage.getItem('sl_spGroup_' + g.dataset.group);
@@ -782,8 +782,8 @@ async function run(label) {
   // Local lyrics and Motion. The count is pinned so a new hint has to be a
   // deliberate edit here rather than an unremarked sixth page of prose.
   result.settingsHints = document.querySelectorAll('#quick-panel .sp-hint').length;
-  if (result.settingsHints !== 15) {
-    problems.push('the sheet carries ' + result.settingsHints + ' hints, expected 15');
+  if (result.settingsHints !== 16) {
+    problems.push('the sheet carries ' + result.settingsHints + ' hints, expected 16');
   }
   // Every row is a <button>, whose user-agent text-align is `center` — the label
   // span inside inherits it, so action rows centred their text while the div rows
