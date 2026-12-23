@@ -12,6 +12,9 @@ from core.parser import count_syllables, parse_spicy_body, parse_lrc
 from core.ttml_library import TTML_LIBRARY
 from core.providers import (
     AmllTtmlProvider,
+    BetterLyricsPortatoProvider,
+    BetterLyricsProvider,
+    BiniLyricsProvider,
     MusixmatchProvider,
     NetEaseYrcProvider,
     NegativeMissCache,
@@ -19,6 +22,9 @@ from core.providers import (
     TrackQuery,
     UnisonProvider,
     build_amll_attribution,
+    build_better_lyrics_attribution,
+    build_better_lyrics_portato_attribution,
+    build_binilyrics_attribution,
     build_lrclib_attribution,
     build_musixmatch_attribution,
     build_netease_attribution,
@@ -43,6 +49,9 @@ def _spicy_resolve_track_id(*args, **kwargs):
     return resolve_spotify_track_id(*args, **kwargs)
 
 
+BINILYRICS_PROVIDER = BiniLyricsProvider(http_get_fn=_spicy_http_get)
+BETTER_LYRICS_PROVIDER = BetterLyricsProvider(http_get_fn=_spicy_http_get)
+BETTER_LYRICS_PORTATO_PROVIDER = BetterLyricsPortatoProvider(http_get_fn=_spicy_http_get)
 UNISON_PROVIDER = UnisonProvider(http_get_fn=_spicy_http_get)
 AMLL_PROVIDER = AmllTtmlProvider(
     http_get_fn=_spicy_http_get,
@@ -627,7 +636,8 @@ def _local_ttml(title: str, artist: str, duration_ms: float | None, album: str |
 
 def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
                  album: str | None = None,
-                 metadata_source: str = "smtc") -> tuple[list[dict], str, str | None, dict]:
+                 metadata_source: str = "smtc",
+                 isrc: str | None = None) -> tuple[list[dict], str, str | None, dict]:
     c_title, primary_artist, _ = extract_clean_metadata(title, artist)
     if not c_title and not primary_artist:
         return [], "None", None, _build_diagnostics("None", "miss", [], 0)
@@ -708,6 +718,7 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
         primary_artist=primary_artist,
         album=album,
         duration_ms=duration_ms,
+        isrc=(str(isrc).strip() if isrc else None),
         metadata_source=metadata_source,
         cache_key=lyrics_cache_key,
     )
@@ -787,9 +798,11 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
         return None, None, None
 
     keyless_providers = {
+        "binilyrics": BINILYRICS_PROVIDER,
+        "better_lyrics": BETTER_LYRICS_PROVIDER,
         "unison": UNISON_PROVIDER,
+        "better_lyrics_portato": BETTER_LYRICS_PORTATO_PROVIDER,
         "amll": AMLL_PROVIDER,
-        "musixmatch": MUSIXMATCH_PROVIDER,
         "netease_yrc": NETEASE_YRC_PROVIDER,
         "qq_qrc": QRC_PROVIDER,
     }
@@ -838,14 +851,23 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
                 provider_chain.append(f"{provider.name}:hit")
                 syl_count = result.syllables or _count_syllables(result.lines)
                 out_tid = result.track_id or track_id
-                CACHE.set_lyrics(lyrics_cache_key, {
-                    "parser_version": PARSER_VERSION,
-                    "source": result.source,
-                    "lines": result.lines,
-                    "track_id": out_tid,
-                    "syllables": syl_count,
-                    "attribution": result.attribution,
-                })
+                if result.cacheable:
+                    cache_record = {
+                        "parser_version": PARSER_VERSION,
+                        "source": result.source,
+                        "lines": result.lines,
+                        "track_id": out_tid,
+                        "syllables": syl_count,
+                        "attribution": result.attribution,
+                    }
+                    etag = (
+                        result.extra_diag.get("etag")
+                        if isinstance(result.extra_diag, dict)
+                        else None
+                    )
+                    if etag:
+                        cache_record["etag"] = str(etag)
+                    CACHE.set_lyrics(lyrics_cache_key, cache_record)
                 return result.lines, result.source, out_tid, _build_diagnostics(
                     result.source, "miss", result.lines, syl_count, out_tid,
                     album=album, metadata_source=metadata_source, resolve="",

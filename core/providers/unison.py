@@ -1,15 +1,16 @@
 """Unison (Better Lyrics) keyless community lyrics provider.
 
 Uses the public Unison API (`https://unison.betterlyrics.org/lyrics`) as a
-keyless source of TTML rich-sync (word/syllable) and LRC synced lyrics.
-Preserves attribution to Unison and the lyric submitter per the Unison
-Community License.
+keyless source of TTML rich-sync (word/syllable), LRC synced, and plain lyrics.
+Preserves mandatory clickable attribution to Unison (`/song/{videoId}`) and the
+lyric submitter (`/curator/{keyId}`) per the Unison Community License.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Callable
+from urllib.parse import quote
 
 import config
 from config import APP_VERSION, debug_log
@@ -52,6 +53,20 @@ def _extract_composer_songwriters(ttml_text: str) -> list[str]:
     return out
 
 
+def _song_url(video_id: str | None) -> str:
+    vid = str(video_id or "").strip()
+    if vid:
+        return f"{UNISON_URL}/song/{quote(vid, safe='')}"
+    return UNISON_URL
+
+
+def _curator_url(key_id: str | None) -> str:
+    kid = str(key_id or "").strip()
+    if kid:
+        return f"{UNISON_URL}/curator/{quote(kid, safe='')}"
+    return UNISON_URL
+
+
 def _clean_submitter(raw_submitter) -> dict | None:
     if not isinstance(raw_submitter, dict):
         return None
@@ -64,23 +79,76 @@ def _clean_submitter(raw_submitter) -> dict | None:
         "id": key_id or None,
         "username": display_name or None,
         "avatar": avatar,
-        "url": UNISON_URL,
+        "url": _curator_url(key_id),
         "hasProfileBanner": False,
     }
+
+
+def _parse_plain_lyrics(text: str) -> list[dict]:
+    lines: list[dict] = []
+    for raw in (text or "").splitlines():
+        txt = raw.strip()
+        if not txt:
+            continue
+        lines.append({
+            "startTimeMs": 0.0,
+            "endTimeMs": 0.0,
+            "text": txt,
+            "words": [],
+            "isBackground": False,
+        })
+    return lines
+
+
+def _response_header(res, name: str) -> str:
+    headers = getattr(res, "headers", None) or {}
+    if not hasattr(headers, "get"):
+        return ""
+    val = headers.get(name)
+    if val is None:
+        val = headers.get(name.lower())
+    return str(val or "").strip()
+
+
+def _is_lookup_pending(res) -> bool:
+    """Returns True when a 503 response is Unison's per-track LOOKUP_PENDING."""
+    try:
+        payload = res.json()
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    return str(payload.get("code") or "").strip().upper() == "LOOKUP_PENDING"
 
 
 def build_unison_attribution(
     submitter: dict | None = None,
     songwriters: list[str] | None = None,
+    *,
+    video_id: str | None = None,
 ) -> dict:
+    maker = (
+        _clean_submitter(submitter)
+        if isinstance(submitter, dict) and "displayName" in submitter
+        else submitter
+    )
+    submitter_name = ""
+    submitter_url = ""
+    if isinstance(maker, dict):
+        submitter_name = str(maker.get("username") or "").strip()
+        submitter_url = str(maker.get("url") or "").strip()
+        if not submitter_url and maker.get("id"):
+            submitter_url = _curator_url(maker.get("id"))
     return {
         "provider": "unison",
-        "provider_label": "Unison",
+        "provider_label": UNISON_SOURCE_LABEL,
         "raw_source": "unison",
         "songwriters": list(songwriters or []),
-        "maker": _clean_submitter(submitter) if isinstance(submitter, dict) and "displayName" in submitter else submitter,
+        "maker": maker,
         "uploader": None,
-        "url": UNISON_URL,
+        "url": _song_url(video_id),
+        "submitter_name": submitter_name or None,
+        "submitter_url": submitter_url or None,
     }
 
 
@@ -113,27 +181,70 @@ class UnisonProvider(LyricProvider):
     def _get_base_url(self) -> str:
         return (self._base_url or config.UNISON_BASE_URL).rstrip("/")
 
+    def _build_params(self, query: TrackQuery, *, video_id: str | None = None) -> dict | None:
+        vid = str(video_id or "").strip()
+        if vid:
+            return {"v": vid}
+
+        song = (query.clean_title or query.title or "").strip()
+        artist = (query.primary_artist or query.artist or "").strip()
+        if song and artist:
+            params: dict = {"song": song, "artist": artist}
+            album = (query.album or "").strip()
+            if album:
+                params["album"] = album
+            if query.duration_ms and query.duration_ms > 0:
+                params["duration"] = int(round(float(query.duration_ms) / 1000.0))
+            if query.spotify_track_id:
+                params["spotify"] = str(query.spotify_track_id).strip()
+            if query.isrc:
+                params["isrc"] = str(query.isrc).strip()
+            return params
+
+        if query.isrc:
+            return {"isrc": str(query.isrc).strip()}
+        if query.spotify_track_id:
+            return {"spotify": str(query.spotify_track_id).strip()}
+        return None
+
     def fetch(
         self,
         query: TrackQuery,
         *,
         lrclib_getter: Callable[[], list[dict]] | None = None,
+        cached_entry: dict | None = None,
+        video_id: str | None = None,
     ) -> LyricResult | None:
         if not self.enabled() or self.in_cooldown():
             return None
 
-        song = (query.clean_title or query.title or "").strip()
-        artist = (query.primary_artist or query.artist or "").strip()
-        if not song or not artist:
+        params = self._build_params(query, video_id=video_id)
+        if not params:
             return None
 
         url = f"{self._get_base_url()}/lyrics"
         headers = {"User-Agent": f"PaprikaLyrics/{APP_VERSION}"}
+
+        # Guardrail: only send If-None-Match when cached lines are present so an
+        # LRU-evicted entry can never receive a bodyless 304.
+        cached_lines = (
+            cached_entry.get("lines")
+            if isinstance(cached_entry, dict)
+            else None
+        )
+        cached_etag = (
+            str(cached_entry.get("etag") or "").strip()
+            if isinstance(cached_entry, dict)
+            else ""
+        )
+        if cached_etag and isinstance(cached_lines, list) and cached_lines:
+            headers["If-None-Match"] = cached_etag
+
         getter = self._http_get or http_get
         try:
             res = getter(
                 url,
-                params={"song": song, "artist": artist},
+                params=params,
                 headers=headers,
                 timeout=self.timeout_s,
             )
@@ -144,7 +255,29 @@ class UnisonProvider(LyricProvider):
         if res is None:
             return None
         status = getattr(res, "status_code", None)
+        if status == 304:
+            if isinstance(cached_lines, list) and cached_lines and not lines_look_corrupt(cached_lines):
+                cached_attr = cached_entry.get("attribution") if isinstance(cached_entry, dict) else None
+                syl_count = int(cached_entry.get("syllables") or 0) if isinstance(cached_entry, dict) else 0
+                timing = "Syllable" if syl_count > 0 else "Line"
+                new_etag = _response_header(res, "ETag") or cached_etag
+                return LyricResult(
+                    lines=cached_lines,
+                    source=UNISON_SOURCE_LABEL,
+                    attribution=cached_attr or build_unison_attribution(),
+                    track_id=query.spotify_track_id,
+                    syllables=syl_count,
+                    timing=timing,
+                    provider_id="unison",
+                    extra_diag={"etag": new_etag} if new_etag else {},
+                )
+            return None
         if status == 404:
+            return None
+        if status == 503 and _is_lookup_pending(res):
+            # Guardrail: 503 LOOKUP_PENDING is per-track while BiniLink resolves
+            # an ID, NOT a global outage. Do not trip the global cooldown.
+            debug_log("Unison returned 503 LOOKUP_PENDING for track; skipping without cooldown.")
             return None
         if status in (429, 503):
             wait_s = self.cooldown.trip_from_response(res)
@@ -172,6 +305,8 @@ class UnisonProvider(LyricProvider):
         sync_type = str(data.get("syncType") or "").strip().lower()
         entry_id = data.get("id") or "track"
         songwriters: list[str] = []
+        is_lrc = False
+        is_plain = False
 
         if fmt == "ttml" or raw_lyrics.lstrip().startswith("<tt"):
             lines, meta = parse_ttml(
@@ -183,25 +318,32 @@ class UnisonProvider(LyricProvider):
                 debug_log("Unison TTML parse rejected payload:", meta.get("error") or "empty")
                 return None
             songwriters = _extract_composer_songwriters(raw_lyrics)
-            is_lrc = False
         elif fmt == "lrc" and sync_type != "plain":
             lines = parse_lrc(raw_lyrics)
             if not lines:
                 return None
             is_lrc = True
+        elif fmt == "plain" or sync_type == "plain":
+            lines = _parse_plain_lyrics(raw_lyrics)
+            if not lines:
+                return None
+            is_plain = True
         else:
-            # Skip plain / unsynced lyrics so synced providers can answer instead.
             return None
 
         if lines_look_corrupt(lines):
             return None
 
-        # LRC gets synthetic word tokens from parse_lrc(), so report 0 syllables / "Line"
-        # to match LRCLIB diagnostics and avoid mislabeling line sync as syllable sync.
-        syl_count = 0 if is_lrc else count_syllables(lines)
-        timing = "Syllable" if syl_count > 0 else "Line"
+        syl_count = 0 if (is_lrc or is_plain) else count_syllables(lines)
+        timing = "Plain" if is_plain else ("Syllable" if syl_count > 0 else "Line")
         maker = _clean_submitter(data.get("submitter"))
-        attribution = build_unison_attribution(submitter=maker, songwriters=songwriters)
+        resp_video_id = str(data.get("videoId") or video_id or "").strip() or None
+        attribution = build_unison_attribution(
+            submitter=maker,
+            songwriters=songwriters,
+            video_id=resp_video_id,
+        )
+        etag = _response_header(res, "ETag")
 
         return LyricResult(
             lines=lines,
@@ -211,4 +353,5 @@ class UnisonProvider(LyricProvider):
             syllables=syl_count,
             timing=timing,
             provider_id="unison",
+            extra_diag={"etag": etag} if etag else {},
         )

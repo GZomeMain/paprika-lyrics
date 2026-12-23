@@ -128,7 +128,7 @@ class AmllProviderTest(unittest.TestCase):
         from pathlib import Path
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "ENABLE_MUSIXMATCH", True):
             provider = AmllTtmlProvider(
                 http_get_fn=lambda url, **k: _resp(200, text="<tt><broken"),
                 index_dir=Path(tmp),
@@ -177,7 +177,7 @@ class AmllProviderTest(unittest.TestCase):
                 return _resp(200, text=SAMPLE_TTML)
             return _resp(404)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "ENABLE_MUSIXMATCH", True):
             tmp_path = Path(tmp)
             p1 = AmllTtmlProvider(http_get_fn=fake_get, index_dir=tmp_path, index_ttl_s=86400.0)
             q = TrackQuery("Idol", "YOASOBI", "Idol", "YOASOBI", album="Idol", spotify_track_id="missing_id")
@@ -203,7 +203,7 @@ class AmllProviderTest(unittest.TestCase):
         def boom(url, **k):
             raise OSError("network offline")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "ENABLE_MUSIXMATCH", True):
             p = AmllTtmlProvider(http_get_fn=boom, index_dir=Path(tmp))
             q = TrackQuery("Idol", "YOASOBI", "Idol", "YOASOBI", spotify_track_id="missing_id")
             self.assertIsNone(p.fetch(q))
@@ -360,13 +360,36 @@ class PipelineFallbackOrderTest(unittest.TestCase):
             "enabled": {"spicy": False, "amll": True},
             "preferred": "netease_yrc",
         })
-        self.assertEqual(prefs["order"], ["amll", "spicy", "unison", "musixmatch", "netease_yrc", "qq_qrc", "lrclib"])
+        self.assertEqual(
+            prefs["order"],
+            [
+                "amll",
+                "spicy",
+                "binilyrics",
+                "better_lyrics",
+                "unison",
+                "better_lyrics_portato",
+                "netease_yrc",
+                "qq_qrc",
+                "lrclib",
+            ],
+        )
         self.assertFalse(prefs["enabled"]["spicy"])
         self.assertTrue(prefs["enabled"]["amll"])
         self.assertEqual(prefs["preferred"], "netease_yrc")
         self.assertEqual(
             config.effective_provider_order(prefs),
-            ["netease_yrc", "amll", "spicy", "unison", "musixmatch", "qq_qrc", "lrclib"],
+            [
+                "netease_yrc",
+                "amll",
+                "spicy",
+                "binilyrics",
+                "better_lyrics",
+                "unison",
+                "better_lyrics_portato",
+                "qq_qrc",
+                "lrclib",
+            ],
         )
 
     def test_preferred_and_disabled_toggles_change_fetch_order(self):
@@ -389,10 +412,30 @@ class PipelineFallbackOrderTest(unittest.TestCase):
         self.assertEqual(spicy_called, [])
         self.assertEqual(diag["provider_chain"][0], "amll:hit")
 
-        # Now disable AMLL and Spicy and LRCLIB -> returns None cleanly
+        # Now disable all providers -> returns None cleanly
         prefs_all_off = {
-            "order": ["spicy", "amll", "netease_yrc", "qq_qrc", "lrclib"],
-            "enabled": {"spicy": False, "amll": False, "netease_yrc": False, "qq_qrc": False, "lrclib": False},
+            "order": [
+                "spicy",
+                "binilyrics",
+                "better_lyrics",
+                "unison",
+                "better_lyrics_portato",
+                "amll",
+                "netease_yrc",
+                "qq_qrc",
+                "lrclib",
+            ],
+            "enabled": {
+                "spicy": False,
+                "binilyrics": False,
+                "better_lyrics": False,
+                "unison": False,
+                "better_lyrics_portato": False,
+                "amll": False,
+                "netease_yrc": False,
+                "qq_qrc": False,
+                "lrclib": False,
+            },
             "preferred": "",
         }
         with mock.patch.object(L, "get_provider_prefs", return_value=prefs_all_off), \
@@ -487,7 +530,7 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
                 })
             return _resp(404)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "ENABLE_MUSIXMATCH", True):
             p = MusixmatchProvider(http_get_fn=fake_get, token_dir=Path(tmp))
             res = p.fetch(TrackQuery("Hi", "Artist", "Hi", "Artist", duration_ms=180_000))
             self.assertIsNotNone(res)
@@ -558,7 +601,7 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
                 rich_calls.append(url)
             return _resp(404)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "ENABLE_MUSIXMATCH", True):
             p = MusixmatchProvider(http_get_fn=fake_get, token_dir=Path(tmp))
             self.assertIsNone(p.fetch(TrackQuery("NoRich", "Artist", "NoRich", "Artist")))
             self.assertEqual(rich_calls, [])
@@ -625,7 +668,9 @@ class UnisonProviderTest(unittest.TestCase):
             "data": {"id": 3, "format": "plain", "syncType": "plain", "lyrics": "Just text"},
         }
         p_plain = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=plain_payload))
-        self.assertIsNone(p_plain.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        plain_res = p_plain.fetch(TrackQuery("Song", "Artist", "Song", "Artist"))
+        self.assertIsNotNone(plain_res)
+        self.assertEqual(plain_res.timing, "Plain")
 
         p_404 = UnisonProvider(http_get_fn=lambda url, **k: _resp(404))
         self.assertIsNone(p_404.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
@@ -655,6 +700,210 @@ class UnisonProviderTest(unittest.TestCase):
             [w["text"] for w in res.lines[0]["words"]],
             ["I'm", "a", "scary", "gargoyle", "on", "a", "tower"],
         )
+
+    def test_lookup_pending_503_does_not_trip_cooldown(self):
+        pending = {"success": False, "error": "Lookup in progress", "code": "LOOKUP_PENDING"}
+        p = UnisonProvider(
+            http_get_fn=lambda url, **k: _resp(503, payload=pending, headers={"Retry-After": "30"})
+        )
+        res = p.fetch(TrackQuery("Song", "Artist", "Song", "Artist"))
+        self.assertIsNone(res)
+        self.assertFalse(p.in_cooldown())
+
+        # Non-LOOKUP_PENDING 503 MUST trip global cooldown.
+        p_down = UnisonProvider(
+            http_get_fn=lambda url, **k: _resp(503, payload={"error": "down"}, headers={"Retry-After": "20"})
+        )
+        self.assertIsNone(p_down.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        self.assertTrue(p_down.in_cooldown())
+
+    def test_etag_304_revalidation_and_eviction_guard(self):
+        seen_headers = []
+
+        def _fake_get(url, **k):
+            seen_headers.append(dict(k.get("headers") or {}))
+            if k.get("headers", {}).get("If-None-Match") == 'W/"abc"':
+                return _resp(304, headers={"ETag": 'W/"abc"'})
+            return _resp(404)
+
+        p = UnisonProvider(http_get_fn=_fake_get)
+        cached_lines = [{"startTimeMs": 1000.0, "endTimeMs": 2000.0, "text": "Hi", "words": [], "isBackground": False}]
+        # Cached entry WITH lines sends If-None-Match and reuses cached lines on 304.
+        res = p.fetch(
+            TrackQuery("Song", "Artist", "Song", "Artist"),
+            cached_entry={
+                "lines": cached_lines,
+                "etag": 'W/"abc"',
+                "syllables": 0,
+                "attribution": {"provider": "unison", "provider_label": "Unison", "url": "https://unison.betterlyrics.org/song/vid1"},
+            },
+        )
+        self.assertEqual(seen_headers[0].get("If-None-Match"), 'W/"abc"')
+        self.assertIsNotNone(res)
+        self.assertEqual(res.lines, cached_lines)
+        self.assertEqual(res.extra_diag.get("etag"), 'W/"abc"')
+
+        # Evicted / empty cached lines MUST NOT send If-None-Match.
+        p.fetch(
+            TrackQuery("Song", "Artist", "Song", "Artist"),
+            cached_entry={"lines": [], "etag": 'W/"abc"'},
+        )
+        self.assertNotIn("If-None-Match", seen_headers[1])
+
+    def test_unison_attribution_urls(self):
+        payload = {
+            "success": True,
+            "data": {
+                "id": 7,
+                "videoId": "J7p4bzqLvCw",
+                "format": "lrc",
+                "syncType": "synced",
+                "lyrics": "[00:01.00]Hello\n",
+                "submitter": {"keyId": "deadbeef", "displayName": "curator1"},
+            },
+        }
+        p = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=payload))
+        res = p.fetch(TrackQuery("Song", "Artist", "Song", "Artist"))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.attribution["provider"], "unison")
+        self.assertEqual(res.attribution["provider_label"], "Unison")
+        self.assertEqual(res.attribution["url"], "https://unison.betterlyrics.org/song/J7p4bzqLvCw")
+        self.assertEqual(res.attribution["submitter_name"], "curator1")
+        self.assertEqual(res.attribution["submitter_url"], "https://unison.betterlyrics.org/curator/deadbeef")
+
+    def test_unison_supports_plain_format(self):
+        # Plain format returns unsynced lines cleanly without crashing.
+        plain_payload = {
+            "success": True,
+            "data": {"id": 3, "format": "plain", "syncType": "plain", "lyrics": "Just text\nLine two"},
+        }
+        p_plain = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=plain_payload))
+        res = p_plain.fetch(TrackQuery("Song", "Artist", "Song", "Artist"))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.timing, "Plain")
+        self.assertEqual(len(res.lines), 2)
+
+
+class TestBiniLyricsProvider(unittest.TestCase):
+    def test_kpoetools_word_grouping_and_isrc_lookup(self):
+        from core.providers.binilyrics import BiniLyricsProvider
+
+        calls = []
+
+        def _fake_get(url, **k):
+            calls.append((url, dict(k.get("params") or {}), dict(k.get("headers") or {})))
+            if "isrc" in (k.get("params") or {}):
+                return _resp(
+                    200,
+                    payload={
+                        "type": "Word",
+                        "metadata": {
+                            "source": "apple",
+                            "sourceUrl": "https://lrc.red/s/USUG11904206",
+                            "songWriters": ["Writer One"],
+                        },
+                        "lyrics": [
+                            {
+                                "time": 1000,
+                                "duration": 1500,
+                                "text": "scary gargoyle",
+                                "syllabus": [
+                                    {"time": 1000, "duration": 300, "text": "sc"},
+                                    {"time": 1300, "duration": 400, "text": "ary "},
+                                    {"time": 1700, "duration": 400, "text": "gar"},
+                                    {"time": 2100, "duration": 400, "text": "goyle"},
+                                ],
+                                "element": {"singer": "v1"},
+                            }
+                        ],
+                    },
+                )
+            return _resp(404)
+
+        p = BiniLyricsProvider(http_get_fn=_fake_get)
+        res = p.fetch(
+            TrackQuery("Song", "Artist", "Song", "Artist", isrc="USUG11904206")
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(calls[0][1], {"isrc": "USUG11904206"})
+        self.assertIn("PaprikaLyrics/", calls[0][2]["User-Agent"])
+        self.assertEqual(res.provider_id, "binilyrics")
+        self.assertEqual(res.timing, "Syllable")
+        self.assertEqual([w["text"] for w in res.lines[0]["words"]], ["scary", "gargoyle"])
+        self.assertEqual(res.attribution["songwriters"], ["Writer One"])
+
+    def test_429_and_503_cooldown(self):
+        from core.providers.binilyrics import BiniLyricsProvider
+
+        p = BiniLyricsProvider(http_get_fn=lambda url, **k: _resp(429, headers={"Retry-After": "15"}))
+        self.assertIsNone(p.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        self.assertTrue(p.in_cooldown())
+
+
+class TestBetterLyricsProviders(unittest.TestCase):
+    def test_ttml_hit_401_miss_and_api_key(self):
+        from core.providers.better_lyrics import BetterLyricsProvider
+
+        ttml = """<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Word" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+  <body><div><p begin="0:01.000" end="0:02.000"><span begin="0:01.000" end="0:02.000">Hello</span></p></div></body>
+</tt>"""
+        seen = []
+
+        def _fake_get(url, **k):
+            seen.append(dict(k.get("headers") or {}))
+            return _resp(200, payload={"ttml": ttml})
+
+        p = BetterLyricsProvider(http_get_fn=_fake_get, api_key="secret-key")
+        res = p.fetch(TrackQuery("Song", "Artist", "Song", "Artist", duration_ms=180000))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.provider_id, "better_lyrics")
+        self.assertEqual(res.timing, "Syllable")
+        self.assertEqual(seen[0].get("X-API-Key"), "secret-key")
+
+        # 401 without key is a graceful miss (no cooldown tripped).
+        p401 = BetterLyricsProvider(http_get_fn=lambda url, **k: _resp(401, payload={"error": "API key required"}))
+        self.assertIsNone(p401.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        self.assertFalse(p401.in_cooldown())
+
+        p429 = BetterLyricsProvider(http_get_fn=lambda url, **k: _resp(429, headers={"Retry-After": "12"}))
+        self.assertIsNone(p429.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        self.assertTrue(p429.in_cooldown())
+
+    def test_portato_qrc_hit_and_401_miss(self):
+        from core.providers.better_lyrics import BetterLyricsPortatoProvider
+
+        qrc = "[0,1000]Hello(0,500) world(500,500)\n"
+        p = BetterLyricsPortatoProvider(http_get_fn=lambda url, **k: _resp(200, payload={"qrc": qrc}))
+        res = p.fetch(TrackQuery("Song", "Artist", "Song", "Artist"))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.provider_id, "better_lyrics_portato")
+        self.assertGreaterEqual(len(res.lines), 1)
+
+        p401 = BetterLyricsPortatoProvider(http_get_fn=lambda url, **k: _resp(401))
+        self.assertIsNone(p401.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        self.assertFalse(p401.in_cooldown())
+
+
+class TestProviderMigration(unittest.TestCase):
+    def test_musixmatch_removed_from_saved_user_state(self):
+        import config
+
+        saved = {
+            "order": ["spicy", "musixmatch", "lrclib", "amll"],
+            "enabled": {"spicy": True, "musixmatch": True, "lrclib": False, "amll": True},
+            "preferred": "musixmatch",
+        }
+        norm = config.normalize_provider_prefs(saved)
+        self.assertNotIn("musixmatch", norm["order"])
+        self.assertNotIn("musixmatch", norm["enabled"])
+        self.assertEqual(norm["preferred"], "")
+        self.assertFalse(norm["enabled"]["lrclib"])
+        self.assertIn("binilyrics", norm["order"])
+        self.assertIn("better_lyrics", norm["order"])
+        self.assertIn("better_lyrics_portato", norm["order"])
+        self.assertIn("unison", norm["order"])
+        self.assertFalse(norm["enabled"]["qq_qrc"])
 
 
 if __name__ == "__main__":

@@ -399,8 +399,29 @@ class LocalTtmlPipelineTest(unittest.TestCase):
         L.fetch_lrclib = _network_used
         L.resolve_spotify_track_id = lambda *a, **k: ""
         L.fetch_spicy_with_id = lambda *a, **k: ([], None)
+        self._prefs_patch = mock.patch.object(
+            L,
+            "get_provider_prefs",
+            return_value={
+                "order": ["spicy", "lrclib"],
+                "enabled": {
+                    "spicy": True,
+                    "binilyrics": False,
+                    "better_lyrics": False,
+                    "unison": False,
+                    "better_lyrics_portato": False,
+                    "amll": False,
+                    "netease_yrc": False,
+                    "qq_qrc": False,
+                    "lrclib": True,
+                },
+                "preferred": "",
+            },
+        )
+        self._prefs_patch.start()
 
     def tearDown(self):
+        self._prefs_patch.stop()
         L = self.L
         L.TTML_LIBRARY = self.originals["library"]
         L.CACHE.get_lyrics = self.originals["get_lyrics"]

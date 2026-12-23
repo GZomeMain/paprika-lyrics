@@ -445,6 +445,19 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 # Multi-provider syllable-synced lyric pipeline settings (keyless fallbacks).
+BINILYRICS_BASE_URL = os.getenv(
+    "BINILYRICS_BASE_URL",
+    "https://lyricsplus.binimum.org",
+).rstrip("/")
+BETTER_LYRICS_BASE_URL = os.getenv(
+    "BETTER_LYRICS_BASE_URL",
+    "https://api.betterlyrics.org",
+).rstrip("/")
+BETTER_LYRICS_PORTATO_BASE_URL = os.getenv(
+    "BETTER_LYRICS_PORTATO_BASE_URL",
+    "https://lyrics-api.boidu.dev",
+).rstrip("/")
+BETTER_LYRICS_API_KEY = os.getenv("BETTER_LYRICS_API_KEY", "").strip()
 AMLL_BASE_URL = os.getenv(
     "AMLL_BASE_URL",
     "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main",
@@ -453,15 +466,28 @@ UNISON_BASE_URL = os.getenv(
     "UNISON_BASE_URL",
     "https://unison.betterlyrics.org",
 ).rstrip("/")
+ENABLE_BINILYRICS = _env_bool("ENABLE_BINILYRICS", True)
+ENABLE_BETTER_LYRICS = _env_bool("ENABLE_BETTER_LYRICS", True)
+ENABLE_BETTER_LYRICS_PORTATO = _env_bool("ENABLE_BETTER_LYRICS_PORTATO", True)
 ENABLE_UNISON = _env_bool("ENABLE_UNISON", True)
 ENABLE_AMLL_PROVIDER = _env_bool("ENABLE_AMLL_PROVIDER", True)
-ENABLE_MUSIXMATCH = _env_bool("ENABLE_MUSIXMATCH", True)
+ENABLE_MUSIXMATCH = _env_bool("ENABLE_MUSIXMATCH", False)
 ENABLE_NETEASE_YRC = _env_bool("ENABLE_NETEASE_YRC", True)
 ENABLE_QQ_QRC_LIVE = _env_bool("ENABLE_QQ_QRC_LIVE", False)
 PROVIDER_MISS_TTL_SECONDS = 3600
 PROVIDER_MISS_MAX_ENTRIES = 500
 
-DEFAULT_PROVIDER_ORDER = ("spicy", "unison", "amll", "musixmatch", "netease_yrc", "qq_qrc", "lrclib")
+DEFAULT_PROVIDER_ORDER = (
+    "spicy",
+    "binilyrics",
+    "better_lyrics",
+    "unison",
+    "better_lyrics_portato",
+    "amll",
+    "netease_yrc",
+    "qq_qrc",
+    "lrclib",
+)
 PROVIDER_META = (
     {
         "id": "spicy",
@@ -470,21 +496,33 @@ PROVIDER_META = (
         "requires_key": True,
     },
     {
+        "id": "binilyrics",
+        "label": "BiniLyrics",
+        "detail": "Syllable sync · keyless LyricsPlus / ISRC lookup",
+        "requires_key": False,
+    },
+    {
+        "id": "better_lyrics",
+        "label": "Better Lyrics",
+        "detail": "Syllable sync · keyless cached TTML",
+        "requires_key": False,
+    },
+    {
         "id": "unison",
         "label": "Unison",
         "detail": "Syllable sync · keyless Better Lyrics community DB",
         "requires_key": False,
     },
     {
-        "id": "amll",
-        "label": "AMLL TTML DB",
-        "detail": "Syllable sync · keyless CC0 CDN",
+        "id": "better_lyrics_portato",
+        "label": "Better Lyrics Portato",
+        "detail": "Word sync · keyless QQ QRC bridge",
         "requires_key": False,
     },
     {
-        "id": "musixmatch",
-        "label": "Musixmatch",
-        "detail": "Word sync · keyless richsync (best-effort)",
+        "id": "amll",
+        "label": "AMLL TTML DB",
+        "detail": "Syllable sync · keyless CC0 CDN",
         "requires_key": False,
     },
     {
@@ -514,9 +552,11 @@ def default_provider_prefs() -> dict:
         "order": list(DEFAULT_PROVIDER_ORDER),
         "enabled": {
             "spicy": True,
+            "binilyrics": bool(ENABLE_BINILYRICS),
+            "better_lyrics": bool(ENABLE_BETTER_LYRICS),
             "unison": bool(ENABLE_UNISON),
+            "better_lyrics_portato": bool(ENABLE_BETTER_LYRICS_PORTATO),
             "amll": bool(ENABLE_AMLL_PROVIDER),
-            "musixmatch": bool(ENABLE_MUSIXMATCH),
             "netease_yrc": bool(ENABLE_NETEASE_YRC),
             "qq_qrc": bool(ENABLE_QQ_QRC_LIVE),
             "lrclib": True,

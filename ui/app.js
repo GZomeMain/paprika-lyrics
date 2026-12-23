@@ -3936,6 +3936,12 @@
       provider = "spotify";
     } else if (rawProvider === "lrclib") {
       provider = "lrclib";
+    } else if (rawProvider === "binilyrics" || rawProvider === "lyricsplus") {
+      provider = "binilyrics";
+    } else if (rawProvider === "better_lyrics" || rawProvider === "betterlyrics") {
+      provider = "better_lyrics";
+    } else if (rawProvider === "better_lyrics_portato" || rawProvider === "portato") {
+      provider = "better_lyrics_portato";
     } else if (rawProvider === "unison") {
       provider = "unison";
     } else if (rawProvider === "amll" || rawProvider === "amll-ttml-db" || rawProvider === "amll_ttml_db") {
@@ -3954,6 +3960,9 @@
       if (s === "unknown" || s === "none" || s.includes("(unknown)") || s.includes("(none)")) provider = "unknown";
       else if (s.includes("apple")) provider = "apple_music";
       else if (s.includes("spotify")) provider = "spotify";
+      else if (s.includes("binilyrics") || s.includes("lyricsplus")) provider = "binilyrics";
+      else if (s.includes("portato")) provider = "better_lyrics_portato";
+      else if (s.includes("better lyrics") || s.includes("betterlyrics")) provider = "better_lyrics";
       else if (s.includes("unison")) provider = "unison";
       else if (s.includes("amll")) provider = "amll";
       else if (s.includes("musixmatch") || s.includes("mxm")) provider = "musixmatch";
@@ -3975,6 +3984,12 @@
       label = "Apple Music";
     } else if (labelLower === "spotify" || provider === "spotify") {
       label = "Spotify";
+    } else if (provider === "binilyrics") {
+      label = "BiniLyrics";
+    } else if (provider === "better_lyrics") {
+      label = "Better Lyrics";
+    } else if (provider === "better_lyrics_portato") {
+      label = "Better Lyrics Portato";
     } else if (provider === "unison") {
       label = "Unison";
     } else if (provider === "amll") {
@@ -4006,14 +4021,19 @@
     if (!badgeEl) return;
     const attr = currentAttribution || diagnostics && diagnostics.attribution || null;
     const rawSource = diagnostics && diagnostics.source || currentLyricsSource || "";
-    const { providerLabel } = resolveAttributionProvider(attr, rawSource);
+    const { provider, providerLabel } = resolveAttributionProvider(attr, rawSource);
     let displayLabel = providerLabel;
     if (!attr && !rawSource && (!lyrics || lyrics.length === 0)) {
       displayLabel = "Not loaded";
     } else if (!displayLabel || displayLabel.toLowerCase() === "none" || displayLabel.toLowerCase() === "not loaded") {
       displayLabel = "Unknown";
     }
-    badgeEl.textContent = displayLabel;
+    if (provider === "unison") {
+      const unisonSongUrl = attr && attr.url ? String(attr.url) : "https://unison.betterlyrics.org";
+      badgeEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(unisonSongUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Lyrics from Unison</a>`;
+    } else {
+      badgeEl.textContent = displayLabel;
+    }
     if (attr && Array.isArray(attr.songwriters) && attr.songwriters.length > 0) {
       if (writersRow) writersRow.style.display = "";
       if (writersEl) writersEl.textContent = attr.songwriters.join(", ");
@@ -4021,7 +4041,17 @@
       if (writersRow) writersRow.style.display = "none";
       if (writersEl) writersEl.textContent = "—";
     }
-    if (attr && attr.maker && (attr.maker.username || attr.maker.id)) {
+    const unisonSubmitterName = attr && attr.submitter_name || attr && attr.maker && (attr.maker.username || attr.maker.id) || "";
+    const unisonSubmitterUrl = attr && attr.submitter_url || attr && attr.maker && attr.maker.url || "";
+    if (provider === "unison" && unisonSubmitterName) {
+      if (makerRow) makerRow.style.display = "";
+      if (makerEl) {
+        const uname = formatCreditUsername(unisonSubmitterName);
+        const u = attr && attr.maker || {};
+        const url = unisonSubmitterUrl || (u.id ? "https://unison.betterlyrics.org/curator/" + encodeURIComponent(u.id) : "https://unison.betterlyrics.org");
+        makerEl.innerHTML = `submitted by <a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+      }
+    } else if (attr && attr.maker && (attr.maker.username || attr.maker.id)) {
       if (makerRow) makerRow.style.display = "";
       if (makerEl) {
         const u = attr.maker;
@@ -4046,7 +4076,7 @@
       if (uploaderEl) uploaderEl.textContent = "—";
     }
     const emptyHint = document.getElementById("sp-credits-empty-hint");
-    const hasDetails = attr && Array.isArray(attr.songwriters) && attr.songwriters.length > 0 || attr && attr.maker && (attr.maker.username || attr.maker.id) || attr && attr.uploader && (attr.uploader.username || attr.uploader.id);
+    const hasDetails = attr && Array.isArray(attr.songwriters) && attr.songwriters.length > 0 || provider === "unison" && Boolean(unisonSubmitterName) || attr && attr.maker && (attr.maker.username || attr.maker.id) || attr && attr.uploader && (attr.uploader.username || attr.uploader.id);
     if (emptyHint) {
       emptyHint.style.display = hasDetails ? "none" : "";
     }
@@ -4131,6 +4161,35 @@
       descSpan.className = "lyrics-credit-desc";
       descSpan.textContent = "Lyrics provided by Spotify";
       rowEl.appendChild(descSpan);
+    } else if (provider === "unison") {
+      const unisonSongUrl = attrObj.url && String(attrObj.url).trim() || "https://unison.betterlyrics.org";
+      const provSpan = document.createElement("span");
+      provSpan.className = "lyrics-credit-provider";
+      provSpan.innerHTML = `<a class="lyrics-credit-link" href="${escapeHtml(unisonSongUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Lyrics from Unison</a>`;
+      rowEl.appendChild(provSpan);
+      const subName = attrObj.submitter_name || maker && (maker.username || maker.id) || "";
+      const subUrl = attrObj.submitter_url || maker && maker.url || (maker && maker.id ? "https://unison.betterlyrics.org/curator/" + encodeURIComponent(maker.id) : "https://unison.betterlyrics.org");
+      if (subName) {
+        const dot = document.createElement("span");
+        dot.className = "lyrics-credit-dot";
+        dot.textContent = "·";
+        rowEl.appendChild(dot);
+        const subItem = document.createElement("span");
+        subItem.className = "lyrics-credit-item";
+        const uname = formatCreditUsername(subName);
+        subItem.innerHTML = `submitted by <a class="lyrics-credit-link" href="${escapeHtml(subUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker && maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+        rowEl.appendChild(subItem);
+      }
+    } else if (provider === "binilyrics" || provider === "better_lyrics" || provider === "better_lyrics_portato") {
+      const provSpan = document.createElement("span");
+      provSpan.className = "lyrics-credit-provider";
+      const linkUrl = attrObj.url && String(attrObj.url).trim() || "";
+      if (linkUrl) {
+        provSpan.innerHTML = `<a class="lyrics-credit-link" href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">${escapeHtml(providerLabel)}</a>`;
+      } else {
+        provSpan.textContent = providerLabel;
+      }
+      rowEl.appendChild(provSpan);
     } else if (provider === "lrclib") {
       const provSpan = document.createElement("span");
       provSpan.className = "lyrics-credit-provider";
@@ -4242,6 +4301,15 @@
     } else if (provider === "qq_music") {
       const qUrl = attrObj.url || "https://y.qq.com";
       html += `<a class="hud-attr-link" href="${escapeHtml(qUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">QQ Music QRC</span></a>`;
+    } else if (provider === "binilyrics") {
+      const bUrl = attrObj.url || "https://lyricsplus.binimum.org";
+      html += `<a class="hud-attr-link" href="${escapeHtml(bUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">BiniLyrics</span></a>`;
+    } else if (provider === "better_lyrics") {
+      const blUrl = attrObj.url || "https://betterlyrics.org";
+      html += `<a class="hud-attr-link" href="${escapeHtml(blUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Better Lyrics</span></a>`;
+    } else if (provider === "better_lyrics_portato") {
+      const bpUrl = attrObj.url || "https://betterlyrics.org";
+      html += `<a class="hud-attr-link" href="${escapeHtml(bpUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Better Lyrics Portato</span></a>`;
     } else if (provider === "lrclib") {
       html += `<a class="hud-attr-link" href="https://lrclib.net" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">LRCLIB</span></a>`;
     } else if (provider === "local") {
@@ -4681,8 +4749,18 @@
   });
   var providerPrefsState = {
     providers: [],
-    order: ["spicy", "unison", "amll", "musixmatch", "netease_yrc", "qq_qrc", "lrclib"],
-    enabled: { spicy: true, unison: true, amll: true, musixmatch: true, netease_yrc: true, qq_qrc: false, lrclib: true },
+    order: ["spicy", "binilyrics", "better_lyrics", "unison", "better_lyrics_portato", "amll", "netease_yrc", "qq_qrc", "lrclib"],
+    enabled: {
+      spicy: true,
+      binilyrics: true,
+      better_lyrics: true,
+      unison: true,
+      better_lyrics_portato: true,
+      amll: true,
+      netease_yrc: true,
+      qq_qrc: false,
+      lrclib: true
+    },
     preferred: ""
   };
   var providerPrefsWired = false;
