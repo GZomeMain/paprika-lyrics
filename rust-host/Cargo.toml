@@ -1,0 +1,33 @@
+[package]
+name = "paprika-host"
+version = "0.1.0"
+edition = "2021"
+description = "Rust desktop host vertical slice for Paprika Lyrics (wry + tao + windows-rs)"
+
+[dependencies]
+tao = "0.33"
+wry = "0.51"
+tray-icon = "0.21"
+muda = "0.17"
+global-hotkey = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.61", features = [
+    "Foundation",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
