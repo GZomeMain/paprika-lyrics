@@ -2,7 +2,7 @@
 name = "paprika-host"
 version = "0.1.0"
 edition = "2021"
-description = "Rust desktop host vertical slice for Paprika Lyrics (wry + tao + windows-rs)"
+description = "Rust desktop host for Paprika Lyrics (wry + tao + windows-rs)"
 
 [dependencies]
 tao = "0.33"
@@ -13,9 +13,14 @@ global-hotkey = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+roxmltree = "0.20"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "json"] }
+regex = "1"
+unicode-normalization = "0.1"
 windows = { version = "0.61", features = [
     "Foundation",
     "Media_Control",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

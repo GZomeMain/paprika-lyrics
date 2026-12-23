@@ -267,6 +267,130 @@ impl UserStateStore {
         self.dirty = true;
     }
 
+    pub fn get_mini_size(&self) -> (i32, i32) {
+        let mini = self.data.get("window").and_then(|w| w.get("mini"));
+        let w = mini.and_then(|m| m.get("width")).and_then(|v| v.as_i64()).unwrap_or(420) as i32;
+        let h = mini.and_then(|m| m.get("height")).and_then(|v| v.as_i64()).unwrap_or(130) as i32;
+        (w.max(200), h.max(80))
+    }
+
+    // ---- TTML Library index & bindings ----
+    fn ensure_ttml_mut(&mut self) -> &mut Map<String, Value> {
+        let ttml = self.ensure_obj_mut("ttml");
+        if !ttml.get("files").map(|v| v.is_object()).unwrap_or(false) {
+            ttml.insert("files".to_string(), json!({}));
+        }
+        if !ttml.get("bindings").map(|v| v.is_object()).unwrap_or(false) {
+            ttml.insert("bindings".to_string(), json!({}));
+        }
+        ttml
+    }
+
+    pub fn get_ttml_files(&self) -> Map<String, Value> {
+        self.data
+            .get("ttml")
+            .and_then(|t| t.get("files"))
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_ttml_files(&mut self, files: Map<String, Value>) {
+        let ttml = self.ensure_ttml_mut();
+        ttml.insert("files".to_string(), Value::Object(files));
+        self.dirty = true;
+    }
+
+    pub fn get_ttml_bindings(&self) -> Map<String, Value> {
+        self.data
+            .get("ttml")
+            .and_then(|t| t.get("bindings"))
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_ttml_binding(&mut self, key: &str, file: &str, enabled: bool) {
+        let ttml = self.ensure_ttml_mut();
+        let bindings = ttml
+            .get_mut("bindings")
+            .and_then(|v| v.as_object_mut())
+            .expect("bindings map");
+        bindings.insert(key.to_string(), json!({ "file": file, "enabled": enabled }));
+        self.dirty = true;
+    }
+
+    pub fn drop_ttml_binding(&mut self, key: &str) {
+        let ttml = self.ensure_ttml_mut();
+        if let Some(bindings) = ttml.get_mut("bindings").and_then(|v| v.as_object_mut()) {
+            if bindings.remove(key).is_some() {
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub fn prune_ttml_bindings(&mut self, valid_files: &std::collections::HashSet<String>) {
+        let mut changed = false;
+        let ttml = self.ensure_ttml_mut();
+        if let Some(bindings) = ttml.get_mut("bindings").and_then(|v| v.as_object_mut()) {
+            let stale: Vec<String> = bindings
+                .iter()
+                .filter_map(|(k, v)| {
+                    let f = v.get("file").and_then(|x| x.as_str()).unwrap_or("");
+                    if !f.is_empty() && !valid_files.contains(f) {
+                        Some(k.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for k in stale {
+                bindings.remove(&k);
+                changed = true;
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    // ---- Provider prefs & Spicy key ----
+    pub fn get_spicy_api_key(&self) -> String {
+        self.data
+            .get("settings")
+            .and_then(|s| s.get("spicy_api_key"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("SPICY_API_KEY").ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_spicy_api_key(&mut self, key: &str) {
+        let settings = self.ensure_obj_mut("settings");
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            settings.remove("spicy_api_key");
+        } else {
+            settings.insert("spicy_api_key".to_string(), json!(trimmed));
+        }
+        self.dirty = true;
+    }
+
+    pub fn get_provider_prefs(&self) -> Value {
+        self.data
+            .get("settings")
+            .and_then(|s| s.get("provider_prefs"))
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+
+    pub fn set_provider_prefs(&mut self, prefs: Value) {
+        let settings = self.ensure_obj_mut("settings");
+        settings.insert("provider_prefs".to_string(), prefs);
+        self.dirty = true;
+    }
+
     // ---- Profiles ----
     pub fn get_profiles(&self) -> Value {
         self.data

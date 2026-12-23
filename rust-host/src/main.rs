@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
 mod ipc;
+mod lyrics;
 mod media;
+mod providers;
 mod storage;
 mod win;
 
@@ -9,37 +11,57 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use global_hotkey::GlobalHotKeyEvent;
 use muda::MenuEvent;
-use serde_json::json;
-use tao::dpi::LogicalSize;
+use serde_json::{json, Value};
+use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Fullscreen, WindowBuilder};
-use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
+use tokio::task::JoinHandle;
+use wry::http::{
+    header::{CACHE_CONTROL, CONTENT_TYPE},
+    Response, StatusCode,
+};
 use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 use crate::ipc::{
-    dispatch_rpc, js_adjust_latency, js_apply_track_bundle, js_open_settings,
-    js_set_always_on_top, js_set_click_through, js_set_hover_fade_inside,
-    js_set_playback_state, js_set_track_duration, js_sync_playhead, js_resolve, HostAction,
-    RpcRequest, RuntimeView, PYWEBVIEW_SHIM_SCRIPT,
+    dispatch_rpc, js_adjust_latency, js_apply_track_bundle, js_open_settings, js_resolve,
+    js_set_always_on_top, js_set_click_through, js_set_cover_art, js_set_hover_fade_inside,
+    js_set_mini_mode, js_set_playback_state, js_set_track_duration, js_show_loading,
+    js_sync_playhead, DispatchCtx, HostAction, RpcRequest, RuntimeView, PYWEBVIEW_SHIM_SCRIPT,
 };
-use crate::media::smtc::{SmtcCommand, SmtcEvent, SmtcService};
+use crate::lyrics::ttml_library::TtmlLibrary;
+use crate::lyrics::{extract_clean_metadata, track_cache_key, LyricLine};
+use crate::media::smtc::{SmtcCommand, SmtcEvent, SmtcService, SmtcSnapshot};
 use crate::media::timeline::PositionClock;
+use crate::providers::cache::{resolve_lyrics_cache_path, LyricsCache};
+use crate::providers::{LyricResult, ProviderPipeline, ProviderPrefs, TrackQuery};
 use crate::storage::{app_data_fallback_dir, resolve_user_state_path, UserStateStore};
 use crate::win::hotkeys::{HotkeyAction, HotkeyBindings, HotkeyController};
 use crate::win::tray::{TrayAction, TrayController};
 use crate::win::window as win32_win;
 
+type CoverBuffer = Arc<RwLock<Option<(String, Vec<u8>)>>>;
+
 #[derive(Debug)]
 enum AppEvent {
     IpcMessage(String),
     Smtc(SmtcEvent),
+    LyricsLoaded {
+        gen: u64,
+        track_key: String,
+        title: String,
+        artist: String,
+        source_app_id: String,
+        playing: bool,
+        result: Option<LyricResult>,
+        provider_chain: Vec<String>,
+    },
     Hotkey(u32),
     TrayMenu(muda::MenuId),
     HoverTick,
@@ -97,10 +119,32 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn serve_ui_asset(ui_dir: &Path, uri_path: &str) -> Response<Cow<'static, [u8]>> {
+fn serve_ui_asset(
+    ui_dir: &Path,
+    cover_buf: &CoverBuffer,
+    uri_path: &str,
+) -> Response<Cow<'static, [u8]>> {
     let trimmed = uri_path.trim_start_matches('/');
-    let rel = if trimmed.is_empty() { "index.html" } else { trimmed };
+    if trimmed == "cover" {
+        if let Ok(guard) = cover_buf.read() {
+            if let Some((ref mime, ref bytes)) = *guard {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, mime.clone())
+                    .header(CACHE_CONTROL, "no-store")
+                    .body(Cow::Owned(bytes.clone()))
+                    .unwrap();
+            }
+        }
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(CACHE_CONTROL, "no-store")
+            .header(CONTENT_TYPE, "text/plain")
+            .body(Cow::Borrowed(b"No cover" as &[u8]))
+            .unwrap();
+    }
 
+    let rel = if trimmed.is_empty() { "index.html" } else { trimmed };
     let mut clean = PathBuf::new();
     for comp in Path::new(rel).components() {
         match comp {
@@ -137,14 +181,52 @@ fn open_url_in_browser(url: &str) {
         .spawn();
 }
 
+fn apply_anchored_resize(
+    window: &tao::window::Window,
+    new_w: i32,
+    new_h: i32,
+    anchor: &str,
+) {
+    if new_w <= 0 || new_h <= 0 {
+        return;
+    }
+    let scale = window.scale_factor();
+    let old_size = window.inner_size().to_logical::<f64>(scale);
+    let old_pos = window
+        .outer_position()
+        .map(|p| p.to_logical::<f64>(scale))
+        .unwrap_or(LogicalPosition::new(0.0, 0.0));
+    let dw = new_w as f64 - old_size.width;
+    let dh = new_h as f64 - old_size.height;
+
+    let (dx, dy) = match anchor.to_ascii_lowercase().as_str() {
+        "n" => (0.0, -dh),
+        "w" => (-dw, 0.0),
+        "nw" => (-dw, -dh),
+        "ne" => (0.0, -dh),
+        "sw" => (-dw, 0.0),
+        "center" => (-dw / 2.0, -dh / 2.0),
+        _ => (0.0, 0.0),
+    };
+
+    window.set_inner_size(LogicalSize::new(new_w as f64, new_h as f64));
+    if dx.abs() > 0.5 || dy.abs() > 0.5 {
+        window.set_outer_position(LogicalPosition::new(old_pos.x + dx, old_pos.y + dy));
+    }
+}
+
 fn main() {
     let data_dir = resolve_repo_data_dir();
     let state_path = resolve_user_state_path(&data_dir);
     let mut store = UserStateStore::load(state_path);
+    let lyrics_cache = Arc::new(Mutex::new(LyricsCache::load(resolve_lyrics_cache_path(&data_dir))));
+    let mut ttml_lib = TtmlLibrary::new(data_dir.join("ttml"));
+    let pipeline = ProviderPipeline::new(data_dir.clone());
     let ui_dir = resolve_ui_dir();
     let webview_data_dir = app_data_fallback_dir().join("WebView2");
+    let cover_buf: CoverBuffer = Arc::new(RwLock::new(None));
 
-    let (init_w, init_h) = store.get_window_size().unwrap_or((860, 540));
+    let (mut normal_w, mut normal_h) = store.get_window_size().unwrap_or((860, 540));
 
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -154,7 +236,7 @@ fn main() {
         .with_decorations(false)
         .with_transparent(true)
         .with_always_on_top(true)
-        .with_inner_size(LogicalSize::new(init_w as f64, init_h as f64))
+        .with_inner_size(LogicalSize::new(normal_w as f64, normal_h as f64))
         .build(&event_loop)
         .expect("create tao window");
 
@@ -163,6 +245,7 @@ fn main() {
 
     let mut web_context = WebContext::new(Some(webview_data_dir));
     let ui_dir_for_proto = ui_dir.clone();
+    let cover_for_proto = cover_buf.clone();
     let ipc_proxy = proxy.clone();
 
     let webview = WebViewBuilder::with_web_context(&mut web_context)
@@ -171,7 +254,7 @@ fn main() {
         .with_https_scheme(true)
         .with_custom_protocol("paprika".into(), move |_id, request| {
             let path = request.uri().path();
-            serve_ui_asset(&ui_dir_for_proto, path)
+            serve_ui_asset(&ui_dir_for_proto, &cover_for_proto, path)
         })
         .with_initialization_script(PYWEBVIEW_SHIM_SCRIPT)
         .with_ipc_handler(move |req| {
@@ -200,6 +283,7 @@ fn main() {
     let mut mini_mode = false;
     let mut fullscreen = false;
     let mut visible = true;
+    let mut locked_source: Option<String> = None;
 
     let tray = TrayController::new(
         hk_bindings.click_through_bound,
@@ -222,12 +306,11 @@ fn main() {
         let _ = tray_proxy.send_event(AppEvent::TrayMenu(ev.id));
     }));
 
-    // 2-worker Tokio runtime for background hover-fade polling and async tasks
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("paprika-tokio")
-        .enable_time()
+        .enable_all()
         .build()
         .expect("create tokio runtime");
 
@@ -254,11 +337,172 @@ fn main() {
     let mut clock = PositionClock::new();
     let start_instant = Instant::now();
     let mut loaded_track_sig = String::new();
+    let mut last_snapshot: Option<SmtcSnapshot> = None;
     let mut last_playing = false;
+    let mut request_gen: u64 = 0;
+    let mut fetch_task: Option<JoinHandle<()>> = None;
 
     let mut hotkeys_opt = hotkeys;
     let mut tray_opt = tray;
     let mut rt_opt = Some(rt);
+
+    let trigger_lyrics_load = |snap: &SmtcSnapshot,
+                               gen: u64,
+                               fetch_task: &mut Option<JoinHandle<()>>,
+                               ttml_lib: &mut TtmlLibrary,
+                               store: &mut UserStateStore,
+                               lyrics_cache: &Arc<Mutex<LyricsCache>>,
+                               pipeline: &ProviderPipeline,
+                               locked_source: &Option<String>,
+                               rt: &tokio::runtime::Runtime,
+                               proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+                               webview: &wry::WebView| {
+        if let Some(old) = fetch_task.take() {
+            old.abort();
+        }
+        let (clean_title, primary_artist, _) = extract_clean_metadata(&snap.title, &snap.artist);
+        let album_opt = if snap.album.trim().is_empty() {
+            None
+        } else {
+            Some(snap.album.as_str())
+        };
+        let key = track_cache_key(&clean_title, &primary_artist, snap.duration_ms, album_opt);
+        let _ = webview.evaluate_script(&js_show_loading(&snap.title, &snap.artist));
+
+        // 1. Check local TTML library first
+        if locked_source.is_none() {
+            if let Some(local) =
+                ttml_lib.lookup(store, &snap.title, &snap.artist, album_opt, snap.duration_ms)
+            {
+                if local.kind != "off" && !local.lines.is_empty() {
+                    let res = LyricResult {
+                        syllables: crate::lyrics::count_syllables(&local.lines),
+                        timing: "Syllable".to_string(),
+                        lines: local.lines,
+                        source: format!("Local TTML ({})", local.name),
+                        provider_id: "local_ttml".to_string(),
+                        attribution: json!({
+                            "provider": "local_ttml",
+                            "provider_label": "Local TTML",
+                            "raw_source": local.file
+                        }),
+                        track_id: None,
+                        extra_diag: json!({ "kind": local.kind }),
+                    };
+                    let _ = proxy.send_event(AppEvent::LyricsLoaded {
+                        gen,
+                        track_key: key,
+                        title: snap.title.clone(),
+                        artist: snap.artist.clone(),
+                        source_app_id: snap.source_app_id.clone(),
+                        playing: snap.playing,
+                        result: Some(res),
+                        provider_chain: vec![format!("local_ttml:{}", local.kind)],
+                    });
+                    return;
+                }
+            }
+        }
+
+        // 2. Check disposable lyrics_cache.json
+        let cached_entry = lyrics_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.get_lyrics(&key));
+        if locked_source.is_none() {
+            if let Some(ref entry) = cached_entry {
+                if let Some(lines_val) = entry.get("lines") {
+                    if let Ok(lines) = serde_json::from_value::<Vec<LyricLine>>(lines_val.clone()) {
+                        if !lines.is_empty() {
+                            let src = entry
+                                .get("source")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Cache")
+                                .to_string();
+                            let pid = entry
+                                .get("provider_id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("cache")
+                                .to_string();
+                            let timing = entry
+                                .get("timing")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Line")
+                                .to_string();
+                            let syls = entry
+                                .get("syllables")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as usize;
+                            let attr = entry
+                                .get("attribution")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}));
+                            let res = LyricResult {
+                                lines,
+                                source: src,
+                                provider_id: pid,
+                                timing,
+                                syllables: syls,
+                                attribution: attr,
+                                track_id: None,
+                                extra_diag: json!({ "cache": "hit" }),
+                            };
+                            let _ = proxy.send_event(AppEvent::LyricsLoaded {
+                                gen,
+                                track_key: key,
+                                title: snap.title.clone(),
+                                artist: snap.artist.clone(),
+                                source_app_id: snap.source_app_id.clone(),
+                                playing: snap.playing,
+                                result: Some(res),
+                                provider_chain: vec!["cache:hit".to_string()],
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fan out online providers asynchronously on Tokio
+        let query = TrackQuery {
+            title: snap.title.clone(),
+            artist: snap.artist.clone(),
+            clean_title,
+            primary_artist,
+            album: album_opt.map(str::to_string),
+            duration_ms: snap.duration_ms,
+            spotify_track_id: None,
+            isrc: None,
+            cache_key: key.clone(),
+        };
+        let prefs = ProviderPrefs::normalize(&store.get_provider_prefs());
+        let api_key = store.get_spicy_api_key();
+        let locked = locked_source.clone();
+        let pipe = pipeline.clone();
+        let lcache = lyrics_cache.clone();
+        let p = proxy.clone();
+        let title = snap.title.clone();
+        let artist = snap.artist.clone();
+        let source_app_id = snap.source_app_id.clone();
+        let playing = snap.playing;
+
+        *fetch_task = Some(rt.spawn(async move {
+            let (result, provider_chain) = pipe
+                .fetch(query, prefs, api_key, cached_entry, locked, lcache)
+                .await;
+            let _ = p.send_event(AppEvent::LyricsLoaded {
+                gen,
+                track_key: key,
+                title,
+                artist,
+                source_app_id,
+                playing,
+                result,
+                provider_chain,
+            });
+        }));
+    };
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -269,6 +513,9 @@ fn main() {
                 ..
             } => {
                 shutdown_flag.store(true, Ordering::SeqCst);
+                if let Some(t) = fetch_task.take() {
+                    t.abort();
+                }
                 if let Some(mut s) = smtc.take() {
                     s.shutdown();
                 }
@@ -278,6 +525,9 @@ fn main() {
                 hotkeys_opt.take();
                 tray_opt.take();
                 let _ = store.flush_sync_log();
+                if let Ok(mut c) = lyrics_cache.lock() {
+                    let _ = c.flush();
+                }
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(AppEvent::IpcMessage(raw)) => {
@@ -288,20 +538,32 @@ fn main() {
                     .as_ref()
                     .map(|h| &h.bindings)
                     .unwrap_or(&hk_bindings);
+                let locked_snap = locked_source.clone();
                 let view = RuntimeView {
                     always_on_top,
                     click_through,
                     mini_mode,
                     fullscreen,
                     visible,
+                    locked_source: locked_snap.as_deref(),
                     bindings: bindings_ref,
                 };
-                let outcome = dispatch_rpc(&req, &mut store, &view);
+                let mut ctx = DispatchCtx {
+                    store: &mut store,
+                    ttml_lib: &mut ttml_lib,
+                    lyrics_cache: &lyrics_cache,
+                    locked_source: &mut locked_source,
+                    view: &view,
+                };
+                let outcome = dispatch_rpc(&req, &mut ctx);
                 for action in outcome.actions {
                     match action {
                         HostAction::Minimize => window.set_minimized(true),
                         HostAction::Close => {
                             shutdown_flag.store(true, Ordering::SeqCst);
+                            if let Some(t) = fetch_task.take() {
+                                t.abort();
+                            }
                             if let Some(mut s) = smtc.take() {
                                 s.shutdown();
                             }
@@ -311,6 +573,9 @@ fn main() {
                             hotkeys_opt.take();
                             tray_opt.take();
                             let _ = store.flush_sync_log();
+                            if let Ok(mut c) = lyrics_cache.lock() {
+                                let _ = c.flush();
+                            }
                             *control_flow = ControlFlow::Exit;
                         }
                         HostAction::BeginDrag => win32_win::begin_drag(hwnd),
@@ -332,6 +597,13 @@ fn main() {
                         }
                         HostAction::SetMiniMode(on) => {
                             mini_mode = on;
+                            if on {
+                                let (mw, mh) = store.get_mini_size();
+                                window.set_inner_size(LogicalSize::new(mw as f64, mh as f64));
+                            } else {
+                                window.set_inner_size(LogicalSize::new(normal_w as f64, normal_h as f64));
+                            }
+                            let _ = webview.evaluate_script(&js_set_mini_mode(on));
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
                             }
@@ -387,10 +659,17 @@ fn main() {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
                             }
                         }
-                        HostAction::SaveWindowSize(_, _) => {}
-                        HostAction::ResizeWindow(w, h, _) => {
-                            if w > 0 && h > 0 {
-                                window.set_inner_size(LogicalSize::new(w as f64, h as f64));
+                        HostAction::SaveWindowSize(w, h) => {
+                            if w > 0 && h > 0 && !mini_mode {
+                                normal_w = w;
+                                normal_h = h;
+                            }
+                        }
+                        HostAction::ResizeWindow(w, h, anchor) => {
+                            apply_anchored_resize(&window, w, h, &anchor);
+                            if w > 0 && h > 0 && !mini_mode {
+                                normal_w = w;
+                                normal_h = h;
                             }
                         }
                         HostAction::OpenExternalUrl(url) => open_url_in_browser(&url),
@@ -415,8 +694,23 @@ fn main() {
                                 s.send(SmtcCommand::SeekPositionMs(ms));
                             }
                         }
-                        HostAction::AdjustLatency(delta) => {
-                            let _ = webview.evaluate_script(&js_adjust_latency(delta));
+                        HostAction::ReloadLyrics => {
+                            if let (Some(ref snap), Some(ref rt)) = (&last_snapshot, &rt_opt) {
+                                request_gen += 1;
+                                trigger_lyrics_load(
+                                    snap,
+                                    request_gen,
+                                    &mut fetch_task,
+                                    &mut ttml_lib,
+                                    &mut store,
+                                    &lyrics_cache,
+                                    &pipeline,
+                                    &locked_source,
+                                    rt,
+                                    &proxy,
+                                    &webview,
+                                );
+                            }
                         }
                     }
                 }
@@ -424,10 +718,21 @@ fn main() {
                 let _ = webview.evaluate_script(&script);
             }
             Event::UserEvent(AppEvent::Smtc(ev)) => match ev {
+                SmtcEvent::SeekFailed => {
+                    clock.cancel_seek();
+                }
                 SmtcEvent::Cleared => {
                     if !loaded_track_sig.is_empty() {
                         loaded_track_sig.clear();
+                        last_snapshot = None;
+                        if let Some(t) = fetch_task.take() {
+                            t.abort();
+                        }
                         clock.reset();
+                        if let Ok(mut g) = cover_buf.write() {
+                            *g = None;
+                        }
+                        let _ = webview.evaluate_script(&js_set_cover_art(None, false));
                         let _ = webview.evaluate_script(&js_set_playback_state(false));
                     }
                 }
@@ -436,9 +741,23 @@ fn main() {
                     let sig = format!("{}|{}|{}", snap.title, snap.artist, snap.album);
                     let raw_ms = if snap.published { snap.position_ms } else { None };
                     if sig != loaded_track_sig {
-                        loaded_track_sig = sig.clone();
+                        loaded_track_sig = sig;
+                        last_snapshot = Some(snap.clone());
                         clock.reset();
-                        let reading = clock.observe(
+                        request_gen += 1;
+                        let gen = request_gen;
+
+                        if let Ok(mut g) = cover_buf.write() {
+                            *g = snap.cover.clone();
+                        }
+                        if snap.cover.is_some() {
+                            let url = format!("https://paprika.localhost/cover?v={gen}");
+                            let _ = webview.evaluate_script(&js_set_cover_art(Some(&url), false));
+                        } else {
+                            let _ = webview.evaluate_script(&js_set_cover_art(None, false));
+                        }
+                        let _ = webview.evaluate_script(&js_set_track_duration(snap.duration_ms));
+                        clock.observe(
                             raw_ms,
                             now,
                             snap.playing,
@@ -447,25 +766,27 @@ fn main() {
                             snap.sample_age_ms,
                             0.0,
                         );
-                        let saved_offset = store.get_latency(&sig).unwrap_or(0);
-                        let bundle = json!({
-                            "lines": [],
-                            "title": snap.title,
-                            "artist": snap.artist,
-                            "source": "None",
-                            "elapsedMs": reading.position_ms.unwrap_or(0.0),
-                            "trackKey": sig,
-                            "savedOffset": saved_offset,
-                            "beatPlan": serde_json::Value::Null,
-                            "offsetIsDefault": store.get_latency(&sig).is_none(),
-                            "attribution": {},
-                            "diagnostics": { "source_app_id": snap.source_app_id },
-                            "playing": snap.playing
-                        });
-                        let _ = webview.evaluate_script(&js_apply_track_bundle(&bundle));
-                        let _ = webview.evaluate_script(&js_set_track_duration(snap.duration_ms));
                         last_playing = snap.playing;
+                        if let Some(ref rt) = rt_opt {
+                            trigger_lyrics_load(
+                                &snap,
+                                gen,
+                                &mut fetch_task,
+                                &mut ttml_lib,
+                                &mut store,
+                                &lyrics_cache,
+                                &pipeline,
+                                &locked_source,
+                                rt,
+                                &proxy,
+                                &webview,
+                            );
+                        }
                     } else {
+                        last_snapshot = Some(snap.clone());
+                        if !snap.published {
+                            clock.note_playing(snap.playing, now);
+                        }
                         let reading = clock.observe(
                             raw_ms,
                             now,
@@ -492,6 +813,61 @@ fn main() {
                     }
                 }
             },
+            Event::UserEvent(AppEvent::LyricsLoaded {
+                gen,
+                track_key,
+                title,
+                artist,
+                source_app_id,
+                playing,
+                result,
+                provider_chain,
+            }) => {
+                if gen != request_gen {
+                    return;
+                }
+                let now = start_instant.elapsed().as_secs_f64();
+                let elapsed = clock.position_now(now).unwrap_or(0.0);
+                let stored_offset = store.get_latency(&track_key);
+                let saved_offset = stored_offset.unwrap_or(0);
+                let (lines, source, attribution, diag) = match result {
+                    Some(hit) => (
+                        serde_json::to_value(&hit.lines).unwrap_or_else(|_| json!([])),
+                        hit.source,
+                        hit.attribution,
+                        json!({
+                            "provider_id": hit.provider_id,
+                            "track_id": hit.track_id,
+                            "source_app_id": source_app_id,
+                            "timing": hit.timing,
+                            "syllables": hit.syllables,
+                            "provider_chain": provider_chain,
+                            "extra": hit.extra_diag
+                        }),
+                    ),
+                    None => (
+                        json!([]),
+                        "None".to_string(),
+                        json!({}),
+                        json!({ "source_app_id": source_app_id, "provider_chain": provider_chain }),
+                    ),
+                };
+                let bundle = json!({
+                    "lines": lines,
+                    "title": title,
+                    "artist": artist,
+                    "source": source,
+                    "elapsedMs": elapsed,
+                    "trackKey": track_key,
+                    "savedOffset": saved_offset,
+                    "beatPlan": Value::Null,
+                    "offsetIsDefault": stored_offset.is_none(),
+                    "attribution": attribution,
+                    "diagnostics": diag,
+                    "playing": playing
+                });
+                let _ = webview.evaluate_script(&js_apply_track_bundle(&bundle));
+            }
             Event::UserEvent(AppEvent::Hotkey(id)) => {
                 if let Some(action) = hotkeys_opt.as_ref().and_then(|h| h.map_id(id)) {
                     match action {
@@ -536,6 +912,13 @@ fn main() {
                         }
                         TrayAction::ToggleMini => {
                             mini_mode = !mini_mode;
+                            if mini_mode {
+                                let (mw, mh) = store.get_mini_size();
+                                window.set_inner_size(LogicalSize::new(mw as f64, mh as f64));
+                            } else {
+                                window.set_inner_size(LogicalSize::new(normal_w as f64, normal_h as f64));
+                            }
+                            let _ = webview.evaluate_script(&js_set_mini_mode(mini_mode));
                         }
                         TrayAction::ToggleOnTop => {
                             always_on_top = !always_on_top;
@@ -549,6 +932,9 @@ fn main() {
                         }
                         TrayAction::Quit => {
                             shutdown_flag.store(true, Ordering::SeqCst);
+                            if let Some(t) = fetch_task.take() {
+                                t.abort();
+                            }
                             if let Some(mut s) = smtc.take() {
                                 s.shutdown();
                             }
@@ -558,6 +944,9 @@ fn main() {
                             hotkeys_opt.take();
                             tray_opt.take();
                             let _ = store.flush_sync_log();
+                            if let Ok(mut c) = lyrics_cache.lock() {
+                                let _ = c.flush();
+                            }
                             *control_flow = ControlFlow::Exit;
                         }
                     }

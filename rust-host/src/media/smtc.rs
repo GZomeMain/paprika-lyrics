@@ -18,7 +18,10 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
     PlaybackInfoChangedEventArgs, TimelinePropertiesChangedEventArgs,
 };
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+const MAX_COVER_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SmtcSnapshot {
@@ -32,12 +35,14 @@ pub struct SmtcSnapshot {
     pub sample_age_ms: Option<f64>,
     pub rate: Option<f64>,
     pub published: bool,
+    pub cover: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
 pub enum SmtcEvent {
     Snapshot(SmtcSnapshot),
     Cleared,
+    SeekFailed,
 }
 
 #[derive(Debug, Clone)]
@@ -142,23 +147,65 @@ fn attach_session_handlers(
     })
 }
 
-fn read_snapshot(session: &GlobalSystemMediaTransportControlsSession) -> Option<SmtcSnapshot> {
+fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn read_thumbnail_bytes(thumb_ref: &IRandomAccessStreamReference) -> Option<(String, Vec<u8>)> {
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()? as usize;
+    if size == 0 || size > MAX_COVER_BYTES {
+        return None;
+    }
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()? as usize;
+    if loaded == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; loaded];
+    reader.ReadBytes(&mut buf).ok()?;
+    let mime = sniff_image_mime(&buf).to_string();
+    Some((mime, buf))
+}
+
+fn read_snapshot(
+    session: &GlobalSystemMediaTransportControlsSession,
+    fetch_cover: bool,
+) -> Option<SmtcSnapshot> {
     let source_app_id = session
         .SourceAppUserModelId()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
 
-    let (title, artist, album) = match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
-        Ok(props) => (
-            props.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
-            props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
-            props
-                .AlbumTitle()
-                .map(|s| s.to_string_lossy())
-                .unwrap_or_default(),
-        ),
-        Err(_) => (String::new(), String::new(), String::new()),
-    };
+    let (title, artist, album, cover) =
+        match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
+            Ok(props) => {
+                let c = if fetch_cover {
+                    props.Thumbnail().ok().and_then(|t| read_thumbnail_bytes(&t))
+                } else {
+                    None
+                };
+                (
+                    props.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                    props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                    props
+                        .AlbumTitle()
+                        .map(|s| s.to_string_lossy())
+                        .unwrap_or_default(),
+                    c,
+                )
+            }
+            Err(_) => (String::new(), String::new(), String::new(), None),
+        };
 
     let (playing, rate) = match session.GetPlaybackInfo() {
         Ok(info) => {
@@ -211,6 +258,7 @@ fn read_snapshot(session: &GlobalSystemMediaTransportControlsSession) -> Option<
         sample_age_ms,
         rate,
         published,
+        cover,
     })
 }
 
@@ -290,6 +338,7 @@ where
     let mut active_tokens: Option<SessionTokens> = None;
     let mut current_session: Option<GlobalSystemMediaTransportControlsSession> = None;
     let mut current_aumid = String::new();
+    let mut last_track_sig = String::new();
     let mut last_poll = Instant::now() - Duration::from_secs(10);
 
     let refresh_session =
@@ -349,7 +398,15 @@ where
                 Ok(SmtcCommand::SeekPositionMs(ms)) => {
                     if let Some(ref s) = current_session {
                         let ticks = ms.max(0).saturating_mul(10_000);
-                        let _ = s.TryChangePlaybackPositionAsync(ticks);
+                        let ok = s
+                            .TryChangePlaybackPositionAsync(ticks)
+                            .and_then(|op| op.get())
+                            .unwrap_or(false);
+                        if !ok {
+                            on_event(SmtcEvent::SeekFailed);
+                        }
+                    } else {
+                        on_event(SmtcEvent::SeekFailed);
                     }
                     woke = true;
                 }
@@ -377,9 +434,28 @@ where
                 &mut current_session,
                 &mut current_aumid,
             );
-            match current_session.as_ref().and_then(read_snapshot) {
-                Some(snap) => on_event(SmtcEvent::Snapshot(snap)),
-                None => on_event(SmtcEvent::Cleared),
+            match current_session.as_ref().and_then(|s| read_snapshot(s, false)) {
+                Some(mut snap) => {
+                    let sig = format!("{}|{}|{}", snap.title, snap.artist, snap.album);
+                    if sig != last_track_sig {
+                        last_track_sig = sig;
+                        if let Some(ref sess) = current_session {
+                            if let Ok(props) =
+                                sess.TryGetMediaPropertiesAsync().and_then(|op| op.get())
+                            {
+                                snap.cover = props
+                                    .Thumbnail()
+                                    .ok()
+                                    .and_then(|t| read_thumbnail_bytes(&t));
+                            }
+                        }
+                    }
+                    on_event(SmtcEvent::Snapshot(snap));
+                }
+                None => {
+                    last_track_sig.clear();
+                    on_event(SmtcEvent::Cleared);
+                }
             }
         }
 

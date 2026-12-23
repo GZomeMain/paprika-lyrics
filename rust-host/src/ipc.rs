@@ -6,10 +6,14 @@
 //!   shim so existing `legacy-app.js` / `ui/customization.js` / `ui/index.html`
 //!   call sites work with zero edits during Phase 1.
 
+use crate::lyrics::ttml_library::TtmlLibrary;
+use crate::providers::cache::LyricsCache;
+use crate::providers::{available_sources_meta, ProviderPrefs};
 use crate::storage::UserStateStore;
 use crate::win::hotkeys::HotkeyBindings;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 
 pub const PYWEBVIEW_SHIM_SCRIPT: &str = r#"(function () {
   if (typeof window === 'undefined' || window.pywebview && window.pywebview.__paprikaShim) return;
@@ -99,7 +103,7 @@ pub enum HostAction {
     SkipNext,
     SkipPrevious,
     SeekPositionMs(i64),
-    AdjustLatency(i64),
+    ReloadLyrics,
 }
 
 #[derive(Debug)]
@@ -141,6 +145,7 @@ pub struct RuntimeView<'a> {
     pub mini_mode: bool,
     pub fullscreen: bool,
     pub visible: bool,
+    pub locked_source: Option<&'a str>,
     pub bindings: &'a HotkeyBindings,
 }
 
@@ -162,12 +167,18 @@ fn arg_str<'a>(args: &'a [Value], idx: usize) -> &'a str {
     args.get(idx).and_then(|v| v.as_str()).unwrap_or("")
 }
 
-pub fn dispatch_rpc(
-    req: &RpcRequest,
-    store: &mut UserStateStore,
-    view: &RuntimeView<'_>,
-) -> RpcOutcome {
+pub struct DispatchCtx<'a> {
+    pub store: &'a mut UserStateStore,
+    pub ttml_lib: &'a mut TtmlLibrary,
+    pub lyrics_cache: &'a Arc<Mutex<LyricsCache>>,
+    pub locked_source: &'a mut Option<String>,
+    pub view: &'a RuntimeView<'a>,
+}
+
+pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
     let args = &req.args;
+    let store = &mut *ctx.store;
+    let view = ctx.view;
     match req.method.as_str() {
         // ---- Window & chrome ----
         "minimize" => RpcOutcome::ok_with(Value::Null, HostAction::Minimize),
@@ -210,6 +221,15 @@ pub fn dispatch_rpc(
         "show_overlay" => RpcOutcome::ok_with(json!(true), HostAction::ShowOverlay),
         "hide_overlay" => RpcOutcome::ok_with(json!(false), HostAction::HideOverlay),
         "is_overlay_visible" => RpcOutcome::ok(json!(view.visible)),
+        "get_window_state" => RpcOutcome::ok(json!({
+            "always_on_top": view.always_on_top,
+            "click_through": view.click_through,
+            "mini_mode": view.mini_mode,
+            "fullscreen": view.fullscreen,
+            "visible": view.visible,
+            "locked_source": view.locked_source,
+            "state_path": store.path().to_string_lossy()
+        })),
         "toggle_overlay_visible" => {
             RpcOutcome::ok_with(json!(!view.visible), HostAction::ToggleOverlayVisible)
         }
@@ -338,26 +358,146 @@ pub fn dispatch_rpc(
             }
         }
 
-        // ---- Phase 2–3 clean no-op stubs (zero UI errors) ----
-        "ttml_list" | "ttml_import" | "ttml_rescan" | "ttml_reveal" | "ttml_bind"
-        | "ttml_set_enabled" | "ttml_remove" => {
-            RpcOutcome::ok(json!({ "ok": true, "files": [], "stub": true }))
+        // ---- Local TTML library ----
+        "ttml_list" | "ttml_rescan" => {
+            let title = arg_str(args, 0);
+            let artist = arg_str(args, 1);
+            let album = args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let dur = args.get(3).and_then(|v| v.as_f64());
+            let snap = ctx.ttml_lib.snapshot(store, title, artist, album, dur);
+            RpcOutcome::ok(snap)
         }
+        "ttml_import" => {
+            let title = arg_str(args, 0);
+            let artist = arg_str(args, 1);
+            let album = args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let dur = args.get(3).and_then(|v| v.as_f64());
+            let snap = ctx.ttml_lib.snapshot(store, title, artist, album, dur);
+            RpcOutcome::ok(json!({ "ok": true, "snapshot": snap, "report": { "added": [], "skipped": [], "failed": [] } }))
+        }
+        "ttml_reveal" => {
+            let file = arg_str(args, 0);
+            RpcOutcome::ok(json!(ctx.ttml_lib.reveal(file)))
+        }
+        "ttml_bind" => {
+            let file = arg_str(args, 0);
+            let title = arg_str(args, 1);
+            let artist = arg_str(args, 2);
+            let album = args.get(3).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let dur = args.get(4).and_then(|v| v.as_f64());
+            let res = ctx.ttml_lib.bind(store, file, title, artist, album, dur);
+            RpcOutcome::ok_with(res, HostAction::ReloadLyrics)
+        }
+        "ttml_set_enabled" => {
+            let enabled = arg_bool(args, 0, true);
+            let title = arg_str(args, 1);
+            let artist = arg_str(args, 2);
+            let album = args.get(3).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let dur = args.get(4).and_then(|v| v.as_f64());
+            let res = ctx.ttml_lib.set_enabled(store, title, artist, album, dur, enabled);
+            RpcOutcome::ok_with(res, HostAction::ReloadLyrics)
+        }
+        "ttml_remove" => {
+            let file = arg_str(args, 0);
+            let res = ctx.ttml_lib.remove_file(store, file);
+            RpcOutcome::ok_with(res, HostAction::ReloadLyrics)
+        }
+
+        // ---- Spicy key, lyrics cache, providers & source lock ----
+        "get_spicy_api_key" => {
+            let key = store.get_spicy_api_key();
+            let has_key = !key.trim().is_empty();
+            let masked = if key.len() > 10 {
+                format!("{}…{}", &key[..6], &key[key.len() - 4..])
+            } else if has_key {
+                "***".to_string()
+            } else {
+                String::new()
+            };
+            RpcOutcome::ok(json!({ "has_key": has_key, "masked": masked }))
+        }
+        "set_spicy_api_key" => {
+            let key = arg_str(args, 0).trim();
+            if !key.is_empty() && !key.starts_with("sl_pk_") {
+                return RpcOutcome::ok(json!({
+                    "ok": false,
+                    "error": "Only publishable keys starting with 'sl_pk_' are accepted."
+                }));
+            }
+            store.set_spicy_api_key(key);
+            let _ = store.flush();
+            RpcOutcome::ok_with(json!({ "ok": true, "has_key": !key.is_empty() }), HostAction::ReloadLyrics)
+        }
+        "clear_lyrics_cache" => {
+            let (ct, cl) = ctx
+                .lyrics_cache
+                .lock()
+                .map(|mut c| c.clear())
+                .unwrap_or((0, 0));
+            RpcOutcome::ok(json!({ "ok": true, "cleared_tracks": ct, "cleared_lyrics": cl }))
+        }
+        "get_provider_settings" => {
+            let prefs = ProviderPrefs::normalize(&store.get_provider_prefs());
+            RpcOutcome::ok(json!({
+                "ok": true,
+                "prefs": prefs,
+                "order": prefs.order,
+                "enabled": prefs.enabled,
+                "preferred": prefs.preferred,
+                "providers": available_sources_meta()
+            }))
+        }
+        "set_provider_settings" => {
+            let raw = args.first().cloned().unwrap_or_else(|| json!({}));
+            let clear = arg_bool(args, 1, false);
+            let prefs = ProviderPrefs::normalize(&raw);
+            if let Ok(val) = serde_json::to_value(&prefs) {
+                store.set_provider_prefs(val);
+                let _ = store.flush();
+            }
+            if clear {
+                if let Ok(mut c) = ctx.lyrics_cache.lock() {
+                    let _ = c.clear();
+                }
+            }
+            RpcOutcome::ok_with(
+                json!({ "ok": true, "prefs": prefs, "order": prefs.order, "enabled": prefs.enabled, "preferred": prefs.preferred }),
+                HostAction::ReloadLyrics,
+            )
+        }
+        "reset_provider_settings" => {
+            let prefs = ProviderPrefs::default();
+            if let Ok(val) = serde_json::to_value(&prefs) {
+                store.set_provider_prefs(val);
+                let _ = store.flush();
+            }
+            RpcOutcome::ok_with(
+                json!({ "ok": true, "prefs": prefs, "order": prefs.order, "enabled": prefs.enabled, "preferred": prefs.preferred }),
+                HostAction::ReloadLyrics,
+            )
+        }
+        "lock_source" => {
+            let src = arg_str(args, 0).trim().to_string();
+            *ctx.locked_source = if src.is_empty() { None } else { Some(src.clone()) };
+            RpcOutcome::ok_with(json!({ "ok": true, "locked_source": *ctx.locked_source }), HostAction::ReloadLyrics)
+        }
+        "unlock_source" => {
+            *ctx.locked_source = None;
+            RpcOutcome::ok_with(json!({ "ok": true, "locked_source": Value::Null }), HostAction::ReloadLyrics)
+        }
+        "get_available_sources" => RpcOutcome::ok(json!({
+            "sources": available_sources_meta(),
+            "locked_source": *ctx.locked_source
+        })),
+
+        // ---- Phase 3 clean no-op stubs (zero UI errors) ----
         "font_list" | "font_import" | "font_adopt" | "font_remove" | "font_data" | "font_reveal" => {
             RpcOutcome::ok(json!({ "ok": true, "fonts": [], "stub": true }))
         }
-        "get_spicy_api_key" => RpcOutcome::ok(json!({ "has_key": false, "masked": "", "stub": true })),
-        "set_spicy_api_key" => RpcOutcome::ok(json!({ "ok": true, "stub": true })),
-        "clear_lyrics_cache" => RpcOutcome::ok(json!({ "ok": true, "cleared_tracks": 0, "cleared_lyrics": 0, "stub": true })),
-        "get_provider_settings" | "set_provider_settings" | "reset_provider_settings" => {
-            RpcOutcome::ok(json!({ "ok": true, "order": [], "enabled": {}, "preferred": "", "stub": true }))
-        }
-        "lock_source" | "unlock_source" => RpcOutcome::ok(json!({ "ok": true, "stub": true })),
-        "get_available_sources" => RpcOutcome::ok(json!({ "sources": [], "stub": true })),
         "set_audio_reactive" => RpcOutcome::ok(json!({ "ok": false, "enabled": false, "status": "unavailable" })),
         "get_audio_reactive_status" => RpcOutcome::ok(json!({ "status": "unavailable" })),
         "get_start_with_windows" => RpcOutcome::ok(json!(false)),
-        "set_start_with_windows" => RpcOutcome::ok(json!({ "ok": false, "enabled": false, "error": "excluded in rust-host Phase 1" })),
+        "set_start_with_windows" => RpcOutcome::ok(json!({ "ok": false, "enabled": false, "error": "excluded in rust-host" })),
         "get_update_status" | "check_for_updates" => RpcOutcome::ok(json!({
             "status": "disabled",
             "current_version": env!("CARGO_PKG_VERSION"),
@@ -416,19 +556,43 @@ pub fn js_open_settings() -> String {
     "window.openSettings && window.openSettings(true);".to_string()
 }
 
+pub fn js_show_loading(title: &str, artist: &str) -> String {
+    let t = serde_json::to_string(title).unwrap_or_else(|_| "\"\"".to_string());
+    let a = serde_json::to_string(artist).unwrap_or_else(|_| "\"\"".to_string());
+    format!("window.showLoading && window.showLoading({t}, {a});")
+}
+
+pub fn js_set_cover_art(url: Option<&str>, is_hi_res: bool) -> String {
+    match url {
+        Some(u) => {
+            let u_js = serde_json::to_string(u).unwrap_or_else(|_| "null".to_string());
+            format!("window.setCoverArt && window.setCoverArt({u_js}, {is_hi_res});")
+        }
+        None => "window.setCoverArt && window.setCoverArt(null);".to_string(),
+    }
+}
+
+pub fn js_set_mini_mode(on: bool) -> String {
+    format!("window.setMiniMode && window.setMiniMode({on});")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_store(label: &str) -> UserStateStore {
+    fn temp_ctx_paths(label: &str) -> (UserStateStore, TtmlLibrary, Arc<Mutex<LyricsCache>>) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir()
-            .join(format!("paprika_ipc_{label}_{}_{nanos}.json", std::process::id()));
-        UserStateStore::load(path)
+        let dir = std::env::temp_dir()
+            .join(format!("paprika_ipc_{label}_{}_{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = UserStateStore::load(dir.join("user_state.json"));
+        let ttml = TtmlLibrary::new(dir.join("ttml"));
+        let lcache = Arc::new(Mutex::new(LyricsCache::load(dir.join("lyrics_cache.json"))));
+        (store, ttml, lcache)
     }
 
     fn bindings() -> HotkeyBindings {
@@ -441,7 +605,8 @@ mod tests {
 
     #[test]
     fn dispatch_save_latency_and_hotkey_binding() {
-        let mut store = temp_store("latency");
+        let (mut store, mut ttml, lcache) = temp_ctx_paths("latency");
+        let mut locked = None;
         let b = bindings();
         let view = RuntimeView {
             always_on_top: true,
@@ -449,7 +614,15 @@ mod tests {
             mini_mode: false,
             fullscreen: false,
             visible: true,
+            locked_source: None,
             bindings: &b,
+        };
+        let mut ctx = DispatchCtx {
+            store: &mut store,
+            ttml_lib: &mut ttml,
+            lyrics_cache: &lcache,
+            locked_source: &mut locked,
+            view: &view,
         };
 
         let req = RpcRequest {
@@ -457,26 +630,27 @@ mod tests {
             method: "save_latency".to_string(),
             args: vec![json!("track-abc"), json!(-120)],
         };
-        let out = dispatch_rpc(&req, &mut store, &view);
+        let out = dispatch_rpc(&req, &mut ctx);
         assert!(out.ok);
-        assert_eq!(store.get_latency("track-abc"), Some(-120));
+        assert_eq!(ctx.store.get_latency("track-abc"), Some(-120));
 
         let hk_req = RpcRequest {
             id: json!(2),
             method: "get_hotkey_binding".to_string(),
             args: vec![],
         };
-        let hk_out = dispatch_rpc(&hk_req, &mut store, &view);
+        let hk_out = dispatch_rpc(&hk_req, &mut ctx);
         assert!(hk_out.ok);
         assert_eq!(hk_out.payload["click_through_bound"], json!(true));
         assert_eq!(hk_out.payload["peek_bound"], json!(false));
 
-        let _ = std::fs::remove_file(store.path());
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
 
     #[test]
     fn dispatch_stub_and_unknown_method() {
-        let mut store = temp_store("stub");
+        let (mut store, mut ttml, lcache) = temp_ctx_paths("stub");
+        let mut locked = None;
         let b = bindings();
         let view = RuntimeView {
             always_on_top: false,
@@ -484,7 +658,15 @@ mod tests {
             mini_mode: false,
             fullscreen: false,
             visible: true,
+            locked_source: None,
             bindings: &b,
+        };
+        let mut ctx = DispatchCtx {
+            store: &mut store,
+            ttml_lib: &mut ttml,
+            lyrics_cache: &lcache,
+            locked_source: &mut locked,
+            view: &view,
         };
 
         let stub_req = RpcRequest {
@@ -492,7 +674,7 @@ mod tests {
             method: "get_update_status".to_string(),
             args: vec![],
         };
-        let stub_out = dispatch_rpc(&stub_req, &mut store, &view);
+        let stub_out = dispatch_rpc(&stub_req, &mut ctx);
         assert!(stub_out.ok);
         assert_eq!(stub_out.payload["update_available"], json!(false));
 
@@ -501,16 +683,17 @@ mod tests {
             method: "does_not_exist".to_string(),
             args: vec![],
         };
-        let bad_out = dispatch_rpc(&bad_req, &mut store, &view);
+        let bad_out = dispatch_rpc(&bad_req, &mut ctx);
         assert!(!bad_out.ok);
         assert!(bad_out.payload.as_str().unwrap().contains("does_not_exist"));
 
-        let _ = std::fs::remove_file(store.path());
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
 
     #[test]
     fn click_through_refused_when_escape_hotkey_unbound() {
-        let mut store = temp_store("ct");
+        let (mut store, mut ttml, lcache) = temp_ctx_paths("ct");
+        let mut locked = None;
         let b = HotkeyBindings {
             sync_bound: true,
             click_through_bound: false,
@@ -522,17 +705,25 @@ mod tests {
             mini_mode: false,
             fullscreen: false,
             visible: true,
+            locked_source: None,
             bindings: &b,
+        };
+        let mut ctx = DispatchCtx {
+            store: &mut store,
+            ttml_lib: &mut ttml,
+            lyrics_cache: &lcache,
+            locked_source: &mut locked,
+            view: &view,
         };
         let req = RpcRequest {
             id: json!(3),
             method: "set_click_through".to_string(),
             args: vec![json!(true)],
         };
-        let out = dispatch_rpc(&req, &mut store, &view);
+        let out = dispatch_rpc(&req, &mut ctx);
         assert!(out.ok);
         assert_eq!(out.payload, json!(false));
 
-        let _ = std::fs::remove_file(store.path());
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
 }
