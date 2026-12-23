@@ -6,10 +6,14 @@
 //!   shim so existing `legacy-app.js` / `ui/customization.js` / `ui/index.html`
 //!   call sites work with zero edits during Phase 1.
 
+use crate::audio::loopback::AudioFrame;
+use crate::fonts::FontLibrary;
 use crate::lyrics::ttml_library::TtmlLibrary;
 use crate::providers::cache::LyricsCache;
 use crate::providers::{available_sources_meta, ProviderPrefs};
+use crate::romanize::SecondaryPatch;
 use crate::storage::UserStateStore;
+use crate::updater::UpdateStatus;
 use crate::win::hotkeys::HotkeyBindings;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -104,6 +108,8 @@ pub enum HostAction {
     SkipPrevious,
     SeekPositionMs(i64),
     ReloadLyrics,
+    SetAudioReactive(bool),
+    CheckForUpdates,
 }
 
 #[derive(Debug)]
@@ -146,6 +152,8 @@ pub struct RuntimeView<'a> {
     pub fullscreen: bool,
     pub visible: bool,
     pub locked_source: Option<&'a str>,
+    pub audio_status: &'a str,
+    pub update_status: &'a UpdateStatus,
     pub bindings: &'a HotkeyBindings,
 }
 
@@ -170,6 +178,7 @@ fn arg_str<'a>(args: &'a [Value], idx: usize) -> &'a str {
 pub struct DispatchCtx<'a> {
     pub store: &'a mut UserStateStore,
     pub ttml_lib: &'a mut TtmlLibrary,
+    pub font_lib: &'a Arc<FontLibrary>,
     pub lyrics_cache: &'a Arc<Mutex<LyricsCache>>,
     pub locked_source: &'a mut Option<String>,
     pub view: &'a RuntimeView<'a>,
@@ -490,20 +499,54 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             "locked_source": *ctx.locked_source
         })),
 
-        // ---- Phase 3 clean no-op stubs (zero UI errors) ----
-        "font_list" | "font_import" | "font_adopt" | "font_remove" | "font_data" | "font_reveal" => {
-            RpcOutcome::ok(json!({ "ok": true, "fonts": [], "stub": true }))
+        // ---- Custom fonts ----
+        "font_list" => RpcOutcome::ok(ctx.font_lib.snapshot("")),
+        "font_import" | "font_adopt" => RpcOutcome::ok(ctx.font_lib.snapshot("Ready")),
+        "font_remove" => {
+            let file = arg_str(args, 0);
+            RpcOutcome::ok(ctx.font_lib.remove_file(file))
         }
-        "set_audio_reactive" => RpcOutcome::ok(json!({ "ok": false, "enabled": false, "status": "unavailable" })),
-        "get_audio_reactive_status" => RpcOutcome::ok(json!({ "status": "unavailable" })),
+        "font_data" => {
+            let file = arg_str(args, 0);
+            RpcOutcome::ok(json!(ctx.font_lib.data_url(file)))
+        }
+        "font_reveal" => {
+            let file = arg_str(args, 0);
+            RpcOutcome::ok(json!(ctx.font_lib.reveal(file)))
+        }
+
+        // ---- Audio reactivity (WASAPI loopback) ----
+        "set_audio_reactive" => {
+            let enabled = arg_bool(args, 0, false);
+            RpcOutcome::ok_with(
+                json!({ "ok": true, "enabled": enabled, "status": if enabled { "starting" } else { "off" } }),
+                HostAction::SetAudioReactive(enabled),
+            )
+        }
+        "get_audio_reactive_status" => RpcOutcome::ok(json!({ "status": view.audio_status })),
+
+        // ---- Windows autostart (explicitly excluded) ----
         "get_start_with_windows" => RpcOutcome::ok(json!(false)),
-        "set_start_with_windows" => RpcOutcome::ok(json!({ "ok": false, "enabled": false, "error": "excluded in rust-host" })),
-        "get_update_status" | "check_for_updates" => RpcOutcome::ok(json!({
-            "status": "disabled",
-            "current_version": env!("CARGO_PKG_VERSION"),
-            "latest_version": Value::Null,
-            "update_available": false
+        "set_start_with_windows" => RpcOutcome::ok(json!({
+            "ok": false,
+            "supported": false,
+            "enabled": false,
+            "error": "autostart excluded in rust-host"
         })),
+
+        // ---- GitHub Releases auto-updater ----
+        "get_update_status" => {
+            RpcOutcome::ok(serde_json::to_value(view.update_status).unwrap_or_else(|_| json!({})))
+        }
+        "check_for_updates" => RpcOutcome::ok_with(
+            json!({
+                "status": "checking",
+                "current_version": env!("CARGO_PKG_VERSION"),
+                "latest_version": Value::Null,
+                "update_available": false
+            }),
+            HostAction::CheckForUpdates,
+        ),
 
         other => RpcOutcome::err(format!("Unknown IPC method: {other}")),
     }
@@ -576,12 +619,30 @@ pub fn js_set_mini_mode(on: bool) -> String {
     format!("window.setMiniMode && window.setMiniMode({on});")
 }
 
+pub fn js_apply_audio_frame(frame: &AudioFrame) -> String {
+    let payload = serde_json::to_string(frame).unwrap_or_else(|_| "{}".to_string());
+    format!("window.applyAudioFrame && window.applyAudioFrame({payload});")
+}
+
+pub fn js_apply_secondary_lines(track_key: &str, patches: &[SecondaryPatch]) -> String {
+    let tk = serde_json::to_string(track_key).unwrap_or_else(|_| "\"\"".to_string());
+    let ps = serde_json::to_string(patches).unwrap_or_else(|_| "[]".to_string());
+    format!("window.applySecondaryLines && window.applySecondaryLines({tk}, {ps});")
+}
+
+pub fn js_set_update_status(status: &UpdateStatus) -> String {
+    let payload = serde_json::to_string(status).unwrap_or_else(|_| "{}".to_string());
+    format!("window.setUpdateStatus && window.setUpdateStatus({payload});")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_ctx_paths(label: &str) -> (UserStateStore, TtmlLibrary, Arc<Mutex<LyricsCache>>) {
+    fn temp_ctx_paths(
+        label: &str,
+    ) -> (UserStateStore, TtmlLibrary, Arc<FontLibrary>, Arc<Mutex<LyricsCache>>) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -591,8 +652,9 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let store = UserStateStore::load(dir.join("user_state.json"));
         let ttml = TtmlLibrary::new(dir.join("ttml"));
+        let fonts = Arc::new(FontLibrary::new(dir.join("fonts")));
         let lcache = Arc::new(Mutex::new(LyricsCache::load(dir.join("lyrics_cache.json"))));
-        (store, ttml, lcache)
+        (store, ttml, fonts, lcache)
     }
 
     fn bindings() -> HotkeyBindings {
@@ -605,9 +667,10 @@ mod tests {
 
     #[test]
     fn dispatch_save_latency_and_hotkey_binding() {
-        let (mut store, mut ttml, lcache) = temp_ctx_paths("latency");
+        let (mut store, mut ttml, fonts, lcache) = temp_ctx_paths("latency");
         let mut locked = None;
         let b = bindings();
+        let upd = UpdateStatus::idle("0.1.0");
         let view = RuntimeView {
             always_on_top: true,
             click_through: false,
@@ -615,11 +678,14 @@ mod tests {
             fullscreen: false,
             visible: true,
             locked_source: None,
+            audio_status: "off",
+            update_status: &upd,
             bindings: &b,
         };
         let mut ctx = DispatchCtx {
             store: &mut store,
             ttml_lib: &mut ttml,
+            font_lib: &fonts,
             lyrics_cache: &lcache,
             locked_source: &mut locked,
             view: &view,
@@ -648,10 +714,11 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_stub_and_unknown_method() {
-        let (mut store, mut ttml, lcache) = temp_ctx_paths("stub");
+    fn dispatch_phase3_ipc_and_unknown_method() {
+        let (mut store, mut ttml, fonts, lcache) = temp_ctx_paths("stub");
         let mut locked = None;
         let b = bindings();
+        let upd = UpdateStatus::idle("0.1.0");
         let view = RuntimeView {
             always_on_top: false,
             click_through: false,
@@ -659,24 +726,46 @@ mod tests {
             fullscreen: false,
             visible: true,
             locked_source: None,
+            audio_status: "off",
+            update_status: &upd,
             bindings: &b,
         };
         let mut ctx = DispatchCtx {
             store: &mut store,
             ttml_lib: &mut ttml,
+            font_lib: &fonts,
             lyrics_cache: &lcache,
             locked_source: &mut locked,
             view: &view,
         };
 
-        let stub_req = RpcRequest {
+        let upd_req = RpcRequest {
             id: json!("shim-1"),
             method: "get_update_status".to_string(),
             args: vec![],
         };
-        let stub_out = dispatch_rpc(&stub_req, &mut ctx);
-        assert!(stub_out.ok);
-        assert_eq!(stub_out.payload["update_available"], json!(false));
+        let upd_out = dispatch_rpc(&upd_req, &mut ctx);
+        assert!(upd_out.ok);
+        assert_eq!(upd_out.payload["update_available"], json!(false));
+
+        let auto_req = RpcRequest {
+            id: json!("shim-2"),
+            method: "set_start_with_windows".to_string(),
+            args: vec![json!(true)],
+        };
+        let auto_out = dispatch_rpc(&auto_req, &mut ctx);
+        assert!(auto_out.ok);
+        assert_eq!(auto_out.payload["supported"], json!(false));
+        assert_eq!(auto_out.payload["enabled"], json!(false));
+
+        let font_req = RpcRequest {
+            id: json!("shim-3"),
+            method: "font_list".to_string(),
+            args: vec![],
+        };
+        let font_out = dispatch_rpc(&font_req, &mut ctx);
+        assert!(font_out.ok);
+        assert_eq!(font_out.payload["count"], json!(0));
 
         let bad_req = RpcRequest {
             id: json!(99),
@@ -692,13 +781,14 @@ mod tests {
 
     #[test]
     fn click_through_refused_when_escape_hotkey_unbound() {
-        let (mut store, mut ttml, lcache) = temp_ctx_paths("ct");
+        let (mut store, mut ttml, fonts, lcache) = temp_ctx_paths("ct");
         let mut locked = None;
         let b = HotkeyBindings {
             sync_bound: true,
             click_through_bound: false,
             peek_bound: false,
         };
+        let upd = UpdateStatus::idle("0.1.0");
         let view = RuntimeView {
             always_on_top: false,
             click_through: false,
@@ -706,11 +796,14 @@ mod tests {
             fullscreen: false,
             visible: true,
             locked_source: None,
+            audio_status: "off",
+            update_status: &upd,
             bindings: &b,
         };
         let mut ctx = DispatchCtx {
             store: &mut store,
             ttml_lib: &mut ttml,
+            font_lib: &fonts,
             lyrics_cache: &lcache,
             locked_source: &mut locked,
             view: &view,

@@ -1,10 +1,14 @@
 #![windows_subsystem = "windows"]
 
+mod audio;
+mod fonts;
 mod ipc;
 mod lyrics;
 mod media;
 mod providers;
+mod romanize;
 mod storage;
+mod updater;
 mod win;
 
 use std::borrow::Cow;
@@ -29,10 +33,13 @@ use wry::http::{
 };
 use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
+use crate::audio::loopback::AudioReactiveController;
+use crate::fonts::FontLibrary;
 use crate::ipc::{
-    dispatch_rpc, js_adjust_latency, js_apply_track_bundle, js_open_settings, js_resolve,
-    js_set_always_on_top, js_set_click_through, js_set_cover_art, js_set_hover_fade_inside,
-    js_set_mini_mode, js_set_playback_state, js_set_track_duration, js_show_loading,
+    dispatch_rpc, js_adjust_latency, js_apply_audio_frame, js_apply_secondary_lines,
+    js_apply_track_bundle, js_open_settings, js_resolve, js_set_always_on_top,
+    js_set_click_through, js_set_cover_art, js_set_hover_fade_inside, js_set_mini_mode,
+    js_set_playback_state, js_set_track_duration, js_set_update_status, js_show_loading,
     js_sync_playhead, DispatchCtx, HostAction, RpcRequest, RuntimeView, PYWEBVIEW_SHIM_SCRIPT,
 };
 use crate::lyrics::ttml_library::TtmlLibrary;
@@ -41,7 +48,9 @@ use crate::media::smtc::{SmtcCommand, SmtcEvent, SmtcService, SmtcSnapshot};
 use crate::media::timeline::PositionClock;
 use crate::providers::cache::{resolve_lyrics_cache_path, LyricsCache};
 use crate::providers::{LyricResult, ProviderPipeline, ProviderPrefs, TrackQuery};
+use crate::romanize::{build_secondary_patches, needs_romanization, SecondaryPatch};
 use crate::storage::{app_data_fallback_dir, resolve_user_state_path, UserStateStore};
+use crate::updater::{check_for_updates, UpdateStatus};
 use crate::win::hotkeys::{HotkeyAction, HotkeyBindings, HotkeyController};
 use crate::win::tray::{TrayAction, TrayController};
 use crate::win::window as win32_win;
@@ -62,6 +71,13 @@ enum AppEvent {
         result: Option<LyricResult>,
         provider_chain: Vec<String>,
     },
+    SecondaryLinesReady {
+        gen: u64,
+        track_key: String,
+        patches: Vec<SecondaryPatch>,
+    },
+    AudioTick,
+    UpdateChecked(UpdateStatus),
     Hotkey(u32),
     TrayMenu(muda::MenuId),
     HoverTick,
@@ -122,9 +138,24 @@ fn mime_for_path(path: &Path) -> &'static str {
 fn serve_ui_asset(
     ui_dir: &Path,
     cover_buf: &CoverBuffer,
+    font_lib: &FontLibrary,
     uri_path: &str,
 ) -> Response<Cow<'static, [u8]>> {
     let trimmed = uri_path.trim_start_matches('/');
+    if let Some(font_rel) = trimmed.strip_prefix("fonts/") {
+        if let Some((mime, bytes)) = font_lib.read_bytes(font_rel) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, mime)
+                .body(Cow::Owned(bytes))
+                .unwrap();
+        }
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(CONTENT_TYPE, "text/plain")
+            .body(Cow::Borrowed(b"Font not found" as &[u8]))
+            .unwrap();
+    }
     if trimmed == "cover" {
         if let Ok(guard) = cover_buf.read() {
             if let Some((ref mime, ref bytes)) = *guard {
@@ -221,7 +252,10 @@ fn main() {
     let mut store = UserStateStore::load(state_path);
     let lyrics_cache = Arc::new(Mutex::new(LyricsCache::load(resolve_lyrics_cache_path(&data_dir))));
     let mut ttml_lib = TtmlLibrary::new(data_dir.join("ttml"));
+    let font_lib = Arc::new(FontLibrary::new(data_dir.join("fonts")));
     let pipeline = ProviderPipeline::new(data_dir.clone());
+    let mut audio = AudioReactiveController::new();
+    let mut update_status = UpdateStatus::idle(env!("CARGO_PKG_VERSION"));
     let ui_dir = resolve_ui_dir();
     let webview_data_dir = app_data_fallback_dir().join("WebView2");
     let cover_buf: CoverBuffer = Arc::new(RwLock::new(None));
@@ -246,6 +280,7 @@ fn main() {
     let mut web_context = WebContext::new(Some(webview_data_dir));
     let ui_dir_for_proto = ui_dir.clone();
     let cover_for_proto = cover_buf.clone();
+    let fonts_for_proto = font_lib.clone();
     let ipc_proxy = proxy.clone();
 
     let webview = WebViewBuilder::with_web_context(&mut web_context)
@@ -254,7 +289,7 @@ fn main() {
         .with_https_scheme(true)
         .with_custom_protocol("paprika".into(), move |_id, request| {
             let path = request.uri().path();
-            serve_ui_asset(&ui_dir_for_proto, &cover_for_proto, path)
+            serve_ui_asset(&ui_dir_for_proto, &cover_for_proto, &fonts_for_proto, path)
         })
         .with_initialization_script(PYWEBVIEW_SHIM_SCRIPT)
         .with_ipc_handler(move |req| {
@@ -513,6 +548,7 @@ fn main() {
                 ..
             } => {
                 shutdown_flag.store(true, Ordering::SeqCst);
+                audio.shutdown();
                 if let Some(t) = fetch_task.take() {
                     t.abort();
                 }
@@ -539,6 +575,7 @@ fn main() {
                     .map(|h| &h.bindings)
                     .unwrap_or(&hk_bindings);
                 let locked_snap = locked_source.clone();
+                let audio_st = audio.status();
                 let view = RuntimeView {
                     always_on_top,
                     click_through,
@@ -546,11 +583,14 @@ fn main() {
                     fullscreen,
                     visible,
                     locked_source: locked_snap.as_deref(),
+                    audio_status: &audio_st,
+                    update_status: &update_status,
                     bindings: bindings_ref,
                 };
                 let mut ctx = DispatchCtx {
                     store: &mut store,
                     ttml_lib: &mut ttml_lib,
+                    font_lib: &font_lib,
                     lyrics_cache: &lyrics_cache,
                     locked_source: &mut locked_source,
                     view: &view,
@@ -561,6 +601,7 @@ fn main() {
                         HostAction::Minimize => window.set_minimized(true),
                         HostAction::Close => {
                             shutdown_flag.store(true, Ordering::SeqCst);
+                            audio.shutdown();
                             if let Some(t) = fetch_task.take() {
                                 t.abort();
                             }
@@ -633,6 +674,7 @@ fn main() {
                         }
                         HostAction::SetWindowHidden(hidden) => {
                             visible = !hidden;
+                            audio.set_hidden(hidden);
                             window.set_visible(visible);
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
@@ -640,6 +682,7 @@ fn main() {
                         }
                         HostAction::ShowOverlay => {
                             visible = true;
+                            audio.set_hidden(false);
                             window.set_visible(true);
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
@@ -647,6 +690,7 @@ fn main() {
                         }
                         HostAction::HideOverlay => {
                             visible = false;
+                            audio.set_hidden(true);
                             window.set_visible(false);
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
@@ -654,6 +698,7 @@ fn main() {
                         }
                         HostAction::ToggleOverlayVisible => {
                             visible = !visible;
+                            audio.set_hidden(!visible);
                             window.set_visible(visible);
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
@@ -712,6 +757,21 @@ fn main() {
                                 );
                             }
                         }
+                        HostAction::SetAudioReactive(enabled) => {
+                            let ap = proxy.clone();
+                            audio.set_enabled(enabled, move || {
+                                let _ = ap.send_event(AppEvent::AudioTick);
+                            });
+                        }
+                        HostAction::CheckForUpdates => {
+                            if let Some(ref rt) = rt_opt {
+                                let up = proxy.clone();
+                                rt.spawn(async move {
+                                    let st = check_for_updates(env!("CARGO_PKG_VERSION")).await;
+                                    let _ = up.send_event(AppEvent::UpdateChecked(st));
+                                });
+                            }
+                        }
                     }
                 }
                 let script = js_resolve(&req.id, outcome.ok, &outcome.payload);
@@ -729,6 +789,7 @@ fn main() {
                             t.abort();
                         }
                         clock.reset();
+                        audio.set_playing(false);
                         if let Ok(mut g) = cover_buf.write() {
                             *g = None;
                         }
@@ -767,6 +828,7 @@ fn main() {
                             0.0,
                         );
                         last_playing = snap.playing;
+                        audio.set_playing(snap.playing);
                         if let Some(ref rt) = rt_opt {
                             trigger_lyrics_load(
                                 &snap,
@@ -798,6 +860,7 @@ fn main() {
                         );
                         if snap.playing != last_playing {
                             last_playing = snap.playing;
+                            audio.set_playing(snap.playing);
                             let _ = webview.evaluate_script(&js_set_playback_state(snap.playing));
                         }
                         if let Some(pos) = reading.position_ms {
@@ -830,26 +893,35 @@ fn main() {
                 let elapsed = clock.position_now(now).unwrap_or(0.0);
                 let stored_offset = store.get_latency(&track_key);
                 let saved_offset = stored_offset.unwrap_or(0);
-                let (lines, source, attribution, diag) = match result {
-                    Some(hit) => (
-                        serde_json::to_value(&hit.lines).unwrap_or_else(|_| json!([])),
-                        hit.source,
-                        hit.attribution,
-                        json!({
-                            "provider_id": hit.provider_id,
-                            "track_id": hit.track_id,
-                            "source_app_id": source_app_id,
-                            "timing": hit.timing,
-                            "syllables": hit.syllables,
-                            "provider_chain": provider_chain,
-                            "extra": hit.extra_diag
-                        }),
-                    ),
+                let (lines, source, attribution, diag, rom_lines) = match result {
+                    Some(hit) => {
+                        let rom_opt = if needs_romanization(&hit.lines, &hit.source) {
+                            Some((hit.lines.clone(), hit.source.clone()))
+                        } else {
+                            None
+                        };
+                        (
+                            serde_json::to_value(&hit.lines).unwrap_or_else(|_| json!([])),
+                            hit.source,
+                            hit.attribution,
+                            json!({
+                                "provider_id": hit.provider_id,
+                                "track_id": hit.track_id,
+                                "source_app_id": source_app_id,
+                                "timing": hit.timing,
+                                "syllables": hit.syllables,
+                                "provider_chain": provider_chain,
+                                "extra": hit.extra_diag
+                            }),
+                            rom_opt,
+                        )
+                    }
                     None => (
                         json!([]),
                         "None".to_string(),
                         json!({}),
                         json!({ "source_app_id": source_app_id, "provider_chain": provider_chain }),
+                        None,
                     ),
                 };
                 let bundle = json!({
@@ -867,6 +939,38 @@ fn main() {
                     "playing": playing
                 });
                 let _ = webview.evaluate_script(&js_apply_track_bundle(&bundle));
+                if let (Some((lines_for_rom, src_for_rom)), Some(ref rt)) = (rom_lines, &rt_opt) {
+                    let rp = proxy.clone();
+                    let tk = track_key;
+                    rt.spawn_blocking(move || {
+                        let patches = build_secondary_patches(&lines_for_rom, &src_for_rom);
+                        if !patches.is_empty() {
+                            let _ = rp.send_event(AppEvent::SecondaryLinesReady {
+                                gen,
+                                track_key: tk,
+                                patches,
+                            });
+                        }
+                    });
+                }
+            }
+            Event::UserEvent(AppEvent::SecondaryLinesReady {
+                gen,
+                track_key,
+                patches,
+            }) => {
+                if gen == request_gen && !patches.is_empty() {
+                    let _ = webview.evaluate_script(&js_apply_secondary_lines(&track_key, &patches));
+                }
+            }
+            Event::UserEvent(AppEvent::AudioTick) => {
+                if let Some(frame) = audio.try_pop_frame() {
+                    let _ = webview.evaluate_script(&js_apply_audio_frame(&frame));
+                }
+            }
+            Event::UserEvent(AppEvent::UpdateChecked(st)) => {
+                update_status = st.clone();
+                let _ = webview.evaluate_script(&js_set_update_status(&st));
             }
             Event::UserEvent(AppEvent::Hotkey(id)) => {
                 if let Some(action) = hotkeys_opt.as_ref().and_then(|h| h.map_id(id)) {
@@ -932,6 +1036,7 @@ fn main() {
                         }
                         TrayAction::Quit => {
                             shutdown_flag.store(true, Ordering::SeqCst);
+                            audio.shutdown();
                             if let Some(t) = fetch_task.take() {
                                 t.abort();
                             }

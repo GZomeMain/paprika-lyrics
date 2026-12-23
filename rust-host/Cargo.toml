@@ -17,6 +17,12 @@ roxmltree = "0.20"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "json"] }
 regex = "1"
 unicode-normalization = "0.1"
+realfft = "3.4"
+crossbeam-channel = "0.5"
+semver = "1"
+pinyin = "0.10"
+wana_kana = "4"
+any_ascii = "0.3"
 windows = { version = "0.61", features = [
     "Foundation",
     "Media_Control",
@@ -24,6 +30,7 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Threading",
     "Win32_UI_Controls",
