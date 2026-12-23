@@ -1,12 +1,12 @@
 #ifndef AppVersion
-  #define AppVersion "0.3.5"
+  #define AppVersion "0.1.0"
 #endif
 
 #define AppName "Paprika Lyrics"
 #define AppPublisher "GZomeMain"
 #define AppURL "https://github.com/GZomeMain/paprika-lyrics"
-#define AppExeName "PaprikaLyrics.exe"
-#define SourceDir "..\dist\PaprikaLyrics"
+#define AppExeName "paprika-lyrics.exe"
+#define RustReleaseDir "..\rust-host\target\release"
 
 [Setup]
 AppId={{8F6C2C4E-5B91-4A7D-9F3D-2C1B7A9E4D12}
@@ -38,17 +38,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "startup"; Description: "Start {#AppName} automatically with Windows"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#RustReleaseDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ui\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
-
-[Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PaprikaLyrics"; ValueData: """{app}\{#AppExeName}"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

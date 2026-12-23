@@ -1,7 +1,8 @@
 //! System tray icon and context menu via `tray-icon` + `muda`.
 
 use muda::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{TrayIcon, TrayIconBuilder};
+use std::path::PathBuf;
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -68,10 +69,13 @@ impl TrayController {
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&item_quit)?;
 
-        let tray = TrayIconBuilder::new()
+        let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Paprika Lyrics")
-            .build()?;
+            .with_tooltip("Paprika Lyrics");
+        if let Some(icon) = load_tray_icon() {
+            builder = builder.with_icon(icon);
+        }
+        let tray = builder.build()?;
 
         Ok(Self {
             _tray: tray,
@@ -113,4 +117,24 @@ impl TrayController {
         self.item_mini.set_checked(mini);
         self.item_ontop.set_checked(ontop);
     }
+}
+
+fn load_tray_icon() -> Option<Icon> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("assets").join("icon.ico");
+            if beside.is_file() {
+                if let Ok(icon) = Icon::from_path(beside, None) {
+                    return Some(icon);
+                }
+            }
+        }
+    }
+    let manifest_ico = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/icon.ico");
+    if manifest_ico.is_file() {
+        if let Ok(icon) = Icon::from_path(manifest_ico, None) {
+            return Some(icon);
+        }
+    }
+    Icon::from_resource(1, None).ok()
 }

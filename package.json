@@ -6,7 +6,8 @@
     "build:ui": "node frontend/build.mjs",
     "watch:ui": "node frontend/build.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test:js": "node frontend/run-js-tests.mjs"
+    "test:js": "node frontend/run-js-tests.mjs",
+    "build:rust": "pwsh -NoProfile -ExecutionPolicy Bypass -File build-rust.ps1"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",
