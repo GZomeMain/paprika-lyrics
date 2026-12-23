@@ -2791,6 +2791,12 @@
     setElemValue('cust-theme-bg-tint', colorToHex(engine.get('themes.theme_bg_tint') || 'rgba(140, 100, 255, 0.20)'));
 
     updateLivePreview();
+    if (typeof window !== 'undefined' && typeof window.syncCustomSelects === 'function') {
+      window.syncCustomSelects();
+    }
+    if (typeof window !== 'undefined' && typeof window.syncBackdropMode === 'function') {
+      window.syncBackdropMode();
+    }
   }
 
   function onCustomizationPresetChange(presetId) {
@@ -2994,7 +3000,11 @@
   }
 
   function toggleCustomizationAuroraMesh() {
-    return toggleBooleanSetting('visuals.aurora_mesh_enabled', 'cust-aurora-mesh-state', true);
+    const res = toggleBooleanSetting('visuals.aurora_mesh_enabled', 'cust-aurora-mesh-state', true);
+    if (typeof window !== 'undefined' && typeof window.syncBackdropMode === 'function') {
+      window.syncBackdropMode();
+    }
+    return res;
   }
 
   function toggleCustomizationVisualizerRibbon() {
@@ -3028,6 +3038,12 @@
   engine.events.on('change', () => {
     updatePresetStatusUI();
     updateLivePreview();
+    if (typeof window !== 'undefined' && typeof window.syncCustomSelects === 'function') {
+      window.syncCustomSelects();
+    }
+    if (typeof window !== 'undefined' && typeof window.syncBackdropMode === 'function') {
+      window.syncBackdropMode();
+    }
   });
 
   if (typeof window !== 'undefined') {

@@ -9,6 +9,21 @@
 import { ipc, HOST_IPC_ENTRYPOINTS, verifyInboundContracts } from './ipc.js';
 import { SettingsStore, UNIFIED_SCHEMA_VERSION } from './settings-store.js';
 import { UIMotion } from './ui-motion.js';
+import {
+  BackdropMesh,
+  MESH_SIZE,
+  FRAME_INTERVAL_MS,
+  CROSSFADE_DURATION_MS,
+  extractMeshPalette,
+  createBackdropMeshRenderer,
+} from './backdrop-mesh.js';
+import {
+  CustomSelect,
+  upgradeCustomSelects,
+  syncCustomSelects,
+  closeAllCustomSelects,
+  initCustomSelectAutoUpgrade,
+} from './custom-select.js';
 import { customizationContract } from './customization-bridge.js';
 import {
   createLyricSpringEngine,
@@ -46,6 +61,13 @@ if (typeof window !== 'undefined') {
     SettingsStore,
     UNIFIED_SCHEMA_VERSION,
     customizationContract,
+    customSelect: CustomSelect,
+    backdropMesh: BackdropMesh,
+    MESH_SIZE,
+    FRAME_INTERVAL_MS,
+    CROSSFADE_DURATION_MS,
+    extractMeshPalette,
+    createBackdropMeshRenderer,
     createLyricSpringEngine,
     createLineCascadeEngine,
     computeCharWaveBump,
@@ -73,4 +95,8 @@ if (typeof window !== 'undefined') {
   if (!window.UIMotion) {
     window.UIMotion = UIMotion;
   }
+  window.syncCustomSelects = syncCustomSelects;
+  window.upgradeCustomSelects = upgradeCustomSelects;
+  window.closeAllCustomSelects = closeAllCustomSelects;
+  initCustomSelectAutoUpgrade();
 }

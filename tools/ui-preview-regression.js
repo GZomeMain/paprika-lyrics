@@ -2444,14 +2444,37 @@ async function run(label) {
   // backgroundImage, which is the silent way to lose every cover with an & in
   // its query string).
   const backdrop = document.querySelector('.ambient-backdrop');
-  // Verify offscreen 256x256 canvas baking on cover load and safe handling of special URL characters.
+  // Verify low-RAM 128x128 fluid mesh when aurora_mesh_enabled is true,
+  // and 256x256 baked cover-art-blur fallback when aurora_mesh_enabled is false.
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const auroraOn = !(window.customization && window.customization.get('visuals.aurora_mesh_enabled') === false);
   window.setCoverArt(tinyPng, false);
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  const bakedLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
-  result.coverBakedCanvasOk = !!(bakedLayer && bakedLayer.width === 256 && bakedLayer.height === 256);
-  if (!result.coverBakedCanvasOk) {
-    problems.push('setCoverArt did not bake a 256x256 cover-art-blur canvas');
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  if (auroraOn) {
+    const meshLayer = backdrop ? backdrop.querySelector('canvas.backdrop-mesh-canvas') : null;
+    result.coverBakedCanvasOk = !!(meshLayer && meshLayer.width === 128 && meshLayer.height === 128);
+    if (!result.coverBakedCanvasOk) {
+      problems.push('setCoverArt did not initialize a 128x128 backdrop-mesh-canvas while aurora_mesh_enabled is true');
+    }
+    if (window.customization && typeof window.customization.set === 'function') {
+      window.customization.set('visuals.aurora_mesh_enabled', false);
+      if (typeof window.syncBackdropMode === 'function') window.syncBackdropMode();
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      const fallbackLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
+      const fallbackOk = !!(fallbackLayer && fallbackLayer.width === 256 && fallbackLayer.height === 256);
+      if (!fallbackOk) {
+        problems.push('setCoverArt did not bake a 256x256 cover-art-blur canvas when aurora_mesh_enabled is false');
+      }
+      result.coverBakedCanvasOk = result.coverBakedCanvasOk && fallbackOk;
+      window.customization.set('visuals.aurora_mesh_enabled', true);
+      if (typeof window.syncBackdropMode === 'function') window.syncBackdropMode();
+    }
+  } else {
+    const bakedLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
+    result.coverBakedCanvasOk = !!(bakedLayer && bakedLayer.width === 256 && bakedLayer.height === 256);
+    if (!result.coverBakedCanvasOk) {
+      problems.push('setCoverArt did not bake a 256x256 cover-art-blur canvas');
+    }
   }
   const quoteUrl = 'https://example.invalid/a"b.png';
   const ampUrl = 'https://example.invalid/a&b.png';

@@ -263,6 +263,965 @@
     prefersReducedMotion
   };
 
+  // frontend/src/backdrop-mesh.js
+  var MESH_SIZE = 128;
+  var FRAME_INTERVAL_MS = 41;
+  var CROSSFADE_DURATION_MS = 1200;
+  var DEFAULT_BASE = [14, 15, 22];
+  var DEFAULT_BLOBS = [
+    [36, 42, 68],
+    [54, 34, 62],
+    [28, 52, 66],
+    [44, 38, 54]
+  ];
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+  function rgbToHsl(r, g, b) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) * 0.5;
+    const d = max - min;
+    if (d < 1e-6) return [0, 0, l];
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h = 0;
+    if (max === rn) {
+      h = (gn - bn) / d + (gn < bn ? 6 : 0);
+    } else if (max === gn) {
+      h = (bn - rn) / d + 2;
+    } else {
+      h = (rn - gn) / d + 4;
+    }
+    return [h / 6, s, l];
+  }
+  function hslToRgb(h, s, l) {
+    if (s <= 1e-6) {
+      const v = Math.round(clamp(l, 0, 1) * 255);
+      return [v, v, v];
+    }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue2rgb = (t) => {
+      let tt = t;
+      if (tt < 0) tt += 1;
+      if (tt > 1) tt -= 1;
+      if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+      if (tt < 1 / 2) return q;
+      if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+      return p;
+    };
+    return [
+      Math.round(clamp(hue2rgb(h + 1 / 3), 0, 1) * 255),
+      Math.round(clamp(hue2rgb(h), 0, 1) * 255),
+      Math.round(clamp(hue2rgb(h - 1 / 3), 0, 1) * 255)
+    ];
+  }
+  function extractMeshPalette(pixelData, width, height) {
+    if (!pixelData || pixelData.length < 4 || width <= 0 || height <= 0) {
+      return {
+        base: [DEFAULT_BASE[0], DEFAULT_BASE[1], DEFAULT_BASE[2]],
+        blobs: [
+          [DEFAULT_BLOBS[0][0], DEFAULT_BLOBS[0][1], DEFAULT_BLOBS[0][2]],
+          [DEFAULT_BLOBS[1][0], DEFAULT_BLOBS[1][1], DEFAULT_BLOBS[1][2]],
+          [DEFAULT_BLOBS[2][0], DEFAULT_BLOBS[2][1], DEFAULT_BLOBS[2][2]],
+          [DEFAULT_BLOBS[3][0], DEFAULT_BLOBS[3][1], DEFAULT_BLOBS[3][2]]
+        ]
+      };
+    }
+    const w = width | 0;
+    const h = height | 0;
+    const halfW = w * 0.5;
+    const halfH = h * 0.5;
+    const qSumR = [0, 0, 0, 0];
+    const qSumG = [0, 0, 0, 0];
+    const qSumB = [0, 0, 0, 0];
+    const qWeight = [0, 0, 0, 0];
+    const qFallbackR = [0, 0, 0, 0];
+    const qFallbackG = [0, 0, 0, 0];
+    const qFallbackB = [0, 0, 0, 0];
+    const qFallbackCount = [0, 0, 0, 0];
+    let totalR = 0;
+    let totalG = 0;
+    let totalB = 0;
+    let totalSat = 0;
+    let totalCount = 0;
+    const totalPixels = w * h;
+    const stride = totalPixels > 2048 ? Math.max(1, Math.floor(Math.sqrt(totalPixels / 1024))) : 1;
+    for (let y = 0; y < h; y += stride) {
+      const qy = y < halfH ? 0 : 2;
+      for (let x = 0; x < w; x += stride) {
+        const idx = (y * w + x) * 4;
+        if (idx + 3 >= pixelData.length) continue;
+        const a = pixelData[idx + 3];
+        if (a < 100) continue;
+        const r = pixelData[idx];
+        const g = pixelData[idx + 1];
+        const b = pixelData[idx + 2];
+        const max = r > g ? r > b ? r : b : g > b ? g : b;
+        const min = r < g ? r < b ? r : b : g < b ? g : b;
+        const chroma = (max - min) / 255;
+        const lum = (max + min) / 510;
+        const sat = max > 0 ? (max - min) / max : 0;
+        const q = qy + (x < halfW ? 0 : 1);
+        qFallbackR[q] += r;
+        qFallbackG[q] += g;
+        qFallbackB[q] += b;
+        qFallbackCount[q]++;
+        const lumWeight = lum > 0.9 ? 0.18 : lum < 0.08 ? 0.22 : 1;
+        const weight = (0.12 + chroma * 3.2 + sat * 1.4) * lumWeight;
+        qSumR[q] += r * weight;
+        qSumG[q] += g * weight;
+        qSumB[q] += b * weight;
+        qWeight[q] += weight;
+        totalR += r;
+        totalG += g;
+        totalB += b;
+        totalSat += chroma;
+        totalCount++;
+      }
+    }
+    if (totalCount === 0) {
+      return {
+        base: [DEFAULT_BASE[0], DEFAULT_BASE[1], DEFAULT_BASE[2]],
+        blobs: [
+          [DEFAULT_BLOBS[0][0], DEFAULT_BLOBS[0][1], DEFAULT_BLOBS[0][2]],
+          [DEFAULT_BLOBS[1][0], DEFAULT_BLOBS[1][1], DEFAULT_BLOBS[1][2]],
+          [DEFAULT_BLOBS[2][0], DEFAULT_BLOBS[2][1], DEFAULT_BLOBS[2][2]],
+          [DEFAULT_BLOBS[3][0], DEFAULT_BLOBS[3][1], DEFAULT_BLOBS[3][2]]
+        ]
+      };
+    }
+    const avgR = totalR / totalCount;
+    const avgG = totalG / totalCount;
+    const avgB = totalB / totalCount;
+    const avgChroma = totalSat / totalCount;
+    const isMonochrome = avgChroma < 0.09;
+    const [baseH, baseS, baseL] = rgbToHsl(avgR, avgG, avgB);
+    const clampedBaseS = isMonochrome ? Math.min(baseS, 0.08) : clamp(baseS * 0.85, 0.18, 0.55);
+    const clampedBaseL = clamp(baseL * 0.24 + 0.05, 0.06, 0.13);
+    const base = hslToRgb(baseH, clampedBaseS, clampedBaseL);
+    const blobs = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0]
+    ];
+    const monoOffsets = [0, 0.05, -0.04, 0.03];
+    for (let q = 0; q < 4; q++) {
+      let rawR = avgR;
+      let rawG = avgG;
+      let rawB = avgB;
+      if (qWeight[q] > 0) {
+        rawR = qSumR[q] / qWeight[q];
+        rawG = qSumG[q] / qWeight[q];
+        rawB = qSumB[q] / qWeight[q];
+      } else if (qFallbackCount[q] > 0) {
+        rawR = qFallbackR[q] / qFallbackCount[q];
+        rawG = qFallbackG[q] / qFallbackCount[q];
+        rawB = qFallbackB[q] / qFallbackCount[q];
+      }
+      const [hVal, sVal, lVal] = rgbToHsl(rawR, rawG, rawB);
+      let outS = sVal;
+      let outL = lVal;
+      if (isMonochrome) {
+        outS = clamp(sVal * 0.5, 0, 0.1);
+        outL = clamp(lVal * 0.3 + 0.16 + monoOffsets[q], 0.18, 0.42);
+      } else {
+        outS = clamp(sVal * 1.25, 0.25, 0.85);
+        outL = clamp(lVal * 0.52 + 0.12, 0.18, 0.48);
+      }
+      blobs[q] = hslToRgb(hVal, outS, outL);
+    }
+    return { base, blobs };
+  }
+  function createBackdropMeshRenderer(canvas) {
+    if (canvas) {
+      if (canvas.width !== MESH_SIZE) canvas.width = MESH_SIZE;
+      if (canvas.height !== MESH_SIZE) canvas.height = MESH_SIZE;
+    }
+    const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d", { alpha: false }) : null;
+    const startRgb = new Float32Array(15);
+    const currentRgb = new Float32Array(15);
+    const targetRgb = new Float32Array(15);
+    const writePaletteInto = (arr, palette) => {
+      const b = palette && palette.base || DEFAULT_BASE;
+      arr[0] = b[0];
+      arr[1] = b[1];
+      arr[2] = b[2];
+      const bl = palette && palette.blobs || DEFAULT_BLOBS;
+      for (let i = 0; i < 4; i++) {
+        const c = bl[i] || DEFAULT_BLOBS[i];
+        const o = 3 + i * 3;
+        arr[o] = c[0];
+        arr[o + 1] = c[1];
+        arr[o + 2] = c[2];
+      }
+    };
+    writePaletteInto(startRgb, { base: DEFAULT_BASE, blobs: DEFAULT_BLOBS });
+    writePaletteInto(currentRgb, { base: DEFAULT_BASE, blobs: DEFAULT_BLOBS });
+    writePaletteInto(targetRgb, { base: DEFAULT_BASE, blobs: DEFAULT_BLOBS });
+    const cachedIntRgb = new Int16Array(15);
+    cachedIntRgb.fill(-1);
+    const cachedSolid = new Array(5).fill("");
+    const cachedFadeIn = new Array(5).fill("");
+    const cachedFadeMid = new Array(5).fill("");
+    const cachedFadeOut = new Array(5).fill("");
+    const blobConfigs = [
+      { colorIdx: 1, baseX: 0.24, baseY: 0.26, ampX: 0.22, ampY: 0.18, fx: 0.27, fy: 0.19, px: 0, py: 0.8, radius: 0.78, alpha: 0.86 },
+      { colorIdx: 2, baseX: 0.76, baseY: 0.24, ampX: 0.2, ampY: 0.22, fx: 0.21, fy: 0.31, px: 1.7, py: 0.2, radius: 0.74, alpha: 0.8 },
+      { colorIdx: 3, baseX: 0.26, baseY: 0.78, ampX: 0.24, ampY: 0.16, fx: 0.18, fy: 0.29, px: 3.1, py: 2, radius: 0.8, alpha: 0.78 },
+      { colorIdx: 4, baseX: 0.76, baseY: 0.76, ampX: 0.22, ampY: 0.2, fx: 0.25, fy: 0.17, px: 4.5, py: 1.3, radius: 0.76, alpha: 0.82 },
+      { colorIdx: 2, baseX: 0.5, baseY: 0.5, ampX: 0.2, ampY: 0.16, fx: 0.15, fy: 0.23, px: 2.3, py: 3.8, radius: 0.64, alpha: 0.42 }
+    ];
+    let vignetteGrad = null;
+    if (ctx && typeof ctx.createLinearGradient === "function") {
+      vignetteGrad = ctx.createLinearGradient(0, 0, 0, MESH_SIZE);
+      vignetteGrad.addColorStop(0, "rgba(6, 7, 12, 0.52)");
+      vignetteGrad.addColorStop(0.32, "rgba(6, 7, 12, 0.26)");
+      vignetteGrad.addColorStop(0.68, "rgba(6, 7, 12, 0.22)");
+      vignetteGrad.addColorStop(1, "rgba(6, 7, 12, 0.56)");
+    }
+    let phase = 0;
+    let fadeElapsedMs = CROSSFADE_DURATION_MS;
+    let accumMs = FRAME_INTERVAL_MS;
+    let needsStaticDraw = true;
+    let disposed = false;
+    const refreshColorCache = () => {
+      for (let slot = 0; slot < 5; slot++) {
+        const o = slot * 3;
+        const r = Math.round(clamp(currentRgb[o], 0, 255));
+        const g = Math.round(clamp(currentRgb[o + 1], 0, 255));
+        const b = Math.round(clamp(currentRgb[o + 2], 0, 255));
+        if (cachedIntRgb[o] !== r || cachedIntRgb[o + 1] !== g || cachedIntRgb[o + 2] !== b) {
+          cachedIntRgb[o] = r;
+          cachedIntRgb[o + 1] = g;
+          cachedIntRgb[o + 2] = b;
+          cachedSolid[slot] = `rgb(${r},${g},${b})`;
+          cachedFadeIn[slot] = `rgba(${r},${g},${b},1)`;
+          cachedFadeMid[slot] = `rgba(${r},${g},${b},0.46)`;
+          cachedFadeOut[slot] = `rgba(${r},${g},${b},0)`;
+        }
+      }
+    };
+    const renderFrame = (beatEnergy) => {
+      if (!ctx || disposed) return;
+      refreshColorCache();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = cachedSolid[0];
+      ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
+      const beatBoost = clamp(beatEnergy || 0, 0, 1);
+      const radiusScale = 1 + beatBoost * 0.06;
+      const alphaBoost = 1 + beatBoost * 0.07;
+      for (let i = 0; i < blobConfigs.length; i++) {
+        const cfg = blobConfigs[i];
+        const cx = (cfg.baseX + Math.sin(phase * cfg.fx + cfg.px) * cfg.ampX) * MESH_SIZE;
+        const cy = (cfg.baseY + Math.cos(phase * cfg.fy + cfg.py) * cfg.ampY) * MESH_SIZE;
+        const rad = cfg.radius * radiusScale * MESH_SIZE;
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        grad.addColorStop(0, cachedFadeIn[cfg.colorIdx]);
+        grad.addColorStop(0.45, cachedFadeMid[cfg.colorIdx]);
+        grad.addColorStop(1, cachedFadeOut[cfg.colorIdx]);
+        ctx.globalAlpha = Math.min(1, cfg.alpha * alphaBoost);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
+      }
+      ctx.globalAlpha = 1;
+      if (vignetteGrad) {
+        ctx.fillStyle = vignetteGrad;
+        ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
+      }
+    };
+    const advanceCrossfade = (dtMs) => {
+      if (fadeElapsedMs >= CROSSFADE_DURATION_MS) return true;
+      fadeElapsedMs += Math.max(0, dtMs);
+      if (fadeElapsedMs >= CROSSFADE_DURATION_MS) {
+        fadeElapsedMs = CROSSFADE_DURATION_MS;
+        for (let i = 0; i < 15; i++) currentRgb[i] = targetRgb[i];
+        return true;
+      }
+      const u = fadeElapsedMs / CROSSFADE_DURATION_MS;
+      const t = u * u * (3 - 2 * u);
+      for (let i = 0; i < 15; i++) {
+        currentRgb[i] = startRgb[i] + (targetRgb[i] - startRgb[i]) * t;
+      }
+      return false;
+    };
+    return {
+      /**
+       * Smoothly transitions toward a new 5-color mesh palette in place (1.2s).
+       * @param {{ base: [number, number, number], blobs: [number, number, number][] }} palette
+       * @param {{ immediate?: boolean }} [opts]
+       */
+      setPalette(palette, opts) {
+        if (disposed || !palette) return;
+        for (let i = 0; i < 15; i++) startRgb[i] = currentRgb[i];
+        writePaletteInto(targetRgb, palette);
+        if (opts && opts.immediate) {
+          for (let i = 0; i < 15; i++) currentRgb[i] = targetRgb[i];
+          fadeElapsedMs = CROSSFADE_DURATION_MS;
+        } else {
+          fadeElapsedMs = 0;
+        }
+        accumMs = FRAME_INTERVAL_MS;
+        needsStaticDraw = true;
+      },
+      /**
+       * Resets palette back to the dark neutral fallback.
+       */
+      reset() {
+        this.setPalette({ base: DEFAULT_BASE, blobs: DEFAULT_BLOBS });
+      },
+      /**
+       * Advances simulation & redraws at most every FRAME_INTERVAL_MS (41ms ≈ 24fps).
+       * Returns `{ drew, settled }` so callers can idle-park cleanly.
+       *
+       * @param {number} deltaMs
+       * @param {{ isPlaying?: boolean, reducedMotion?: boolean, hidden?: boolean, enabled?: boolean, beatEnergy?: number }} [opts]
+       * @returns {{ drew: boolean, settled: boolean }}
+       */
+      step(deltaMs, opts) {
+        if (disposed) return { drew: false, settled: true };
+        const o = opts || {};
+        const enabled = o.enabled !== false;
+        const hidden = Boolean(o.hidden);
+        if (!enabled || hidden) {
+          return { drew: false, settled: true };
+        }
+        const reduced = Boolean(o.reducedMotion);
+        if (reduced) {
+          if (!needsStaticDraw) {
+            return { drew: false, settled: true };
+          }
+          for (let i = 0; i < 15; i++) currentRgb[i] = targetRgb[i];
+          fadeElapsedMs = CROSSFADE_DURATION_MS;
+          needsStaticDraw = false;
+          accumMs = 0;
+          renderFrame(0);
+          return { drew: true, settled: true };
+        }
+        const isPlaying2 = Boolean(o.isPlaying);
+        const dt = Math.max(0, Math.min(250, deltaMs || 0));
+        const wasFading = fadeElapsedMs < CROSSFADE_DURATION_MS;
+        if (!isPlaying2 && !wasFading && !needsStaticDraw) {
+          return { drew: false, settled: true };
+        }
+        accumMs += dt;
+        if (accumMs < FRAME_INTERVAL_MS && !needsStaticDraw) {
+          const stillActive = isPlaying2 || wasFading;
+          return { drew: false, settled: !stillActive };
+        }
+        const stepMs = accumMs > 0 ? Math.min(250, accumMs) : FRAME_INTERVAL_MS;
+        accumMs = 0;
+        needsStaticDraw = false;
+        if (isPlaying2) {
+          phase += stepMs * 1e-3;
+        }
+        const fadeDone = advanceCrossfade(stepMs);
+        renderFrame(isPlaying2 ? o.beatEnergy || 0 : 0);
+        const settled = !isPlaying2 && fadeDone;
+        return { drew: true, settled };
+      },
+      /**
+       * Clears the canvas backing store.
+       */
+      clear() {
+        if (!ctx || disposed) return;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = `rgb(${DEFAULT_BASE[0]},${DEFAULT_BASE[1]},${DEFAULT_BASE[2]})`;
+        ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
+      },
+      /**
+       * Releases resources when permanently tearing down.
+       */
+      dispose() {
+        disposed = true;
+        vignetteGrad = null;
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      },
+      /** Exposed for tests / diagnostics. */
+      getPhase() {
+        return phase;
+      },
+      getFadeProgress() {
+        return Math.min(1, fadeElapsedMs / CROSSFADE_DURATION_MS);
+      }
+    };
+  }
+  var BackdropMesh = {
+    MESH_SIZE,
+    FRAME_INTERVAL_MS,
+    CROSSFADE_DURATION_MS,
+    extractMeshPalette,
+    createBackdropMeshRenderer
+  };
+
+  // frontend/src/custom-select.js
+  var SELECT_SELECTOR = "select.provider-select, select.cust-select, select.sp-select";
+  var CLOSE_DURATION_MS = 150;
+  var MENU_OFFSET_PX = 6;
+  var VIEWPORT_MARGIN_PX = 10;
+  var MIN_MENU_HEIGHT_PX = 120;
+  var MAX_MENU_HEIGHT_PX = 260;
+  var controllers = /* @__PURE__ */ new WeakMap();
+  var activeControllers = /* @__PURE__ */ new Set();
+  var openController = null;
+  var globalListenersBound = false;
+  var autoInitBound = false;
+  var menuIdCounter = 0;
+  function computeMenuPlacement(rect, viewport, desiredHeight, desiredWidth) {
+    const vw = Math.max(200, viewport.width || 800);
+    const vh = Math.max(200, viewport.height || 600);
+    const spaceBelow = vh - rect.bottom - MENU_OFFSET_PX - VIEWPORT_MARGIN_PX;
+    const spaceAbove = rect.top - MENU_OFFSET_PX - VIEWPORT_MARGIN_PX;
+    const needed = Math.min(Math.max(desiredHeight || 160, 48), MAX_MENU_HEIGHT_PX);
+    let placement = "bottom";
+    if (spaceBelow < needed && spaceAbove > spaceBelow) {
+      placement = "top";
+    }
+    const available = placement === "bottom" ? spaceBelow : spaceAbove;
+    const maxHeight = Math.max(
+      Math.min(MIN_MENU_HEIGHT_PX, Math.max(48, available)),
+      Math.min(MAX_MENU_HEIGHT_PX, Math.max(48, available))
+    );
+    const width = Math.min(
+      Math.max(rect.width || 160, desiredWidth || rect.width || 160),
+      Math.min(320, vw - VIEWPORT_MARGIN_PX * 2)
+    );
+    let left = rect.left;
+    if (left + width > vw - VIEWPORT_MARGIN_PX) {
+      left = rect.right - width;
+    }
+    if (left < VIEWPORT_MARGIN_PX) {
+      left = VIEWPORT_MARGIN_PX;
+    }
+    if (placement === "bottom") {
+      return {
+        placement,
+        left: Math.round(left),
+        top: Math.round(rect.bottom + MENU_OFFSET_PX),
+        bottom: null,
+        width: Math.round(width),
+        maxHeight: Math.round(maxHeight)
+      };
+    }
+    return {
+      placement,
+      left: Math.round(left),
+      top: null,
+      bottom: Math.round(vh - rect.top + MENU_OFFSET_PX),
+      width: Math.round(width),
+      maxHeight: Math.round(maxHeight)
+    };
+  }
+  function createChevronSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "paprika-select-chevron");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", "6 9 12 15 18 9");
+    svg.appendChild(poly);
+    return svg;
+  }
+  function createCheckSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "paprika-select-check");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", "3.5 8.5 6.5 11.5 12.5 4.5");
+    svg.appendChild(poly);
+    return svg;
+  }
+  function getSelectedOption(select) {
+    const options = select.options;
+    if (!options || options.length === 0) return null;
+    if (typeof select.selectedIndex === "number" && select.selectedIndex >= 0 && options[select.selectedIndex]) {
+      return options[select.selectedIndex];
+    }
+    const val = select.value;
+    for (let i = 0; i < options.length; i++) {
+      if (options[i].value === val) return options[i];
+    }
+    return options[0] || null;
+  }
+  function applyTriggerClasses(select, trigger) {
+    trigger.classList.toggle("paprika-select-trigger--provider", select.classList.contains("provider-select"));
+    trigger.classList.toggle("paprika-select-trigger--cust", select.classList.contains("cust-select"));
+    trigger.classList.toggle("paprika-select-trigger--sm", select.classList.contains("cust-select-sm"));
+    trigger.classList.toggle("paprika-select-trigger--sp", select.classList.contains("sp-select"));
+  }
+  function findAriaLabel(select) {
+    const explicit = select.getAttribute && select.getAttribute("aria-label");
+    if (explicit) return explicit;
+    if (select.id && typeof document.querySelector === "function") {
+      const label = document.querySelector(`label[for="${select.id}"]`);
+      if (label && label.textContent) return label.textContent.trim();
+    }
+    return "";
+  }
+  var SelectController = class {
+    /**
+     * @param {HTMLSelectElement} select
+     */
+    constructor(select) {
+      this.select = select;
+      this.menuId = `paprika-select-menu-${++menuIdCounter}`;
+      this.isOpen = false;
+      this.focusedIndex = -1;
+      this.closeTimer = null;
+      this.openRaf = null;
+      this.observer = null;
+      this.optionNodes = [];
+      select.classList.add("paprika-select-native");
+      select.setAttribute("aria-hidden", "true");
+      select.tabIndex = -1;
+      const wrap = select.closest ? select.closest(".sp-select-wrap") : null;
+      if (wrap) wrap.classList.add("has-paprika-select");
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "paprika-select-trigger";
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-expanded", "false");
+      trigger.setAttribute("aria-controls", this.menuId);
+      applyTriggerClasses(select, trigger);
+      const ariaLabel = findAriaLabel(select);
+      if (ariaLabel) trigger.setAttribute("aria-label", ariaLabel);
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "paprika-select-label";
+      trigger.appendChild(labelSpan);
+      trigger.appendChild(createChevronSvg());
+      this.trigger = trigger;
+      this.labelSpan = labelSpan;
+      if (select.parentNode) {
+        select.parentNode.insertBefore(trigger, select.nextSibling);
+      }
+      const menu = document.createElement("div");
+      menu.id = this.menuId;
+      menu.className = "paprika-select-menu";
+      menu.setAttribute("role", "listbox");
+      if (ariaLabel) menu.setAttribute("aria-label", ariaLabel);
+      menu.hidden = true;
+      this.menu = menu;
+      this.onTriggerClick = this.handleTriggerClick.bind(this);
+      this.onTriggerKeyDown = this.handleTriggerKeyDown.bind(this);
+      this.onNativeChange = this.handleNativeChange.bind(this);
+      this.onMenuClick = this.handleMenuClick.bind(this);
+      trigger.addEventListener("click", this.onTriggerClick);
+      trigger.addEventListener("keydown", this.onTriggerKeyDown);
+      select.addEventListener("change", this.onNativeChange);
+      menu.addEventListener("click", this.onMenuClick);
+      if (typeof MutationObserver !== "undefined") {
+        this.observer = new MutationObserver(() => {
+          this.sync();
+        });
+        this.observer.observe(select, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["selected", "disabled", "label"]
+        });
+      }
+      this.sync();
+    }
+    sync() {
+      const sel = this.select;
+      const isDisabled = Boolean(sel.disabled);
+      this.trigger.disabled = isDisabled;
+      this.trigger.classList.toggle("is-disabled", isDisabled);
+      applyTriggerClasses(sel, this.trigger);
+      const selectedOpt = getSelectedOption(sel);
+      this.labelSpan.textContent = selectedOpt ? selectedOpt.textContent || "" : "";
+      if (this.isOpen) {
+        this.renderOptions();
+      }
+    }
+    renderOptions() {
+      const menu = this.menu;
+      menu.textContent = "";
+      this.optionNodes = [];
+      const sel = this.select;
+      const options = Array.from(sel.options || []);
+      const currentValue = sel.value;
+      options.forEach((opt, index) => {
+        const isSelected = opt.value === currentValue || currentValue === "" && opt.selected;
+        const isDisabled = Boolean(opt.disabled);
+        const item = document.createElement("div");
+        item.className = "paprika-select-option";
+        if (isSelected) item.classList.add("is-selected");
+        if (isDisabled) item.classList.add("is-disabled");
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", isSelected ? "true" : "false");
+        if (isDisabled) item.setAttribute("aria-disabled", "true");
+        item.dataset.value = opt.value;
+        item.dataset.index = String(index);
+        const text = document.createElement("span");
+        text.className = "paprika-select-option-label";
+        text.textContent = opt.textContent || "";
+        item.appendChild(text);
+        if (isSelected) {
+          item.appendChild(createCheckSvg());
+        }
+        item.addEventListener("mouseenter", () => {
+          if (!isDisabled) this.setFocusedIndex(index, false);
+        });
+        menu.appendChild(item);
+        this.optionNodes.push(item);
+      });
+    }
+    /**
+     * @param {number} index
+     * @param {boolean} [scrollIntoView=true]
+     */
+    setFocusedIndex(index, scrollIntoView = true) {
+      if (!this.optionNodes.length) {
+        this.focusedIndex = -1;
+        return;
+      }
+      const clamped = Math.max(0, Math.min(this.optionNodes.length - 1, index));
+      this.focusedIndex = clamped;
+      this.optionNodes.forEach((node, i) => {
+        node.classList.toggle("is-focused", i === clamped);
+      });
+      if (scrollIntoView) {
+        const target = this.optionNodes[clamped];
+        if (target && typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({ block: "nearest" });
+        }
+      }
+    }
+    /**
+     * @param {number} startIndex
+     * @param {1 | -1} delta
+     * @returns {number}
+     */
+    findNextEnabledIndex(startIndex, delta) {
+      const opts = this.select.options;
+      if (!opts || !opts.length) return -1;
+      let idx = startIndex;
+      for (let i = 0; i < opts.length; i++) {
+        idx += delta;
+        if (idx < 0 || idx >= opts.length) return startIndex >= 0 ? startIndex : 0;
+        if (!opts[idx].disabled) return idx;
+      }
+      return startIndex >= 0 ? startIndex : 0;
+    }
+    positionMenu() {
+      if (!this.trigger.getBoundingClientRect) return;
+      const rect = this.trigger.getBoundingClientRect();
+      const viewport = {
+        width: typeof window !== "undefined" ? window.innerWidth : 1024,
+        height: typeof window !== "undefined" ? window.innerHeight : 768
+      };
+      const optionCount = this.select.options ? this.select.options.length : 0;
+      const estimatedHeight = Math.min(MAX_MENU_HEIGHT_PX, Math.max(44, optionCount * 34 + 12));
+      const measuredHeight = this.menu.scrollHeight > 0 ? this.menu.scrollHeight : estimatedHeight;
+      const placement = computeMenuPlacement(rect, viewport, measuredHeight, Math.max(rect.width, 160));
+      this.menu.dataset.placement = placement.placement;
+      this.menu.style.left = `${placement.left}px`;
+      this.menu.style.minWidth = `${placement.width}px`;
+      this.menu.style.maxHeight = `${placement.maxHeight}px`;
+      if (placement.placement === "bottom") {
+        this.menu.style.top = `${placement.top}px`;
+        this.menu.style.bottom = "auto";
+      } else {
+        this.menu.style.top = "auto";
+        this.menu.style.bottom = `${placement.bottom}px`;
+      }
+    }
+    open() {
+      if (this.select.disabled) return;
+      if (openController && openController !== this) {
+        openController.close(false);
+      }
+      if (this.closeTimer !== null) {
+        clearTimeout(this.closeTimer);
+        this.closeTimer = null;
+      }
+      if (this.openRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(this.openRaf);
+        this.openRaf = null;
+      }
+      this.isOpen = true;
+      openController = this;
+      this.sync();
+      this.renderOptions();
+      const menu = this.menu;
+      if (document.body && menu.parentNode !== document.body) {
+        document.body.appendChild(menu);
+      }
+      menu.hidden = false;
+      menu.classList.remove("is-closing");
+      menu.classList.remove("is-open");
+      this.positionMenu();
+      this.trigger.classList.add("is-open");
+      this.trigger.setAttribute("aria-expanded", "true");
+      const selectedIdx = Math.max(0, this.optionNodes.findIndex((n) => n.classList.contains("is-selected")));
+      this.setFocusedIndex(selectedIdx, true);
+      if (prefersReducedMotion()) {
+        menu.classList.add("is-open");
+      } else if (typeof requestAnimationFrame === "function") {
+        this.openRaf = requestAnimationFrame(() => {
+          this.openRaf = null;
+          if (this.isOpen) menu.classList.add("is-open");
+        });
+      } else {
+        menu.classList.add("is-open");
+      }
+    }
+    /**
+     * @param {boolean} [restoreFocus=false]
+     */
+    close(restoreFocus = false) {
+      if (!this.isOpen && this.menu.hidden) return;
+      this.isOpen = false;
+      if (openController === this) openController = null;
+      if (this.openRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(this.openRaf);
+        this.openRaf = null;
+      }
+      this.trigger.classList.remove("is-open");
+      this.trigger.setAttribute("aria-expanded", "false");
+      const menu = this.menu;
+      menu.classList.remove("is-open");
+      const finalize = () => {
+        this.closeTimer = null;
+        if (this.isOpen) return;
+        menu.classList.remove("is-closing");
+        menu.hidden = true;
+        if (menu.parentNode) {
+          menu.parentNode.removeChild(menu);
+        }
+      };
+      if (prefersReducedMotion()) {
+        finalize();
+      } else {
+        menu.classList.add("is-closing");
+        if (this.closeTimer !== null) clearTimeout(this.closeTimer);
+        this.closeTimer = setTimeout(finalize, CLOSE_DURATION_MS);
+      }
+      if (restoreFocus && typeof this.trigger.focus === "function") {
+        this.trigger.focus();
+      }
+    }
+    /**
+     * @param {number} index
+     */
+    selectIndex(index) {
+      const opts = this.select.options;
+      if (!opts || !opts[index] || opts[index].disabled) return;
+      const opt = opts[index];
+      this.select.value = opt.value;
+      this.labelSpan.textContent = opt.textContent || "";
+      this.close(true);
+      this.select.dispatchEvent(new Event("change", { bubbles: true }));
+      this.sync();
+    }
+    /**
+     * @param {MouseEvent} e
+     */
+    handleTriggerClick(e) {
+      e.stopPropagation();
+      if (this.isOpen) {
+        this.close(false);
+      } else {
+        this.open();
+      }
+    }
+    /**
+     * @param {KeyboardEvent} e
+     */
+    handleTriggerKeyDown(e) {
+      if (this.select.disabled) return;
+      const opts = this.select.options;
+      if (!opts || !opts.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!this.isOpen) {
+          this.open();
+          return;
+        }
+        this.setFocusedIndex(this.findNextEnabledIndex(this.focusedIndex, 1), true);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!this.isOpen) {
+          this.open();
+          return;
+        }
+        this.setFocusedIndex(this.findNextEnabledIndex(this.focusedIndex, -1), true);
+      } else if (e.key === "Home" && this.isOpen) {
+        e.preventDefault();
+        const first = this.findNextEnabledIndex(-1, 1);
+        this.setFocusedIndex(first, true);
+      } else if (e.key === "End" && this.isOpen) {
+        e.preventDefault();
+        const last = this.findNextEnabledIndex(opts.length, -1);
+        this.setFocusedIndex(last, true);
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (this.isOpen) {
+          e.preventDefault();
+          if (this.focusedIndex >= 0) {
+            this.selectIndex(this.focusedIndex);
+          }
+        }
+      } else if (e.key === "Escape" && this.isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.close(true);
+      } else if (e.key === "Tab" && this.isOpen) {
+        this.close(false);
+      }
+    }
+    handleNativeChange() {
+      this.sync();
+    }
+    /**
+     * @param {MouseEvent} e
+     */
+    handleMenuClick(e) {
+      e.stopPropagation();
+      const target = (
+        /** @type {HTMLElement | null} */
+        e.target
+      );
+      const item = (
+        /** @type {HTMLElement | null} */
+        target && target.closest ? target.closest(".paprika-select-option") : null
+      );
+      if (!item || item.classList.contains("is-disabled")) return;
+      const idx = parseInt(item.dataset.index || "-1", 10);
+      if (idx >= 0) {
+        this.selectIndex(idx);
+      }
+    }
+    destroy() {
+      if (this.closeTimer !== null) clearTimeout(this.closeTimer);
+      if (this.openRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(this.openRaf);
+      }
+      if (this.observer) this.observer.disconnect();
+      this.trigger.removeEventListener("click", this.onTriggerClick);
+      this.trigger.removeEventListener("keydown", this.onTriggerKeyDown);
+      this.select.removeEventListener("change", this.onNativeChange);
+      this.menu.removeEventListener("click", this.onMenuClick);
+      if (this.menu.parentNode) this.menu.parentNode.removeChild(this.menu);
+      if (this.trigger.parentNode) this.trigger.parentNode.removeChild(this.trigger);
+      this.select.classList.remove("paprika-select-native");
+      this.select.removeAttribute("aria-hidden");
+      if (openController === this) openController = null;
+      activeControllers.delete(this);
+      controllers.delete(this.select);
+    }
+  };
+  function bindGlobalListeners() {
+    if (globalListenersBound || typeof window === "undefined" || typeof document === "undefined") return;
+    globalListenersBound = true;
+    window.addEventListener("pointerdown", (e) => {
+      if (!openController) return;
+      const target = (
+        /** @type {Node | null} */
+        e.target
+      );
+      if (!target) return;
+      if (openController.trigger.contains(target) || openController.menu.contains(target)) {
+        return;
+      }
+      openController.close(false);
+    }, true);
+    window.addEventListener("scroll", (e) => {
+      if (!openController) return;
+      const target = (
+        /** @type {Node | null} */
+        e.target
+      );
+      if (target && (target === openController.menu || openController.menu.contains && openController.menu.contains(target))) {
+        return;
+      }
+      openController.close(false);
+    }, true);
+    window.addEventListener("resize", () => {
+      if (openController) openController.close(false);
+    });
+  }
+  function closeAllCustomSelects(opts = {}) {
+    if (!openController) return false;
+    openController.close(Boolean(opts.restoreFocus));
+    return true;
+  }
+  function upgradeCustomSelects(root) {
+    if (typeof document === "undefined") return 0;
+    bindGlobalListeners();
+    const scope = root || document;
+    if (typeof scope.querySelectorAll !== "function") return 0;
+    activeControllers.forEach((ctrl) => {
+      if (ctrl.select.isConnected === false) {
+        ctrl.destroy();
+      }
+    });
+    const nodes = scope.querySelectorAll(SELECT_SELECTOR);
+    let count = 0;
+    nodes.forEach((node) => {
+      const sel = (
+        /** @type {HTMLSelectElement} */
+        node
+      );
+      const existing = controllers.get(sel);
+      if (existing) {
+        existing.sync();
+      } else {
+        const ctrl = new SelectController(sel);
+        controllers.set(sel, ctrl);
+        activeControllers.add(ctrl);
+      }
+      count++;
+    });
+    return count;
+  }
+  function syncCustomSelects(root) {
+    return upgradeCustomSelects(root);
+  }
+  function initCustomSelectAutoUpgrade() {
+    if (autoInitBound || typeof document === "undefined") return;
+    autoInitBound = true;
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => {
+        syncCustomSelects();
+      }, { once: true });
+    } else {
+      syncCustomSelects();
+    }
+  }
+  var CustomSelect = {
+    upgradeCustomSelects,
+    syncCustomSelects,
+    closeAllCustomSelects,
+    computeMenuPlacement,
+    initCustomSelectAutoUpgrade
+  };
+
   // frontend/src/customization-bridge.js
   function getCustomSetting(path, fallback) {
     if (typeof window === "undefined" || !window.customization || typeof window.customization.get !== "function") {
@@ -438,11 +1397,11 @@
     const dur = typeof durationMs === "number" && Number.isFinite(durationMs) ? durationMs : 250;
     return 1 - smoothstep(FAST_MIN_DURATION_MS, FAST_MAX_DURATION_MS, dur);
   }
-  function clamp(val, min, max) {
+  function clamp2(val, min, max) {
     return val < min ? min : val > max ? max : val;
   }
   function smoothstep(edge0, edge1, x) {
-    const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+    const t = clamp2((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
     return t * t * (3 - 2 * t);
   }
   function safeFontSize(fontSizePx) {
@@ -471,7 +1430,7 @@
       };
     }
     const safeSettle = typeof settleMs === "number" && Number.isFinite(settleMs) && settleMs > 0 ? settleMs : BASELINE_SETTLE_MS;
-    const baseF = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+    const baseF = clamp2(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
     const fastWeight = typeof durationMs === "number" && Number.isFinite(durationMs) ? computeFastWeight(durationMs) : 0;
     const speedMult = 1 + 0.45 * fastWeight;
     const f = baseF * speedMult;
@@ -497,7 +1456,7 @@
       return { xTarget: 0, yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const rawIntensity = typeof opts.wordMotionIntensity === "number" ? opts.wordMotionIntensity : 1;
-    const intensity = Number.isFinite(rawIntensity) ? clamp(rawIntensity, 0, 2) : 1;
+    const intensity = Number.isFinite(rawIntensity) ? clamp2(rawIntensity, 0, 2) : 1;
     if (intensity <= 0) {
       return { xTarget: 0, yTarget: 0, sTarget: 1, eTarget: 0 };
     }
@@ -535,7 +1494,7 @@
     const glowMult = accent ? accent.glowMult : 1;
     const xRatio = accent ? accent.xRatio : 0;
     const chorusBoost = !accent && opts.isChorus ? CHORUS_SWELL_BOOST : 1;
-    const p = clamp(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
+    const p = clamp2(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
     const fastWeight = computeFastWeight(dur);
     const sustainWeight = computeSustainWeight(dur);
     const rampEnd = 0.45 - 0.2 * fastWeight;
@@ -545,7 +1504,7 @@
     let yTarget = restY * rise || 0;
     const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity * scaleMult : 1;
     let sTarget = 1 + (normalScale - 1) * rise;
-    let eTarget = clamp((0.35 + 0.65 * rise) * glowMult, 0, 1);
+    let eTarget = clamp2((0.35 + 0.65 * rise) * glowMult, 0, 1);
     if (stretchEnabled && sustainWeight > 0) {
       let heldEnv = 1;
       if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
@@ -557,7 +1516,7 @@
       const peakBonus = (preset.sPeakMax - 1) * sustainWeight * chorusBoost * intensity * scaleMult;
       const sustainScale = 1 + peakBonus * heldEnv;
       sTarget = Math.max(sTarget, sustainScale);
-      eTarget = clamp(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
+      eTarget = clamp2(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
     }
     if (p > 0.7 && opts.isLineActive) {
       const tail = smoothstep(0.7, 1, p);
@@ -568,7 +1527,7 @@
   }
   function computeCharWaveBump(charIdx, numChars, progress, durationMs) {
     if (numChars <= 1) return 0;
-    const p = clamp(progress, 0, 1);
+    const p = clamp2(progress, 0, 1);
     if (p <= 0 || p >= 1) return 0;
     const s = Math.sin(p * Math.PI);
     const env = s * s;
@@ -581,11 +1540,11 @@
   }
   function computeCharHoldTransform(effectId, charIdx, numChars, progress, sustainWeight, fontSizePx = DEFAULT_FONT_SIZE_PX, intensity = 1) {
     if (numChars <= 1) return { y: 0, s: 1 };
-    const p = clamp(typeof progress === "number" ? progress : 0, 0, 1);
+    const p = clamp2(typeof progress === "number" ? progress : 0, 0, 1);
     if (p <= 0 || p >= 1) return { y: 0, s: 1 };
-    const sustainW = typeof sustainWeight === "number" && Number.isFinite(sustainWeight) ? clamp(sustainWeight, 0, 1) : 0;
+    const sustainW = typeof sustainWeight === "number" && Number.isFinite(sustainWeight) ? clamp2(sustainWeight, 0, 1) : 0;
     if (sustainW <= 0) return { y: 0, s: 1 };
-    const safeInt = typeof intensity === "number" && Number.isFinite(intensity) ? clamp(intensity, 0, 2) : 1;
+    const safeInt = typeof intensity === "number" && Number.isFinite(intensity) ? clamp2(intensity, 0, 2) : 1;
     if (safeInt <= 0) return { y: 0, s: 1 };
     const sinP = Math.sin(p * Math.PI);
     const env = sinP * sinP;
@@ -662,7 +1621,7 @@
       if (!sylDom || !sylDom.element) return;
       const style = opts.mainAnimationStyle || "apple_flow";
       const rawIntensity = typeof opts.wordMotionIntensity === "number" ? opts.wordMotionIntensity : 1;
-      const intensity = Number.isFinite(rawIntensity) ? clamp(rawIntensity, 0, 2) : 1;
+      const intensity = Number.isFinite(rawIntensity) ? clamp2(rawIntensity, 0, 2) : 1;
       const fontSize = safeFontSize(opts.fontSizePx);
       if (opts.reducedMotion || style === "minimal_fade" || intensity <= 0) {
         if (sylDom._spring) {
@@ -733,7 +1692,7 @@
     }
     function step(deltaMs) {
       if (active.size === 0) return true;
-      const clampedMs = clamp(
+      const clampedMs = clamp2(
         typeof deltaMs === "number" && Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 16.6,
         0.1,
         MAX_DT_MS
@@ -806,7 +1765,7 @@
           st.lastTf = tf;
           el.style.transform = tf;
         }
-        const energyStr = clamp(st.e, 0, 1).toFixed(2);
+        const energyStr = clamp2(st.e, 0, 1).toFixed(2);
         if (energyStr !== st.lastEnergy && typeof el.style.setProperty === "function") {
           st.lastEnergy = energyStr;
           el.style.setProperty("--syl-energy", energyStr);
@@ -936,7 +1895,7 @@
     function step(deltaMs, baseScrollY = 0) {
       if (active.size === 0) return true;
       const safeBase = Number.isFinite(baseScrollY) ? baseScrollY : 0;
-      const clampedMs = clamp(
+      const clampedMs = clamp2(
         typeof deltaMs === "number" && Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 16.6,
         0.1,
         MAX_DT_MS
@@ -970,7 +1929,7 @@
           st.vy = 0;
         }
         const rawOffset = safeBase - st.y;
-        const offset = clamp(rawOffset, -180, 180);
+        const offset = clamp2(rawOffset, -180, 180);
         if (lineSettled && Math.abs(rawOffset) < LINE_Y_SETTLE_EPS) {
           if (st.lastTranslate !== "") {
             st.lastTranslate = "";
@@ -1418,6 +2377,13 @@
       SettingsStore,
       UNIFIED_SCHEMA_VERSION,
       customizationContract,
+      customSelect: CustomSelect,
+      backdropMesh: BackdropMesh,
+      MESH_SIZE,
+      FRAME_INTERVAL_MS,
+      CROSSFADE_DURATION_MS,
+      extractMeshPalette,
+      createBackdropMeshRenderer,
       createLyricSpringEngine,
       createLineCascadeEngine,
       computeCharWaveBump,
@@ -1445,6 +2411,10 @@
     if (!window.UIMotion) {
       window.UIMotion = UIMotion;
     }
+    window.syncCustomSelects = syncCustomSelects;
+    window.upgradeCustomSelects = upgradeCustomSelects;
+    window.closeAllCustomSelects = closeAllCustomSelects;
+    initCustomSelectAutoUpgrade();
   }
 
   // frontend/src/legacy-app.js
@@ -2046,6 +3016,7 @@
       e.stopPropagation();
       const willOpen = menu.hidden;
       closeAllFontDropdowns();
+      if (typeof window.closeAllCustomSelects === "function") window.closeAllCustomSelects();
       document.querySelectorAll(".sp-custom-select-menu").forEach((m) => {
         m.hidden = true;
         m.previousElementSibling?.classList.remove("active");
@@ -3736,6 +4707,15 @@
   var bgSkewVx = 0;
   var bgSkewVy = 0;
   function updateBackdropDrift(clampedDt) {
+    if (typeof isAuroraMeshEnabled === "function" && isAuroraMeshEnabled()) {
+      bgDriftSpeedVel = 0;
+      bgKickVx = 0;
+      bgKickVy = 0;
+      bgRotVel = 0;
+      bgSkewVx = 0;
+      bgSkewVy = 0;
+      return true;
+    }
     const layer = typeof currentCoverLayer !== "undefined" ? currentCoverLayer : null;
     if (!layer || !layer.style) return true;
     if (!isPlaying || reducedMotion || miniMode) {
@@ -4986,12 +5966,12 @@
     }
   }
   function tiltVector(clientX, clientY, rect) {
-    const clamp2 = (v) => Math.max(-1, Math.min(1, v));
+    const clamp3 = (v) => Math.max(-1, Math.min(1, v));
     const halfW = (rect && rect.width ? rect.width : 1) / 2;
     const halfH = (rect && rect.height ? rect.height : 1) / 2;
     return {
-      x: clamp2((clientX - (rect.left + halfW)) / halfW),
-      y: clamp2((clientY - (rect.top + halfH)) / halfH)
+      x: clamp3((clientX - (rect.left + halfW)) / halfW),
+      y: clamp3((clientY - (rect.top + halfH)) / halfH)
     };
   }
   window.tiltVector = tiltVector;
@@ -5994,6 +6974,7 @@
       });
       prefSel.value = current;
     }
+    if (typeof window.syncCustomSelects === "function") window.syncCustomSelects();
     if (!listEl) return;
     listEl.textContent = "";
     providerPrefsState.order.forEach((pid, idx) => {
@@ -6570,6 +7551,9 @@
       if (want === "lyrics") {
         refreshProviderSettings();
       }
+      if (typeof window.syncCustomSelects === "function") {
+        window.syncCustomSelects();
+      }
     });
   }
   function custColorToHex(colorStr) {
@@ -6752,6 +7736,9 @@
       themeBgTintInput.value = custColorToHex(cust.get("themes.theme_bg_tint") || "rgba(140, 100, 255, 0.20)");
     }
     syncSettingsGroupSummaries();
+    if (typeof window.syncCustomSelects === "function") {
+      window.syncCustomSelects();
+    }
   }
   window.syncCustomizationSettingsUI = syncCustomizationSettingsUI;
   function initSettingsTabs() {
@@ -6896,7 +7883,7 @@
         runSettingsSearch("");
       }
       if (e.key === "ArrowDown") {
-        const first = document.querySelector("#qp-body .sp-result .qp-row, #qp-body .sp-result .ttml-act, #qp-body .sp-result .sp-range-slider, #qp-body .sp-result .sp-action-btn, #qp-body .sp-result .sp-custom-select-trigger, #qp-body .sp-result .cust-preset-card");
+        const first = document.querySelector("#qp-body .sp-result .qp-row, #qp-body .sp-result .ttml-act, #qp-body .sp-result .sp-range-slider, #qp-body .sp-result .sp-action-btn, #qp-body .sp-result .paprika-select-trigger, #qp-body .sp-result .sp-custom-select-trigger, #qp-body .sp-result .cust-preset-card");
         if (first) {
           e.preventDefault();
           first.focus();
@@ -7130,6 +8117,11 @@
         e.preventDefault();
         e.stopPropagation();
         closeAllFontDropdowns(openFontMenu);
+        return;
+      }
+      if (typeof window.closeAllCustomSelects === "function" && window.closeAllCustomSelects({ restoreFocus: true })) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
       const openMenu = [...document.querySelectorAll(".sp-custom-select-menu")].find((m) => !m.hidden);
@@ -7432,6 +8424,120 @@
     });
   }
   window.scheduleCoverRebake = scheduleCoverRebake;
+  var MESH_SAMPLE_SIZE = 32;
+  var backdropMeshCanvas = null;
+  var backdropMeshRenderer = null;
+  var meshSampleCanvas = null;
+  var meshSampleCtx = null;
+  function isAuroraMeshEnabled() {
+    if (window.customization && typeof window.customization.get === "function") {
+      const val = window.customization.get("visuals.aurora_mesh_enabled");
+      if (val !== void 0 && val !== null) return val !== false;
+    }
+    if (typeof document !== "undefined" && document.documentElement && document.documentElement.getAttribute) {
+      return document.documentElement.getAttribute("data-aurora-mesh") !== "false";
+    }
+    return true;
+  }
+  function ensureBackdropMesh() {
+    if (backdropMeshRenderer && backdropMeshCanvas && backdropMeshCanvas.isConnected) {
+      return backdropMeshRenderer;
+    }
+    const mods = window.__paprikaModules;
+    if (!mods || typeof mods.createBackdropMeshRenderer !== "function") return null;
+    const backdrop = document.querySelector(".ambient-backdrop");
+    if (!backdrop) return null;
+    if (!backdropMeshCanvas) {
+      backdropMeshCanvas = document.createElement("canvas");
+      backdropMeshCanvas.className = "backdrop-mesh-canvas";
+      backdropMeshCanvas.width = mods.MESH_SIZE || 128;
+      backdropMeshCanvas.height = mods.MESH_SIZE || 128;
+      backdropMeshCanvas.setAttribute("aria-hidden", "true");
+    }
+    if (backdropMeshCanvas.parentNode !== backdrop) {
+      backdrop.insertBefore(backdropMeshCanvas, backdrop.firstChild);
+    }
+    if (!backdropMeshRenderer) {
+      backdropMeshRenderer = mods.createBackdropMeshRenderer(backdropMeshCanvas);
+    }
+    return backdropMeshRenderer;
+  }
+  function extractPaletteFromImage(image) {
+    const mods = window.__paprikaModules;
+    if (!image || !mods || typeof mods.extractMeshPalette !== "function") return null;
+    if (!meshSampleCanvas) {
+      meshSampleCanvas = document.createElement("canvas");
+      meshSampleCanvas.width = MESH_SAMPLE_SIZE;
+      meshSampleCanvas.height = MESH_SAMPLE_SIZE;
+      meshSampleCtx = meshSampleCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (!meshSampleCtx) return null;
+    try {
+      meshSampleCtx.clearRect(0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+      meshSampleCtx.drawImage(image, 0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+      const imgData = meshSampleCtx.getImageData(0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+      return mods.extractMeshPalette(imgData.data, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+    } catch (e) {
+      return null;
+    }
+  }
+  function sampleAndApplyMeshPalette(image) {
+    const renderer = ensureBackdropMesh();
+    if (!renderer) return false;
+    const palette = extractPaletteFromImage(image);
+    if (palette) {
+      renderer.setPalette(palette);
+    }
+    if (backdropMeshCanvas) {
+      backdropMeshCanvas.hidden = false;
+    }
+    if (reducedMotion || !isPlaying) {
+      renderer.step(41, {
+        isPlaying,
+        reducedMotion,
+        hidden: typeof document !== "undefined" ? document.hidden : false,
+        enabled: true,
+        beatEnergy: 0
+      });
+    }
+    if (typeof wakeRenderLoop === "function") wakeRenderLoop();
+    return true;
+  }
+  function hideBakedCoverLayers() {
+    if (currentCoverLayer) {
+      const prev = currentCoverLayer;
+      currentCoverLayer = null;
+      prev.classList.remove("active");
+      setTimeout(() => cleanupCoverLayer(prev), 1600);
+    }
+  }
+  function syncBackdropMode() {
+    const meshOn = isAuroraMeshEnabled();
+    const backdrop = document.querySelector(".ambient-backdrop");
+    if (meshOn) {
+      const renderer = ensureBackdropMesh();
+      if (backdropMeshCanvas) backdropMeshCanvas.hidden = false;
+      hideBakedCoverLayers();
+      if (renderer && lastBakedCoverImage) {
+        sampleAndApplyMeshPalette(lastBakedCoverImage);
+      } else if (renderer && typeof wakeRenderLoop === "function") {
+        wakeRenderLoop();
+      }
+    } else {
+      if (backdropMeshCanvas) backdropMeshCanvas.hidden = true;
+      if (backdrop && lastBakedCoverImage && !currentCoverLayer) {
+        const layer = document.createElement("canvas");
+        layer.className = "cover-art-blur";
+        layer.width = COVER_BAKE_SIZE;
+        layer.height = COVER_BAKE_SIZE;
+        bakeCoverArtCanvas(layer, lastBakedCoverImage);
+        backdrop.insertBefore(layer, backdrop.firstChild);
+        requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add("active")));
+        currentCoverLayer = layer;
+      }
+    }
+  }
+  window.syncBackdropMode = syncBackdropMode;
   var trackArtEl = document.getElementById("track-art");
   var sideArtEl = document.getElementById("side-art");
   var headerArtToken = 0;
@@ -7692,6 +8798,10 @@
         el.classList.remove("active");
         setTimeout(() => cleanupCoverLayer(el), 1600);
       }
+      if (backdropMeshRenderer) {
+        backdropMeshRenderer.reset();
+        if (typeof wakeRenderLoop === "function") wakeRenderLoop();
+      }
       if (trackArtEl) trackArtEl.classList.remove("visible");
       if (sideArtEl) sideArtEl.classList.remove("visible");
       return;
@@ -7710,6 +8820,12 @@
     img.onload = () => {
       if (token !== coverLayerToken) return;
       lastBakedCoverImage = img;
+      if (isAuroraMeshEnabled()) {
+        sampleAndApplyMeshPalette(img);
+        hideBakedCoverLayers();
+        return;
+      }
+      if (backdropMeshCanvas) backdropMeshCanvas.hidden = true;
       const layer = document.createElement("canvas");
       layer.className = "cover-art-blur";
       layer.width = COVER_BAKE_SIZE;
@@ -8188,8 +9304,45 @@
     rail.addEventListener("scroll", () => {
       if (window._activeSidebarTipTarget) updateTip(window._activeSidebarTipTarget);
     }, { capture: true, passive: true });
+    const SIDEBAR_MIN_WIDTH = 340;
+    const SIDEBAR_MIN_HEIGHT = 400;
+    const isWindowTooSmallForSidebar = () => window.innerWidth < SIDEBAR_MIN_WIDTH || window.innerHeight < SIDEBAR_MIN_HEIGHT;
+    const isInWindowControlsZone = (e) => {
+      if (!e) return false;
+      if (e.clientY <= 64 && e.clientX >= window.innerWidth - 110) return true;
+      const ctrls = document.querySelector("#app-header .window-controls, .window-controls");
+      if (ctrls && typeof ctrls.getBoundingClientRect === "function") {
+        const r = ctrls.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0) {
+          const padX = 28;
+          const padY = 20;
+          if (e.clientX >= r.left - padX && e.clientX <= r.right + padX && e.clientY >= r.top - padY && e.clientY <= r.bottom + padY) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    const syncSidebarSizeGuard = () => {
+      const tooSmall = isWindowTooSmallForSidebar();
+      document.body.classList.toggle("sidebar-disabled-small", tooSmall);
+      if (tooSmall) {
+        clearTimeout(revealTimer);
+        revealTimer = null;
+        clearTimeout(hideTimer);
+        hideTimer = null;
+        hideTip();
+        document.body.classList.remove("latency-rail-hot");
+        islandSprings.reveal.target = 0;
+        kickIslandPhysics();
+      }
+      return tooSmall;
+    };
+    syncSidebarSizeGuard();
+    window.addEventListener("resize", syncSidebarSizeGuard, { passive: true });
     const reveal = () => {
       if (Settings.get("showQuickControls", "1") === "0") return;
+      if (isWindowTooSmallForSidebar()) return;
       clearTimeout(hideTimer);
       hideTimer = null;
       clearTimeout(revealTimer);
@@ -8224,26 +9377,34 @@
     const pointerAtEdge = (e) => {
       if (!e || miniMode || document.body.classList.contains("resizing") || document.body.classList.contains("settings-open")) return false;
       if (Settings.get("showQuickControls", "1") === "0") return false;
+      if (isWindowTooSmallForSidebar() || isInWindowControlsZone(e)) return false;
       const atEdgeX = e.clientX >= window.innerWidth - 12;
       if (!atEdgeX) return false;
       const rect = rail ? rail.getBoundingClientRect() : null;
       const pad = 20;
-      const topBound = Math.max(36, rect && rect.height > 0 ? rect.top - pad : window.innerHeight * 0.5 - 160);
+      const topBound = Math.max(64, rect && rect.height > 0 ? rect.top - pad : window.innerHeight * 0.5 - 160);
       const bottomBound = Math.min(window.innerHeight - 22, rect && rect.height > 0 ? rect.bottom + pad : window.innerHeight * 0.5 + 160);
       return e.clientY >= topBound && e.clientY <= bottomBound;
     };
     window._pointerAtEdge = pointerAtEdge;
     const isNearRail = (e) => {
-      if (!e || Settings.get("showQuickControls", "1") === "0") return false;
+      if (!e || Settings.get("showQuickControls", "1") === "0" || isWindowTooSmallForSidebar()) return false;
       const rect = rail ? rail.getBoundingClientRect() : null;
       const pad = 20;
-      const topBound = Math.max(36, rect && rect.height > 0 ? rect.top - pad : window.innerHeight * 0.5 - 160);
+      const topBound = Math.max(64, rect && rect.height > 0 ? rect.top - pad : window.innerHeight * 0.5 - 160);
       const bottomBound = Math.min(window.innerHeight - 22, rect && rect.height > 0 ? rect.bottom + pad : window.innerHeight * 0.5 + 160);
       const fallbackWidth = window.islandExpanded ? 350 : 92;
       const leftBound = rect && rect.left > 0 ? Math.min(rect.left - pad, window.innerWidth - fallbackWidth) : window.innerWidth - fallbackWidth;
       return e.clientX >= leftBound && e.clientY >= topBound && e.clientY <= bottomBound;
     };
     window.addEventListener("mousemove", (e) => {
+      if (isWindowTooSmallForSidebar()) {
+        if (revealTimer) {
+          clearTimeout(revealTimer);
+          revealTimer = null;
+        }
+        return;
+      }
       const isOpen = document.body.classList.contains("latency-rail-hot");
       const isHoveringRail = rail && typeof rail.matches === "function" ? rail.matches(":hover") : false;
       if (isOpen) {
@@ -8254,6 +9415,13 @@
           conceal();
         }
       } else {
+        if (isInWindowControlsZone(e)) {
+          if (revealTimer) {
+            clearTimeout(revealTimer);
+            revealTimer = null;
+          }
+          return;
+        }
         if (pointerAtEdge(e)) {
           if (!revealTimer) {
             revealTimer = setTimeout(reveal, 60);
@@ -9767,7 +10935,18 @@
       const reactiveSettled = !(window.customizationModules && window.customizationModules.reactive) || window.customizationModules.reactive._allSettled;
       const custArtwork = window.customizationModules && window.customizationModules.artwork;
       const artworkSettled = !custArtwork || !custArtwork._homing && custArtwork.angularVel === 0;
-      springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
+      let meshSettled = true;
+      if (backdropMeshRenderer) {
+        const meshRes = backdropMeshRenderer.step(delta, {
+          isPlaying,
+          reducedMotion,
+          hidden: typeof document !== "undefined" ? document.hidden : false,
+          enabled: isAuroraMeshEnabled(),
+          beatEnergy: Math.min(1, Math.abs(beatSpringPos))
+        });
+        meshSettled = meshRes.settled;
+      }
+      springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled && meshSettled;
     } catch (err) {
       reportRenderLoopError(err);
     }
@@ -12082,6 +13261,7 @@
         opt.selected = true;
         select.appendChild(opt);
       }
+      if (typeof window.syncCustomSelects === "function") window.syncCustomSelects();
     },
     renderProfilesPanel() {
       const select = document.getElementById("profile-select");
@@ -12159,121 +13339,9 @@
     }
   };
   function initCustomSelects() {
-    const selects = document.querySelectorAll(".sp-select-wrap select.sp-select");
-    selects.forEach((sel) => {
-      const wrap = sel.closest(".sp-select-wrap");
-      if (!wrap) return;
-      sel.style.display = "none";
-      let customWrap = wrap.querySelector(".sp-custom-select-wrap");
-      if (!customWrap) {
-        customWrap = document.createElement("div");
-        customWrap.className = "sp-custom-select-wrap";
-        const trigger2 = document.createElement("button");
-        trigger2.type = "button";
-        trigger2.className = "sp-custom-select-trigger";
-        trigger2.setAttribute("aria-haspopup", "listbox");
-        trigger2.setAttribute("aria-expanded", "false");
-        const label2 = document.createElement("span");
-        label2.className = "sp-custom-select-label";
-        const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        chevron.setAttribute("class", "sp-custom-select-chevron");
-        chevron.setAttribute("viewBox", "0 0 24 24");
-        chevron.setAttribute("fill", "none");
-        chevron.setAttribute("stroke", "currentColor");
-        chevron.setAttribute("stroke-width", "2.2");
-        chevron.setAttribute("stroke-linecap", "round");
-        chevron.setAttribute("stroke-linejoin", "round");
-        chevron.innerHTML = '<polyline points="6 9 12 15 18 9"></polyline>';
-        trigger2.appendChild(label2);
-        trigger2.appendChild(chevron);
-        const menu2 = document.createElement("div");
-        menu2.className = "sp-custom-select-menu";
-        menu2.setAttribute("role", "listbox");
-        menu2.hidden = true;
-        trigger2.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const willOpen = menu2.hidden;
-          document.querySelectorAll(".sp-custom-select-menu").forEach((m) => {
-            if (m !== menu2) {
-              m.hidden = true;
-              m.previousElementSibling?.classList.remove("active");
-              m.previousElementSibling?.setAttribute("aria-expanded", "false");
-            }
-          });
-          menu2.hidden = !willOpen;
-          trigger2.classList.toggle("active", willOpen);
-          trigger2.setAttribute("aria-expanded", willOpen ? "true" : "false");
-          if (willOpen) {
-            const opts = [...menu2.querySelectorAll(".sp-custom-select-option")];
-            const selIdx = Math.max(0, opts.findIndex((o) => o.classList.contains("selected")));
-            opts.forEach((o, i) => o.classList.toggle("is-focused", i === selIdx));
-            if (opts[selIdx]) opts[selIdx].scrollIntoView({ block: "nearest" });
-          }
-        });
-        trigger2.addEventListener("keydown", (e) => {
-          const opts = [...menu2.querySelectorAll(".sp-custom-select-option")];
-          if (!opts.length) return;
-          let idx = opts.findIndex((o) => o.classList.contains("is-focused"));
-          if (idx < 0) idx = Math.max(0, opts.findIndex((o) => o.classList.contains("selected")));
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            if (menu2.hidden) {
-              trigger2.click();
-              return;
-            }
-            const next = e.key === "ArrowDown" ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
-            opts.forEach((o, i) => o.classList.toggle("is-focused", i === next));
-            opts[next].scrollIntoView({ block: "nearest" });
-          } else if ((e.key === "Home" || e.key === "End") && !menu2.hidden) {
-            e.preventDefault();
-            const next = e.key === "Home" ? 0 : opts.length - 1;
-            opts.forEach((o, i) => o.classList.toggle("is-focused", i === next));
-            opts[next].scrollIntoView({ block: "nearest" });
-          } else if ((e.key === "Enter" || e.key === " ") && !menu2.hidden) {
-            e.preventDefault();
-            if (opts[idx]) opts[idx].click();
-            trigger2.focus();
-          }
-        });
-        customWrap.appendChild(trigger2);
-        customWrap.appendChild(menu2);
-        wrap.appendChild(customWrap);
-      }
-      const trigger = customWrap.querySelector(".sp-custom-select-trigger");
-      const label = customWrap.querySelector(".sp-custom-select-label");
-      const menu = customWrap.querySelector(".sp-custom-select-menu");
-      if (!trigger || !label || !menu) return;
-      menu.innerHTML = "";
-      const selectedOpt = sel.options[sel.selectedIndex] || sel.options[0];
-      label.textContent = selectedOpt ? selectedOpt.textContent : "";
-      Array.from(sel.options).forEach((opt) => {
-        const item = document.createElement("div");
-        item.className = "sp-custom-select-option" + (opt.selected ? " selected" : "");
-        item.setAttribute("role", "option");
-        item.setAttribute("aria-selected", opt.selected ? "true" : "false");
-        item.dataset.value = opt.value;
-        const itemText = document.createElement("span");
-        itemText.textContent = opt.textContent;
-        item.appendChild(itemText);
-        if (opt.selected) {
-          const check = document.createElement("span");
-          check.className = "sp-custom-select-check";
-          check.textContent = "✓";
-          item.appendChild(check);
-        }
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          sel.value = opt.value;
-          label.textContent = opt.textContent;
-          menu.hidden = true;
-          trigger.classList.remove("active");
-          trigger.setAttribute("aria-expanded", "false");
-          sel.dispatchEvent(new Event("change", { bubbles: true }));
-          initCustomSelects();
-        });
-        menu.appendChild(item);
-      });
-    });
+    if (typeof window.syncCustomSelects === "function") {
+      window.syncCustomSelects();
+    }
   }
   if (!window._customSelectsGlobalBound) {
     window._customSelectsGlobalBound = true;

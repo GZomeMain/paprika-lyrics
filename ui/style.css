@@ -197,6 +197,47 @@ html, body {
   animation: none;
 }
 
+/* Low-RAM 128x128 fluid mesh backdrop (GPU bilinear upscaled, zero backdrop-filter) */
+.backdrop-mesh-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  image-rendering: auto;
+  opacity: clamp(0.45, calc(1 - var(--cust-bg-dim, 0.4) * 0.45), 1);
+  transition: opacity 0.6s var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+  will-change: opacity;
+}
+
+[data-aurora-mesh="false"] .backdrop-mesh-canvas {
+  opacity: 0 !important;
+  visibility: hidden;
+}
+
+[data-color-mode="monochrome"] .backdrop-mesh-canvas {
+  filter: grayscale(1) brightness(0.9);
+}
+
+body.in-breakdown-stasis .backdrop-mesh-canvas {
+  opacity: 0.6;
+  transition: opacity 2.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reduce-motion .backdrop-mesh-canvas {
+  animation: none !important;
+  transform: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backdrop-mesh-canvas {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 .cover-art-blur.active {
   opacity: 0.92;
 }
@@ -9185,6 +9226,7 @@ body.latency-rail-hot .sidebar-edge-hint,
 body.settings-open .sidebar-edge-hint,
 body.mini .sidebar-edge-hint,
 body.hide-quick-controls .sidebar-edge-hint,
+body.sidebar-disabled-small .sidebar-edge-hint,
 body.is-fullscreen.cursor-hidden .sidebar-edge-hint {
   opacity: 0;
   transform: translateY(-50%) scaleY(0.5);
@@ -9288,7 +9330,9 @@ body.latency-rail-hot .resize-e {
 }
 
 body.mini .app-sidebar.latency-rail,
-body.mini .sidebar-floating-tooltip {
+body.mini .sidebar-floating-tooltip,
+body.sidebar-disabled-small .app-sidebar.latency-rail,
+body.sidebar-disabled-small .sidebar-floating-tooltip {
   display: none !important;
 }
 
@@ -10558,4 +10602,274 @@ body.mini .sidebar-floating-tooltip {
 .reduce-motion .sidebar-sync-slider .latency-slider-thumb {
   transition: none !important;
   animation: none !important;
+}
+
+/* =========================================================
+   Paprika Dark Glass Custom Select Popovers
+   (Portal-mounted on document.body, Dynamic Island spring feel)
+   ========================================================= */
+.paprika-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.sp-select-wrap.has-paprika-select::after {
+  display: none !important;
+  content: none !important;
+}
+
+.paprika-select-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 10px 5px 11px;
+  border-radius: var(--r-sm, 8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(180deg, rgba(28, 31, 40, 0.86) 0%, rgba(18, 20, 26, 0.90) 100%);
+  box-shadow: var(--glass-edge, inset 0 1px 0 rgba(255, 255, 255, 0.14)), 0 2px 6px rgba(0, 0, 0, 0.32);
+  color: rgba(255, 255, 255, 0.94);
+  font-family: var(--ui-font);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition:
+    background 160ms var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 160ms var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow 180ms var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+    color 160ms ease,
+    transform 120ms var(--island-ease, cubic-bezier(0.22, 1.12, 0.36, 1));
+}
+
+.paprika-select-trigger--cust {
+  flex: 1 1 auto;
+  min-height: 33px;
+  padding: 6px 11px 6px 12px;
+  font-size: 12.5px;
+}
+
+.paprika-select-trigger--sm {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 148px;
+  max-width: 210px;
+  min-height: 30px;
+  padding: 5px 10px 5px 11px;
+  font-size: 12px;
+}
+
+.paprika-select-trigger--provider {
+  width: auto;
+  min-width: 170px;
+  max-width: 220px;
+}
+
+.paprika-select-trigger--sp {
+  width: 100%;
+  min-width: 180px;
+}
+
+.paprika-select-trigger:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: linear-gradient(180deg, rgba(38, 42, 54, 0.92) 0%, rgba(24, 27, 35, 0.94) 100%);
+  color: #ffffff;
+}
+
+.paprika-select-trigger:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.paprika-select-trigger:focus-visible {
+  outline: 2px solid var(--ui-accent, #f59e0b);
+  outline-offset: 2px;
+}
+
+.paprika-select-trigger.is-open {
+  border-color: color-mix(in srgb, var(--ui-accent, #f59e0b) 55%, rgba(255, 255, 255, 0.2));
+  background: linear-gradient(180deg, rgba(38, 42, 54, 0.96) 0%, rgba(22, 25, 33, 0.96) 100%);
+  box-shadow:
+    var(--glass-edge, inset 0 1px 0 rgba(255, 255, 255, 0.18)),
+    0 0 0 2px color-mix(in srgb, var(--ui-accent, #f59e0b) 20%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.36);
+}
+
+.paprika-select-trigger:disabled,
+.paprika-select-trigger.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.paprika-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.paprika-select-chevron {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  color: rgba(255, 255, 255, 0.6);
+  transition:
+    transform 240ms var(--island-ease, cubic-bezier(0.22, 1.12, 0.36, 1)),
+    color 160ms ease;
+}
+
+.paprika-select-trigger:hover:not(:disabled) .paprika-select-chevron {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.paprika-select-trigger.is-open .paprika-select-chevron {
+  transform: rotate(180deg);
+  color: var(--ui-accent, #f59e0b);
+}
+
+/* Portal-mounted dark glass popover menu (no expensive live backdrop-filter) */
+.paprika-select-menu {
+  position: fixed;
+  z-index: 12000;
+  box-sizing: border-box;
+  max-width: min(320px, calc(100vw - 20px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 5px;
+  border-radius: var(--r-md, 12px);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  background:
+    linear-gradient(165deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.015) 38%, rgba(0, 0, 0, 0.18) 100%),
+    rgba(20, 22, 29, 0.94);
+  box-shadow:
+    var(--glass-shadow, 0 12px 40px rgba(0, 0, 0, 0.48)),
+    var(--glass-edge, inset 0 1px 0 rgba(255, 255, 255, 0.18)),
+    0 2px 10px rgba(0, 0, 0, 0.38);
+  opacity: 0;
+  transform: scale(0.94) translateY(-6px);
+  transform-origin: top center;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    transform 240ms var(--island-ease, cubic-bezier(0.22, 1.12, 0.36, 1)),
+    opacity 190ms var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.paprika-select-menu[data-placement="top"] {
+  transform-origin: bottom center;
+  transform: scale(0.94) translateY(6px);
+}
+
+.paprika-select-menu.is-open {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  pointer-events: auto;
+}
+
+.paprika-select-menu.is-closing {
+  opacity: 0;
+  transform: scale(0.95) translateY(-4px);
+  pointer-events: none;
+  transition:
+    transform 150ms var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 130ms ease;
+}
+
+.paprika-select-menu[data-placement="top"].is-closing {
+  transform: scale(0.95) translateY(4px);
+}
+
+.paprika-select-menu[hidden] {
+  display: none !important;
+}
+
+.paprika-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-family: var(--ui-font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: rgba(240, 242, 248, 0.88);
+  cursor: pointer;
+  user-select: none;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.paprika-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.paprika-select-option:hover:not(.is-disabled),
+.paprika-select-option.is-focused:not(.is-disabled) {
+  background: var(--hover-surface, rgba(255, 255, 255, 0.09));
+  color: #ffffff;
+}
+
+.paprika-select-option.is-selected {
+  background: color-mix(in srgb, var(--ui-accent, #f59e0b) 16%, transparent);
+  color: var(--ui-accent, #f59e0b);
+  font-weight: 600;
+}
+
+.paprika-select-option.is-selected:hover:not(.is-disabled),
+.paprika-select-option.is-selected.is-focused:not(.is-disabled) {
+  background: color-mix(in srgb, var(--ui-accent, #f59e0b) 24%, transparent);
+  color: #ffffff;
+}
+
+.paprika-select-option.is-disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.paprika-select-check {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--ui-accent, #f59e0b);
+}
+
+.reduce-motion .paprika-select-trigger,
+.reduce-motion .paprika-select-chevron,
+.reduce-motion .paprika-select-menu,
+.reduce-motion .paprika-select-option {
+  transition: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paprika-select-trigger,
+  .paprika-select-chevron,
+  .paprika-select-menu,
+  .paprika-select-option {
+    transition: none !important;
+    animation: none !important;
+  }
 }

@@ -793,6 +793,7 @@ function buildFontDropdown(mount, role) {
     e.stopPropagation();
     const willOpen = menu.hidden;
     closeAllFontDropdowns();
+    if (typeof window.closeAllCustomSelects === 'function') window.closeAllCustomSelects();
     document.querySelectorAll('.sp-custom-select-menu').forEach((m) => {
       m.hidden = true;
       m.previousElementSibling?.classList.remove('active');
@@ -2955,6 +2956,12 @@ let bgSkewVx = 0;
 let bgSkewVy = 0;
 
 function updateBackdropDrift(clampedDt) {
+  if (typeof isAuroraMeshEnabled === 'function' && isAuroraMeshEnabled()) {
+    bgDriftSpeedVel = 0;
+    bgKickVx = 0; bgKickVy = 0; bgRotVel = 0;
+    bgSkewVx = 0; bgSkewVy = 0;
+    return true;
+  }
   const layer = typeof currentCoverLayer !== 'undefined' ? currentCoverLayer : null;
   if (!layer || !layer.style) return true;
   if (!isPlaying || reducedMotion || miniMode) {
@@ -5698,6 +5705,7 @@ function renderProviderSettings() {
     });
     prefSel.value = current;
   }
+  if (typeof window.syncCustomSelects === 'function') window.syncCustomSelects();
   if (!listEl) return;
   listEl.textContent = '';
   providerPrefsState.order.forEach((pid, idx) => {
@@ -6360,6 +6368,9 @@ function openSettingsTab(id) {
     if (want === 'lyrics') {
       refreshProviderSettings();
     }
+    if (typeof window.syncCustomSelects === 'function') {
+      window.syncCustomSelects();
+    }
   });
 }
 
@@ -6581,6 +6592,9 @@ function syncCustomizationSettingsUI() {
   }
 
   syncSettingsGroupSummaries();
+  if (typeof window.syncCustomSelects === 'function') {
+    window.syncCustomSelects();
+  }
 }
 window.syncCustomizationSettingsUI = syncCustomizationSettingsUI;
 
@@ -6787,7 +6801,7 @@ function initSettingsSearch() {
       runSettingsSearch('');
     }
     if (e.key === 'ArrowDown') {
-      const first = document.querySelector('#qp-body .sp-result .qp-row, #qp-body .sp-result .ttml-act, #qp-body .sp-result .sp-range-slider, #qp-body .sp-result .sp-action-btn, #qp-body .sp-result .sp-custom-select-trigger, #qp-body .sp-result .cust-preset-card');
+      const first = document.querySelector('#qp-body .sp-result .qp-row, #qp-body .sp-result .ttml-act, #qp-body .sp-result .sp-range-slider, #qp-body .sp-result .sp-action-btn, #qp-body .sp-result .paprika-select-trigger, #qp-body .sp-result .sp-custom-select-trigger, #qp-body .sp-result .cust-preset-card');
       if (first) { e.preventDefault(); first.focus(); }
     }
   });
@@ -7077,6 +7091,11 @@ document.addEventListener('keydown', (e) => {
       e.preventDefault();
       e.stopPropagation();
       closeAllFontDropdowns(openFontMenu);
+      return;
+    }
+    if (typeof window.closeAllCustomSelects === 'function' && window.closeAllCustomSelects({ restoreFocus: true })) {
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
     const openMenu = [...document.querySelectorAll('.sp-custom-select-menu')].find(m => !m.hidden);
@@ -7436,6 +7455,134 @@ function scheduleCoverRebake() {
   });
 }
 window.scheduleCoverRebake = scheduleCoverRebake;
+
+// =========================================================
+// Low-RAM 128x128 4-Color Fluid Mesh Backdrop Controller
+// (Backed by frontend/src/backdrop-mesh.js; falls back cleanly
+//  to the 256x256 .cover-art-blur layer when disabled.)
+// =========================================================
+const MESH_SAMPLE_SIZE = 32;
+let backdropMeshCanvas = null;
+let backdropMeshRenderer = null;
+let meshSampleCanvas = null;
+let meshSampleCtx = null;
+
+function isAuroraMeshEnabled() {
+  if (window.customization && typeof window.customization.get === 'function') {
+    const val = window.customization.get('visuals.aurora_mesh_enabled');
+    if (val !== undefined && val !== null) return val !== false;
+  }
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute) {
+    return document.documentElement.getAttribute('data-aurora-mesh') !== 'false';
+  }
+  return true;
+}
+
+function ensureBackdropMesh() {
+  if (backdropMeshRenderer && backdropMeshCanvas && backdropMeshCanvas.isConnected) {
+    return backdropMeshRenderer;
+  }
+  const mods = window.__paprikaModules;
+  if (!mods || typeof mods.createBackdropMeshRenderer !== 'function') return null;
+  const backdrop = document.querySelector('.ambient-backdrop');
+  if (!backdrop) return null;
+
+  if (!backdropMeshCanvas) {
+    backdropMeshCanvas = document.createElement('canvas');
+    backdropMeshCanvas.className = 'backdrop-mesh-canvas';
+    backdropMeshCanvas.width = mods.MESH_SIZE || 128;
+    backdropMeshCanvas.height = mods.MESH_SIZE || 128;
+    backdropMeshCanvas.setAttribute('aria-hidden', 'true');
+  }
+  if (backdropMeshCanvas.parentNode !== backdrop) {
+    backdrop.insertBefore(backdropMeshCanvas, backdrop.firstChild);
+  }
+  if (!backdropMeshRenderer) {
+    backdropMeshRenderer = mods.createBackdropMeshRenderer(backdropMeshCanvas);
+  }
+  return backdropMeshRenderer;
+}
+
+function extractPaletteFromImage(image) {
+  const mods = window.__paprikaModules;
+  if (!image || !mods || typeof mods.extractMeshPalette !== 'function') return null;
+  if (!meshSampleCanvas) {
+    meshSampleCanvas = document.createElement('canvas');
+    meshSampleCanvas.width = MESH_SAMPLE_SIZE;
+    meshSampleCanvas.height = MESH_SAMPLE_SIZE;
+    meshSampleCtx = meshSampleCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!meshSampleCtx) return null;
+  try {
+    meshSampleCtx.clearRect(0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+    meshSampleCtx.drawImage(image, 0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+    const imgData = meshSampleCtx.getImageData(0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+    return mods.extractMeshPalette(imgData.data, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
+  } catch (e) {
+    return null;
+  }
+}
+
+function sampleAndApplyMeshPalette(image) {
+  const renderer = ensureBackdropMesh();
+  if (!renderer) return false;
+  const palette = extractPaletteFromImage(image);
+  if (palette) {
+    renderer.setPalette(palette);
+  }
+  if (backdropMeshCanvas) {
+    backdropMeshCanvas.hidden = false;
+  }
+  if (reducedMotion || !isPlaying) {
+    renderer.step(41, {
+      isPlaying,
+      reducedMotion,
+      hidden: typeof document !== 'undefined' ? document.hidden : false,
+      enabled: true,
+      beatEnergy: 0,
+    });
+  }
+  if (typeof wakeRenderLoop === 'function') wakeRenderLoop();
+  return true;
+}
+
+function hideBakedCoverLayers() {
+  if (currentCoverLayer) {
+    const prev = currentCoverLayer;
+    currentCoverLayer = null;
+    prev.classList.remove('active');
+    setTimeout(() => cleanupCoverLayer(prev), 1600);
+  }
+}
+
+function syncBackdropMode() {
+  const meshOn = isAuroraMeshEnabled();
+  const backdrop = document.querySelector('.ambient-backdrop');
+  if (meshOn) {
+    const renderer = ensureBackdropMesh();
+    if (backdropMeshCanvas) backdropMeshCanvas.hidden = false;
+    hideBakedCoverLayers();
+    if (renderer && lastBakedCoverImage) {
+      sampleAndApplyMeshPalette(lastBakedCoverImage);
+    } else if (renderer && typeof wakeRenderLoop === 'function') {
+      wakeRenderLoop();
+    }
+  } else {
+    if (backdropMeshCanvas) backdropMeshCanvas.hidden = true;
+    if (backdrop && lastBakedCoverImage && !currentCoverLayer) {
+      const layer = document.createElement('canvas');
+      layer.className = 'cover-art-blur';
+      layer.width = COVER_BAKE_SIZE;
+      layer.height = COVER_BAKE_SIZE;
+      bakeCoverArtCanvas(layer, lastBakedCoverImage);
+      backdrop.insertBefore(layer, backdrop.firstChild);
+      requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add('active')));
+      currentCoverLayer = layer;
+    }
+  }
+}
+window.syncBackdropMode = syncBackdropMode;
+
 const trackArtEl = document.getElementById('track-art');
 
 const sideArtEl = document.getElementById('side-art');
@@ -7741,6 +7888,10 @@ window.setCoverArt = function(url, isHiRes) {
       el.classList.remove('active');
       setTimeout(() => cleanupCoverLayer(el), 1600);
     }
+    if (backdropMeshRenderer) {
+      backdropMeshRenderer.reset();
+      if (typeof wakeRenderLoop === 'function') wakeRenderLoop();
+    }
     if (trackArtEl) trackArtEl.classList.remove('visible');
     if (sideArtEl) sideArtEl.classList.remove('visible');
     return;
@@ -7764,6 +7915,12 @@ window.setCoverArt = function(url, isHiRes) {
   img.onload = () => {
     if (token !== coverLayerToken) return;
     lastBakedCoverImage = img;
+    if (isAuroraMeshEnabled()) {
+      sampleAndApplyMeshPalette(img);
+      hideBakedCoverLayers();
+      return;
+    }
+    if (backdropMeshCanvas) backdropMeshCanvas.hidden = true;
     const layer = document.createElement('canvas');
     layer.className = 'cover-art-blur';
     layer.width = COVER_BAKE_SIZE;
@@ -8315,8 +8472,58 @@ function initLatencyRail() {
     if (window._activeSidebarTipTarget) updateTip(window._activeSidebarTipTarget);
   }, { capture: true, passive: true });
 
+  const SIDEBAR_MIN_WIDTH = 340;
+  const SIDEBAR_MIN_HEIGHT = 400;
+
+  const isWindowTooSmallForSidebar = () => (
+    window.innerWidth < SIDEBAR_MIN_WIDTH || window.innerHeight < SIDEBAR_MIN_HEIGHT
+  );
+
+  const isInWindowControlsZone = (e) => {
+    if (!e) return false;
+    // Hard top-right fallback so hovering near minimize/close never triggers the rail
+    if (e.clientY <= 64 && e.clientX >= (window.innerWidth - 110)) return true;
+    const ctrls = document.querySelector('#app-header .window-controls, .window-controls');
+    if (ctrls && typeof ctrls.getBoundingClientRect === 'function') {
+      const r = ctrls.getBoundingClientRect();
+      if (r && r.width > 0 && r.height > 0) {
+        const padX = 28;
+        const padY = 20;
+        if (
+          e.clientX >= (r.left - padX) &&
+          e.clientX <= (r.right + padX) &&
+          e.clientY >= (r.top - padY) &&
+          e.clientY <= (r.bottom + padY)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const syncSidebarSizeGuard = () => {
+    const tooSmall = isWindowTooSmallForSidebar();
+    document.body.classList.toggle('sidebar-disabled-small', tooSmall);
+    if (tooSmall) {
+      clearTimeout(revealTimer);
+      revealTimer = null;
+      clearTimeout(hideTimer);
+      hideTimer = null;
+      hideTip();
+      document.body.classList.remove('latency-rail-hot');
+      islandSprings.reveal.target = 0;
+      kickIslandPhysics();
+    }
+    return tooSmall;
+  };
+
+  syncSidebarSizeGuard();
+  window.addEventListener('resize', syncSidebarSizeGuard, { passive: true });
+
   const reveal = () => {
     if (Settings.get('showQuickControls', '1') === '0') return;
+    if (isWindowTooSmallForSidebar()) return;
     clearTimeout(hideTimer);
     hideTimer = null;
     clearTimeout(revealTimer);
@@ -8354,12 +8561,13 @@ function initLatencyRail() {
   const pointerAtEdge = (e) => {
     if (!e || miniMode || document.body.classList.contains('resizing') || document.body.classList.contains('settings-open')) return false;
     if (Settings.get('showQuickControls', '1') === '0') return false;
+    if (isWindowTooSmallForSidebar() || isInWindowControlsZone(e)) return false;
     const atEdgeX = e.clientX >= (window.innerWidth - 12);
     if (!atEdgeX) return false;
 
     const rect = rail ? rail.getBoundingClientRect() : null;
     const pad = 20;
-    const topBound = Math.max(36, (rect && rect.height > 0) ? (rect.top - pad) : (window.innerHeight * 0.5 - 160));
+    const topBound = Math.max(64, (rect && rect.height > 0) ? (rect.top - pad) : (window.innerHeight * 0.5 - 160));
     const bottomBound = Math.min(window.innerHeight - 22, (rect && rect.height > 0) ? (rect.bottom + pad) : (window.innerHeight * 0.5 + 160));
     return e.clientY >= topBound && e.clientY <= bottomBound;
   };
@@ -8367,10 +8575,10 @@ function initLatencyRail() {
 
   // Active hover region when the bar is popped open: includes the margin gap between rail and window edge
   const isNearRail = (e) => {
-    if (!e || Settings.get('showQuickControls', '1') === '0') return false;
+    if (!e || Settings.get('showQuickControls', '1') === '0' || isWindowTooSmallForSidebar()) return false;
     const rect = rail ? rail.getBoundingClientRect() : null;
     const pad = 20;
-    const topBound = Math.max(36, (rect && rect.height > 0) ? (rect.top - pad) : (window.innerHeight * 0.5 - 160));
+    const topBound = Math.max(64, (rect && rect.height > 0) ? (rect.top - pad) : (window.innerHeight * 0.5 - 160));
     const bottomBound = Math.min(window.innerHeight - 22, (rect && rect.height > 0) ? (rect.bottom + pad) : (window.innerHeight * 0.5 + 160));
     
     // The spine is 56px wide at right: 14px; when expanded, include the 256px wing too.
@@ -8380,6 +8588,13 @@ function initLatencyRail() {
   };
 
   window.addEventListener('mousemove', (e) => {
+    if (isWindowTooSmallForSidebar()) {
+      if (revealTimer) {
+        clearTimeout(revealTimer);
+        revealTimer = null;
+      }
+      return;
+    }
     const isOpen = document.body.classList.contains('latency-rail-hot');
     const isHoveringRail = rail && typeof rail.matches === 'function' ? rail.matches(':hover') : false;
     if (isOpen) {
@@ -8390,6 +8605,13 @@ function initLatencyRail() {
         conceal();
       }
     } else {
+      if (isInWindowControlsZone(e)) {
+        if (revealTimer) {
+          clearTimeout(revealTimer);
+          revealTimer = null;
+        }
+        return;
+      }
       if (pointerAtEdge(e)) {
         if (!revealTimer) {
           revealTimer = setTimeout(reveal, 60);
@@ -10132,7 +10354,18 @@ function tick() {
       || window.customizationModules.reactive._allSettled;
     const custArtwork = window.customizationModules && window.customizationModules.artwork;
     const artworkSettled = !custArtwork || (!custArtwork._homing && custArtwork.angularVel === 0);
-    springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
+    let meshSettled = true;
+    if (backdropMeshRenderer) {
+      const meshRes = backdropMeshRenderer.step(delta, {
+        isPlaying,
+        reducedMotion,
+        hidden: typeof document !== 'undefined' ? document.hidden : false,
+        enabled: isAuroraMeshEnabled(),
+        beatEnergy: Math.min(1, Math.abs(beatSpringPos)),
+      });
+      meshSettled = meshRes.settled;
+    }
+    springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled && meshSettled;
   } catch (err) {
     // One thrown frame used to kill the whole animation loop: the rAF chain was
     // never re-scheduled and renderLoopActive stayed true, so every later
@@ -13134,6 +13367,7 @@ const ProfileManager = {
       opt.selected = true;
       select.appendChild(opt);
     }
+    if (typeof window.syncCustomSelects === 'function') window.syncCustomSelects();
   },
 
   renderProfilesPanel() {
@@ -13231,143 +13465,11 @@ const ProfileManager = {
 // Replaces native OS select boxes with custom hardware dropdowns
 // =========================================================
 function initCustomSelects() {
-  const selects = document.querySelectorAll('.sp-select-wrap select.sp-select');
-  selects.forEach((sel) => {
-    const wrap = sel.closest('.sp-select-wrap');
-    if (!wrap) return;
-
-    // Keep native select in DOM for programmatic state & form serialization, but hide from view
-    sel.style.display = 'none';
-
-    let customWrap = wrap.querySelector('.sp-custom-select-wrap');
-    if (!customWrap) {
-      customWrap = document.createElement('div');
-      customWrap.className = 'sp-custom-select-wrap';
-
-      const trigger = document.createElement('button');
-      trigger.type = 'button';
-      trigger.className = 'sp-custom-select-trigger';
-      trigger.setAttribute('aria-haspopup', 'listbox');
-      trigger.setAttribute('aria-expanded', 'false');
-
-      const label = document.createElement('span');
-      label.className = 'sp-custom-select-label';
-
-      const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      chevron.setAttribute('class', 'sp-custom-select-chevron');
-      chevron.setAttribute('viewBox', '0 0 24 24');
-      chevron.setAttribute('fill', 'none');
-      chevron.setAttribute('stroke', 'currentColor');
-      chevron.setAttribute('stroke-width', '2.2');
-      chevron.setAttribute('stroke-linecap', 'round');
-      chevron.setAttribute('stroke-linejoin', 'round');
-      chevron.innerHTML = '<polyline points="6 9 12 15 18 9"></polyline>';
-
-      trigger.appendChild(label);
-      trigger.appendChild(chevron);
-
-      const menu = document.createElement('div');
-      menu.className = 'sp-custom-select-menu';
-      menu.setAttribute('role', 'listbox');
-      menu.hidden = true;
-
-      trigger.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const willOpen = menu.hidden;
-        // Close all other dropdown menus
-        document.querySelectorAll('.sp-custom-select-menu').forEach(m => {
-          if (m !== menu) {
-            m.hidden = true;
-            m.previousElementSibling?.classList.remove('active');
-            m.previousElementSibling?.setAttribute('aria-expanded', 'false');
-          }
-        });
-        menu.hidden = !willOpen;
-        trigger.classList.toggle('active', willOpen);
-        trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        if (willOpen) {
-          const opts = [...menu.querySelectorAll('.sp-custom-select-option')];
-          const selIdx = Math.max(0, opts.findIndex(o => o.classList.contains('selected')));
-          opts.forEach((o, i) => o.classList.toggle('is-focused', i === selIdx));
-          if (opts[selIdx]) opts[selIdx].scrollIntoView({ block: 'nearest' });
-        }
-      });
-
-      trigger.addEventListener('keydown', (e) => {
-        const opts = [...menu.querySelectorAll('.sp-custom-select-option')];
-        if (!opts.length) return;
-        let idx = opts.findIndex(o => o.classList.contains('is-focused'));
-        if (idx < 0) idx = Math.max(0, opts.findIndex(o => o.classList.contains('selected')));
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (menu.hidden) {
-            trigger.click();
-            return;
-          }
-          const next = e.key === 'ArrowDown' ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
-          opts.forEach((o, i) => o.classList.toggle('is-focused', i === next));
-          opts[next].scrollIntoView({ block: 'nearest' });
-        } else if ((e.key === 'Home' || e.key === 'End') && !menu.hidden) {
-          e.preventDefault();
-          const next = e.key === 'Home' ? 0 : opts.length - 1;
-          opts.forEach((o, i) => o.classList.toggle('is-focused', i === next));
-          opts[next].scrollIntoView({ block: 'nearest' });
-        } else if ((e.key === 'Enter' || e.key === ' ') && !menu.hidden) {
-          e.preventDefault();
-          if (opts[idx]) opts[idx].click();
-          trigger.focus();
-        }
-      });
-
-      customWrap.appendChild(trigger);
-      customWrap.appendChild(menu);
-      wrap.appendChild(customWrap);
-    }
-
-    // Synchronize options with native select
-    const trigger = customWrap.querySelector('.sp-custom-select-trigger');
-    const label = customWrap.querySelector('.sp-custom-select-label');
-    const menu = customWrap.querySelector('.sp-custom-select-menu');
-    if (!trigger || !label || !menu) return;
-
-    menu.innerHTML = '';
-    const selectedOpt = sel.options[sel.selectedIndex] || sel.options[0];
-    label.textContent = selectedOpt ? selectedOpt.textContent : '';
-
-    Array.from(sel.options).forEach((opt) => {
-      const item = document.createElement('div');
-      item.className = 'sp-custom-select-option' + (opt.selected ? ' selected' : '');
-      item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', opt.selected ? 'true' : 'false');
-      item.dataset.value = opt.value;
-
-      const itemText = document.createElement('span');
-      itemText.textContent = opt.textContent;
-      item.appendChild(itemText);
-
-      if (opt.selected) {
-        const check = document.createElement('span');
-        check.className = 'sp-custom-select-check';
-        check.textContent = '✓';
-        item.appendChild(check);
-      }
-
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        sel.value = opt.value;
-        label.textContent = opt.textContent;
-        menu.hidden = true;
-        trigger.classList.remove('active');
-        trigger.setAttribute('aria-expanded', 'false');
-
-        // Dispatch change event to trigger underlying handlers
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        initCustomSelects();
-      });
-
-      menu.appendChild(item);
-    });
-  });
+  // Delegates to `frontend/src/custom-select.js` (portal-mounted dark glass popovers).
+  // Keeps legacy `.sp-custom-select-trigger` / `.sp-custom-select-menu` markers for compatibility.
+  if (typeof window.syncCustomSelects === 'function') {
+    window.syncCustomSelects();
+  }
 }
 
 // Global click listener to dismiss dropdowns (Escape is handled in priority order above)
