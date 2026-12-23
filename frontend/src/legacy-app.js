@@ -2133,6 +2133,10 @@ let coverBakeSmoothCtx = null;
 let lastBakedCoverImage = null;
 let coverRebakeRaf = null;
 let coverLayerToken = 0;
+let backdropMeshCanvas = null;
+let backdropMeshRenderer = null;
+let meshSampleCanvas = null;
+let meshSampleCtx = null;
 
 function applyEffectiveBgBlur(posterizeVal, baseBlurVal) {
   const p = Math.max(0, Math.min(100, parseInt(posterizeVal, 10) || 0));
@@ -2194,8 +2198,10 @@ function applyBgDim(val) {
   const pct = Math.max(20, Math.min(100, parseInt(val, 10) || 74));
   const b = (pct / 100).toFixed(2);
   document.documentElement.style.setProperty('--bg-brightness', b);
+  document.documentElement.style.setProperty('--bg-base-op', b);
   for (const ab of document.querySelectorAll('.ambient-backdrop')) {
     ab.style.setProperty('--bg-brightness', b);
+    ab.style.setProperty('--bg-base-op', b);
   }
   scheduleCoverRebake();
 }
@@ -2304,17 +2310,38 @@ function _easeOutQuint(t) {
 
 // Single synchronized rAF height animator that moves a panel AND .sp-sheet together
 let _sheetAnimState = null;
+function flushSheetAnimation() {
+  if (!_sheetAnimState) return;
+  const prev = _sheetAnimState;
+  _sheetAnimState = null;
+  if (prev.raf) {
+    cancelAnimationFrame(prev.raf);
+    prev.raf = 0;
+  }
+  const sheet = document.querySelector('.sp-sheet');
+  if (sheet) {
+    sheet.classList.remove('is-resizing-height');
+    sheet.style.height = '';
+  }
+  if (prev.onDone) {
+    const done = prev.onDone;
+    prev.onDone = null;
+    done();
+  }
+}
+
 function animateSheetHeight(startSheetH, endSheetH, durationMs, onStep, onDone) {
   const sheet = document.querySelector('.sp-sheet');
   const maxH = sheet ? (parseFloat(getComputedStyle(sheet).maxHeight) || window.innerHeight * 0.88) : window.innerHeight * 0.88;
   const clampedStart = Math.min(maxH, Math.max(0, startSheetH));
   const clampedEnd = Math.min(maxH, Math.max(0, endSheetH));
+  const isStaticSheet = Math.abs(clampedEnd - clampedStart) < 1;
 
-  if (_sheetAnimState && _sheetAnimState.raf) {
-    cancelAnimationFrame(_sheetAnimState.raf);
+  if (_sheetAnimState) {
+    flushSheetAnimation();
   }
 
-  const st = { raf: 0, startTs: 0, lastPaintTs: 0 };
+  const st = { raf: 0, startTs: 0, lastPaintTs: 0, onDone: onDone || null };
   _sheetAnimState = st;
 
   if (sheet) {
@@ -2329,7 +2356,11 @@ function animateSheetHeight(startSheetH, endSheetH, durationMs, onStep, onDone) 
       sheet.classList.remove('is-resizing-height');
       sheet.style.height = '';
     }
-    if (onDone) onDone();
+    if (st.onDone) {
+      const done = st.onDone;
+      st.onDone = null;
+      done();
+    }
   };
 
   const step = (ts) => {
@@ -2347,8 +2378,12 @@ function animateSheetHeight(startSheetH, endSheetH, durationMs, onStep, onDone) 
     const e = _easeOutQuint(rawT);
 
     if (sheet) {
-      const sh = clampedStart + (clampedEnd - clampedStart) * e;
-      sheet.style.height = `${sh.toFixed(2)}px`;
+      if (isStaticSheet) {
+        sheet.style.height = `${clampedStart.toFixed(2)}px`;
+      } else {
+        const sh = clampedStart + (clampedEnd - clampedStart) * e;
+        sheet.style.height = `${sh.toFixed(2)}px`;
+      }
     }
     if (onStep) onStep(e, rawT);
 
@@ -2476,15 +2511,18 @@ function onVisualSliderInput(name, value) {
     if (is && parseInt(is.value, 10) !== val) is.value = val;
     const ib = document.getElementById('island-badge-beat');
     if (ib) ib.textContent = val === 0 ? 'Off' : `${val}%`;
+    notifyBackdropMeshDirty();
   } else if (name === 'beat-bg') {
     sliderBeatBg = val;
     document.documentElement.style.setProperty('--beat-bg-scale', (val / 100).toFixed(2));
     const b = document.getElementById('badge-beat-bg');
     if (b) b.textContent = val === 0 ? 'Off' : `${val}%`;
+    notifyBackdropMeshDirty();
   } else if (name === 'bg-speed') {
     sliderBgSpeed = val;
     const b = document.getElementById('badge-bg-speed');
     if (b) b.textContent = val === 0 ? 'Frozen' : `${val}%`;
+    notifyBackdropMeshDirty();
   } else if (name === 'beat-art') {
     sliderBeatArt = val;
     document.documentElement.style.setProperty('--beat-art-scale', (val / 100).toFixed(2));
@@ -2494,6 +2532,7 @@ function onVisualSliderInput(name, value) {
     sliderBeatWarp = val;
     const b = document.getElementById('badge-beat-warp');
     if (b) b.textContent = val === 0 ? 'Off' : `${val}%`;
+    notifyBackdropMeshDirty();
   } else if (name === 'chroma') {
     sliderChroma = val;
     chromaLevel = val === 0 ? 0 : 2;
@@ -6043,6 +6082,15 @@ function applySettingsGroup(slug, open, persist) {
     return;
   }
 
+  // Complete any in-flight sheet/group animation before measuring start/end heights
+  // so no previous .sp-group is left mid-flight or with stale dimensions.
+  const isAlreadyTarget = open
+    ? (!group.classList.contains('collapsed') && !group.classList.contains('is-collapsing'))
+    : (group.classList.contains('collapsed') && !group.classList.contains('is-animating-group'));
+  if (isAlreadyTarget) return;
+
+  if (_sheetAnimState) flushSheetAnimation();
+
   const title = group.querySelector('.sp-group-title');
   const titleH = title ? title.getBoundingClientRect().height : 32;
   const cs = getComputedStyle(group);
@@ -6050,30 +6098,46 @@ function applySettingsGroup(slug, open, persist) {
   const curH = group.getBoundingClientRect().height;
   const sheet = document.querySelector('.sp-sheet');
   const startSheetH = sheet ? sheet.getBoundingClientRect().height : 0;
+  const maxSheetH = sheet ? (parseFloat(getComputedStyle(sheet).maxHeight) || window.innerHeight * 0.88) : window.innerHeight * 0.88;
 
   const children = [...group.children].filter(
     (el) => el !== title && !el.classList.contains('sp-group-indicator')
   );
 
-  const isAlreadyTarget = open
-    ? (!group.classList.contains('collapsed') && !group.classList.contains('is-collapsing'))
-    : (group.classList.contains('collapsed') && !group.classList.contains('is-animating-group'));
-  if (isAlreadyTarget) return;
+  // Measure the true natural .sp-sheet height with `group` temporarily in its target
+  // state and `sheet.style.height = 'auto'`, then restore immediately in the same frame
+  // so there is zero flash and zero clipping/snap on scroll-capped sheets.
+  const measureTargetSheetHeight = (wantOpen) => {
+    if (!sheet) return startSheetH;
+    const prevSheetH = sheet.style.height;
+    const prevGroupH = group.style.height;
+    const prevCollapsed = group.classList.contains('collapsed');
+
+    sheet.style.height = 'auto';
+    if (wantOpen) {
+      group.classList.remove('collapsed', 'is-collapsing');
+      group.style.height = 'auto';
+    } else {
+      group.classList.remove('is-animating-group');
+      group.classList.add('collapsed');
+      group.style.height = '';
+    }
+    const measured = Math.min(maxSheetH, sheet.getBoundingClientRect().height);
+
+    sheet.style.height = prevSheetH;
+    group.style.height = prevGroupH;
+    group.classList.toggle('collapsed', prevCollapsed);
+    return measured;
+  };
 
   if (open) {
     group.classList.remove('is-collapsing', 'collapsed');
     group.style.height = 'auto';
     const endH = group.scrollHeight + borderPad;
     const startH = Math.max(titleH + borderPad, curH);
+    const targetSheetH = measureTargetSheetHeight(true);
     group.classList.add('is-animating-group');
     group.style.height = `${startH}px`;
-
-    // Measure true target sheet height (handles overflow/scroll cap cleanly)
-    const body = document.getElementById('qp-body');
-    const sheetGap = startSheetH - (body ? body.clientHeight : 0);
-    const bodyScrollDelta = endH - startH;
-    const projectedSheetH = Math.max(startSheetH, startSheetH + bodyScrollDelta);
-    const targetSheetH = body ? Math.min(projectedSheetH, sheetGap + body.scrollHeight + bodyScrollDelta) : projectedSheetH;
 
     animateSheetHeight(
       startSheetH,
@@ -6101,12 +6165,9 @@ function applySettingsGroup(slug, open, persist) {
     group.classList.remove('is-animating-group', 'collapsed');
     const startH = curH;
     const targetH = Math.ceil(titleH + borderPad);
+    const targetSheetH = measureTargetSheetHeight(false);
     group.classList.add('is-collapsing');
     group.style.height = `${startH}px`;
-
-    // Compute exact unclamped natural sheet height after this group shrinks
-    const deltaH = targetH - startH;
-    const targetSheetH = startSheetH + deltaH;
 
     animateSheetHeight(
       startSheetH,
@@ -7444,7 +7505,16 @@ function bakeCoverArtCanvas(canvas, image) {
   }
 }
 
+function notifyBackdropMeshDirty() {
+  if (!backdropMeshRenderer || !isAuroraMeshEnabled()) return;
+  if (typeof backdropMeshRenderer.markDirty === 'function') {
+    backdropMeshRenderer.markDirty();
+  }
+  if (typeof wakeRenderLoop === 'function') wakeRenderLoop();
+}
+
 function scheduleCoverRebake() {
+  notifyBackdropMeshDirty();
   if (!currentCoverLayer || !lastBakedCoverImage || currentCoverLayer.tagName !== 'CANVAS') return;
   if (coverRebakeRaf !== null) return;
   coverRebakeRaf = requestAnimationFrame(() => {
@@ -7462,10 +7532,37 @@ window.scheduleCoverRebake = scheduleCoverRebake;
 //  to the 256x256 .cover-art-blur layer when disabled.)
 // =========================================================
 const MESH_SAMPLE_SIZE = 32;
-let backdropMeshCanvas = null;
-let backdropMeshRenderer = null;
-let meshSampleCanvas = null;
-let meshSampleCtx = null;
+
+// Single reusable options object mutated in place inside tick() (zero per-frame alloc)
+const _meshStepOpts = {
+  isPlaying: false,
+  reducedMotion: false,
+  hidden: false,
+  enabled: true,
+  beatEnergy: 0,
+  bgSpeed: 1,
+  beatWarp: 0,
+  blur: 14,
+  contrast: 1.28,
+  posterize: 0,
+  posterizeStyle: 'off',
+};
+
+function fillMeshStepOpts() {
+  const beatScale = (sliderBeat / 100) * (sliderBeatBg / 100);
+  _meshStepOpts.isPlaying = isPlaying;
+  _meshStepOpts.reducedMotion = reducedMotion;
+  _meshStepOpts.hidden = typeof document !== 'undefined' ? Boolean(document.hidden) : false;
+  _meshStepOpts.enabled = isAuroraMeshEnabled();
+  _meshStepOpts.beatEnergy = Math.min(1, Math.abs(beatSpringPos) * beatScale);
+  _meshStepOpts.bgSpeed = sliderBgSpeed / 100;
+  _meshStepOpts.beatWarp = sliderBeatWarp / 100;
+  _meshStepOpts.blur = sliderBgBlur;
+  _meshStepOpts.contrast = sliderBgContrast / 100;
+  _meshStepOpts.posterize = sliderBgPosterize;
+  _meshStepOpts.posterizeStyle = posterizeStyle;
+  return _meshStepOpts;
+}
 
 function isAuroraMeshEnabled() {
   if (window.customization && typeof window.customization.get === 'function') {
@@ -10356,13 +10453,7 @@ function tick() {
     const artworkSettled = !custArtwork || (!custArtwork._homing && custArtwork.angularVel === 0);
     let meshSettled = true;
     if (backdropMeshRenderer) {
-      const meshRes = backdropMeshRenderer.step(delta, {
-        isPlaying,
-        reducedMotion,
-        hidden: typeof document !== 'undefined' ? document.hidden : false,
-        enabled: isAuroraMeshEnabled(),
-        beatEnergy: Math.min(1, Math.abs(beatSpringPos)),
-      });
+      const meshRes = backdropMeshRenderer.step(delta, fillMeshStepOpts());
       meshSettled = meshRes.settled;
     }
     springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled && meshSettled;

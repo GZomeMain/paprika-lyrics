@@ -293,6 +293,7 @@ export function createBackdropMeshRenderer(canvas) {
   const cachedFadeIn = new Array(5).fill('');
   const cachedFadeMid = new Array(5).fill('');
   const cachedFadeOut = new Array(5).fill('');
+  let lastContrastKey = -1;
 
   // Pre-allocated Lissajous blob motion configs (5 blobs: 4 corners + 1 soft center bridge)
   const blobConfigs = [
@@ -319,13 +320,49 @@ export function createBackdropMeshRenderer(canvas) {
   let needsStaticDraw = true;
   let disposed = false;
 
-  const refreshColorCache = () => {
+  // Lightweight state snapshot updated in place (zero per-frame allocations)
+  const lastRenderState = {
+    phase: 0,
+    baseColor: '',
+    radiusScale: 1,
+    warpActive: false,
+    posterizeBands: 0,
+    stopCount: 3,
+    contrast: 1,
+    blur: 14,
+  };
+
+  /**
+   * @param {number} posterizePct
+   * @param {string} posterizeStyle
+   * @returns {number} 0 when off, otherwise 3..8 contour bands
+   */
+  const computePosterizeBands = (posterizePct, posterizeStyle) => {
+    const p = clamp(posterizePct || 0, 0, 100);
+    if (p <= 0) return 0;
+    const t = p / 100;
+    if (posterizeStyle === 'graphic') {
+      return Math.max(3, Math.round(5 - t * 2));
+    }
+    if (posterizeStyle === 'pop') {
+      return Math.max(3, Math.round(6 - t * 2.5));
+    }
+    // 'silk' or generic posterize
+    return Math.max(3, Math.round(8 - t * 4));
+  };
+
+  const refreshColorCache = (contrast) => {
+    const c = clamp(contrast === undefined ? 1 : contrast, 0.5, 2.0);
+    const contrastKey = Math.round(c * 100);
+    const contrastChanged = contrastKey !== lastContrastKey;
+    if (contrastChanged) lastContrastKey = contrastKey;
+
     for (let slot = 0; slot < 5; slot++) {
       const o = slot * 3;
-      const r = Math.round(clamp(currentRgb[o], 0, 255));
-      const g = Math.round(clamp(currentRgb[o + 1], 0, 255));
-      const b = Math.round(clamp(currentRgb[o + 2], 0, 255));
-      if (cachedIntRgb[o] !== r || cachedIntRgb[o + 1] !== g || cachedIntRgb[o + 2] !== b) {
+      const r = Math.round(clamp(128 + (currentRgb[o] - 128) * c, 0, 255));
+      const g = Math.round(clamp(128 + (currentRgb[o + 1] - 128) * c, 0, 255));
+      const b = Math.round(clamp(128 + (currentRgb[o + 2] - 128) * c, 0, 255));
+      if (contrastChanged || cachedIntRgb[o] !== r || cachedIntRgb[o + 1] !== g || cachedIntRgb[o + 2] !== b) {
         cachedIntRgb[o] = r;
         cachedIntRgb[o + 1] = g;
         cachedIntRgb[o + 2] = b;
@@ -337,9 +374,14 @@ export function createBackdropMeshRenderer(canvas) {
     }
   };
 
-  const renderFrame = (beatEnergy) => {
+  const renderFrame = (beatEnergy, beatWarp, blurPx, contrast, posterizePct, posterizeStyle) => {
     if (!ctx || disposed) return;
-    refreshColorCache();
+    const cVal = clamp(contrast === undefined ? 1.0 : contrast, 0.5, 2.0);
+    const blurVal = clamp(blurPx === undefined ? 14 : blurPx, 0, 60);
+    const warpAmt = clamp(beatWarp || 0, 0, 1);
+    const beatBoost = clamp(beatEnergy || 0, 0, 1);
+
+    refreshColorCache(cVal);
 
     // Base deep fill
     ctx.globalAlpha = 1;
@@ -347,24 +389,69 @@ export function createBackdropMeshRenderer(canvas) {
     ctx.fillStyle = cachedSolid[0];
     ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
 
-    const beatBoost = clamp(beatEnergy || 0, 0, 1);
-    const radiusScale = 1 + beatBoost * 0.06; // subtle 0..6% swell
-    const alphaBoost = 1 + beatBoost * 0.07;  // subtle 0..7% warmth
+    // Map Background Blur (0..60px) to blob softness & radius (pure gradient geometry)
+    const softness = 0.55 + (blurVal / 60) * 0.75;
+    const radiusScale = softness * (1 + beatBoost * 0.06); // subtle 0..6% swell
+    const alphaBoost = 1 + beatBoost * 0.07;               // subtle 0..7% warmth
+    const bands = computePosterizeBands(posterizePct || 0, posterizeStyle || 'off');
+    const isGraphic = posterizeStyle === 'graphic';
+    const isPop = posterizeStyle === 'pop';
+    const useWarp = warpAmt > 0.005 && typeof ctx.save === 'function' && typeof ctx.restore === 'function';
 
+    let lastStops = 3;
     for (let i = 0; i < blobConfigs.length; i++) {
       const cfg = blobConfigs[i];
       const cx = (cfg.baseX + Math.sin(phase * cfg.fx + cfg.px) * cfg.ampX) * MESH_SIZE;
       const cy = (cfg.baseY + Math.cos(phase * cfg.fy + cfg.py) * cfg.ampY) * MESH_SIZE;
       const rad = cfg.radius * radiusScale * MESH_SIZE;
 
+      if (useWarp) {
+        const wWave = Math.sin(phase * 1.45 + i * 1.25) * 0.14 + beatBoost * 0.24;
+        const w = wWave * warpAmt;
+        const sx = 1 + w;
+        const sy = Math.max(0.55, 1 - w * 0.7);
+        ctx.save();
+        if (typeof ctx.translate === 'function') ctx.translate(cx, cy);
+        if (typeof ctx.scale === 'function') ctx.scale(sx, sy);
+        if (typeof ctx.translate === 'function') ctx.translate(-cx, -cy);
+      }
+
       const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-      grad.addColorStop(0.0, cachedFadeIn[cfg.colorIdx]);
-      grad.addColorStop(0.45, cachedFadeMid[cfg.colorIdx]);
-      grad.addColorStop(1.0, cachedFadeOut[cfg.colorIdx]);
+      if (bands > 0) {
+        const inv = 1 / bands;
+        const edgeTight = isGraphic ? 0.012 : isPop ? 0.025 : 0.045;
+        let stopCount = 0;
+        for (let bIdx = 0; bIdx < bands; bIdx++) {
+          const inner = bIdx * inv;
+          const outer = Math.min(1, (bIdx + 1) * inv - edgeTight);
+          const col = bIdx === 0
+            ? cachedFadeIn[cfg.colorIdx]
+            : bIdx === bands - 1
+              ? cachedFadeOut[cfg.colorIdx]
+              : cachedFadeMid[cfg.colorIdx];
+          grad.addColorStop(inner, col);
+          stopCount++;
+          if (outer > inner) {
+            grad.addColorStop(outer, col);
+            stopCount++;
+          }
+        }
+        grad.addColorStop(1.0, cachedFadeOut[cfg.colorIdx]);
+        lastStops = stopCount + 1;
+      } else {
+        grad.addColorStop(0.0, cachedFadeIn[cfg.colorIdx]);
+        grad.addColorStop(0.45, cachedFadeMid[cfg.colorIdx]);
+        grad.addColorStop(1.0, cachedFadeOut[cfg.colorIdx]);
+        lastStops = 3;
+      }
 
       ctx.globalAlpha = Math.min(1, cfg.alpha * alphaBoost);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
+
+      if (useWarp) {
+        ctx.restore();
+      }
     }
 
     // Top-to-bottom contrast vignette protecting upper-third active lyrics
@@ -373,6 +460,15 @@ export function createBackdropMeshRenderer(canvas) {
       ctx.fillStyle = vignetteGrad;
       ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
     }
+
+    lastRenderState.phase = phase;
+    lastRenderState.baseColor = cachedSolid[0];
+    lastRenderState.radiusScale = radiusScale;
+    lastRenderState.warpActive = useWarp;
+    lastRenderState.posterizeBands = bands;
+    lastRenderState.stopCount = lastStops;
+    lastRenderState.contrast = cVal;
+    lastRenderState.blur = blurVal;
   };
 
   const advanceCrossfade = (dtMs) => {
@@ -413,6 +509,16 @@ export function createBackdropMeshRenderer(canvas) {
     },
 
     /**
+     * Marks the mesh dirty so the next `step()` redraws immediately even while
+     * paused or under `reducedMotion`, then parks again.
+     */
+    markDirty() {
+      if (disposed) return;
+      needsStaticDraw = true;
+      accumMs = FRAME_INTERVAL_MS;
+    },
+
+    /**
      * Resets palette back to the dark neutral fallback.
      */
     reset() {
@@ -424,7 +530,19 @@ export function createBackdropMeshRenderer(canvas) {
      * Returns `{ drew, settled }` so callers can idle-park cleanly.
      *
      * @param {number} deltaMs
-     * @param {{ isPlaying?: boolean, reducedMotion?: boolean, hidden?: boolean, enabled?: boolean, beatEnergy?: number }} [opts]
+     * @param {{
+     *   isPlaying?: boolean,
+     *   reducedMotion?: boolean,
+     *   hidden?: boolean,
+     *   enabled?: boolean,
+     *   beatEnergy?: number,
+     *   bgSpeed?: number,
+     *   beatWarp?: number,
+     *   blur?: number,
+     *   contrast?: number,
+     *   posterize?: number,
+     *   posterizeStyle?: string,
+     * }} [opts]
      * @returns {{ drew: boolean, settled: boolean }}
      */
     step(deltaMs, opts) {
@@ -446,7 +564,7 @@ export function createBackdropMeshRenderer(canvas) {
         fadeElapsedMs = CROSSFADE_DURATION_MS;
         needsStaticDraw = false;
         accumMs = 0;
-        renderFrame(0);
+        renderFrame(0, 0, o.blur, o.contrast, o.posterize, o.posterizeStyle);
         return { drew: true, settled: true };
       }
 
@@ -468,11 +586,19 @@ export function createBackdropMeshRenderer(canvas) {
       accumMs = 0;
       needsStaticDraw = false;
 
-      if (isPlaying) {
-        phase += stepMs * 0.001;
+      const speedMult = o.bgSpeed === undefined ? 1 : clamp(o.bgSpeed, 0, 2);
+      if (isPlaying && speedMult > 0) {
+        phase += (stepMs * 0.001) * speedMult;
       }
       const fadeDone = advanceCrossfade(stepMs);
-      renderFrame(isPlaying ? (o.beatEnergy || 0) : 0);
+      renderFrame(
+        isPlaying ? (o.beatEnergy || 0) : 0,
+        isPlaying ? (o.beatWarp || 0) : 0,
+        o.blur,
+        o.contrast,
+        o.posterize,
+        o.posterizeStyle,
+      );
 
       const settled = !isPlaying && fadeDone;
       return { drew: true, settled };
@@ -506,6 +632,9 @@ export function createBackdropMeshRenderer(canvas) {
     },
     getFadeProgress() {
       return Math.min(1, fadeElapsedMs / CROSSFADE_DURATION_MS);
+    },
+    getLastRenderState() {
+      return lastRenderState;
     },
   };
 }

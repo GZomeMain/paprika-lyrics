@@ -37,16 +37,29 @@ function createQuadrantRgbaBuffer(width, height, colors) {
 function createMockCanvas() {
   let fillRectCalls = 0;
   let lastFillStyle = null;
-  const gradStub = {
-    addColorStop() {},
-  };
+  let scaleCalls = 0;
+  let lastStopCount = 0;
   const ctx = {
     globalAlpha: 1,
     globalCompositeOperation: 'source-over',
     set fillStyle(v) { lastFillStyle = v; },
     get fillStyle() { return lastFillStyle; },
-    createRadialGradient() { return gradStub; },
-    createLinearGradient() { return gradStub; },
+    createRadialGradient() {
+      let stops = 0;
+      return {
+        addColorStop() {
+          stops++;
+          lastStopCount = stops;
+        },
+      };
+    },
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    save() {},
+    restore() {},
+    translate() {},
+    scale() { scaleCalls++; },
     fillRect() { fillRectCalls++; },
   };
   const canvas = {
@@ -54,7 +67,9 @@ function createMockCanvas() {
     height: 0,
     getContext() { return ctx; },
     getFillRectCalls() { return fillRectCalls; },
-    resetCounts() { fillRectCalls = 0; },
+    getScaleCalls() { return scaleCalls; },
+    getLastStopCount() { return lastStopCount; },
+    resetCounts() { fillRectCalls = 0; scaleCalls = 0; lastStopCount = 0; },
     getLastFillStyle() { return lastFillStyle; },
   };
   return canvas;
@@ -183,6 +198,66 @@ function createMockCanvas() {
   assert.strictEqual(hidStep.drew, false);
   assert.strictEqual(hidStep.settled, true);
   console.log('[PASS] Hidden and disabled states park with 0 draws');
+
+  // 6. bgSpeed: 0 halts orbital drift while bgSpeed: 2 doubles it
+  const spCanvas = createMockCanvas();
+  const spRenderer = createBackdropMeshRenderer(spCanvas);
+  spRenderer.step(50, { isPlaying: true, bgSpeed: 0 });
+  const p0 = spRenderer.getPhase();
+  assert.strictEqual(p0, 0, 'bgSpeed: 0 must halt orbital drift');
+
+  spRenderer.step(100, { isPlaying: true, bgSpeed: 1 });
+  const p1Delta = spRenderer.getPhase() - p0;
+  assert(p1Delta > 0, 'bgSpeed: 1 should advance orbital phase');
+
+  const beforeDouble = spRenderer.getPhase();
+  spRenderer.step(100, { isPlaying: true, bgSpeed: 2 });
+  const p2Delta = spRenderer.getPhase() - beforeDouble;
+  assert(
+    Math.abs(p2Delta / p1Delta - 2) < 0.05,
+    `bgSpeed: 2 delta (${p2Delta.toFixed(4)}) should be ~2x bgSpeed: 1 (${p1Delta.toFixed(4)})`,
+  );
+  console.log('[PASS] bgSpeed: 0 halts drift and bgSpeed: 2 doubles it');
+
+  // 7. contrast, blur, posterize / posterizeStyle, beatEnergy & beatWarp alter output
+  const fxCanvas = createMockCanvas();
+  const fxRenderer = createBackdropMeshRenderer(fxCanvas);
+  fxRenderer.setPalette(vividPal, { immediate: true });
+
+  fxRenderer.step(50, { isPlaying: true, blur: 0, contrast: 0.8, posterize: 0, posterizeStyle: 'off', beatEnergy: 0, beatWarp: 0 });
+  const stLow = { ...fxRenderer.getLastRenderState() };
+  assert.strictEqual(stLow.posterizeBands, 0);
+  assert.strictEqual(stLow.warpActive, false);
+  assert.strictEqual(fxCanvas.getScaleCalls(), 0);
+
+  fxRenderer.step(50, { isPlaying: true, blur: 60, contrast: 1.8, posterize: 100, posterizeStyle: 'graphic', beatEnergy: 1.0, beatWarp: 0.8 });
+  const stHigh = fxRenderer.getLastRenderState();
+  assert(stHigh.radiusScale > stLow.radiusScale * 1.5, 'Higher blur + beatEnergy must widen blob radiusScale');
+  assert.notStrictEqual(stHigh.baseColor, stLow.baseColor, 'Contrast must measurably alter rendered base RGB');
+  assert(stHigh.posterizeBands >= 3 && stHigh.stopCount > 3, 'Posterize must quantize radial gradient into contour stops');
+  assert.strictEqual(stHigh.warpActive, true, 'beatWarp > 0 must enable warp transform');
+  assert(fxCanvas.getScaleCalls() > 0, 'beatWarp > 0 must invoke ctx.scale');
+  console.log('[PASS] contrast, blur, posterize, beatEnergy, and beatWarp measurably alter output');
+
+  // 8. markDirty() triggers 1 immediate redraw when paused or under reducedMotion, then parks again
+  const mdPausedCanvas = createMockCanvas();
+  const mdPaused = createBackdropMeshRenderer(mdPausedCanvas);
+  mdPaused.step(50, { isPlaying: false, reducedMotion: false });
+  const mdCalls0 = mdPausedCanvas.getFillRectCalls();
+  assert.strictEqual(mdPaused.step(50, { isPlaying: false, reducedMotion: false }).drew, false, 'Paused should be parked');
+  mdPaused.markDirty();
+  const mdRes = mdPaused.step(0, { isPlaying: false, reducedMotion: false });
+  assert.strictEqual(mdRes.drew, true, 'markDirty() must force 1 immediate draw while paused');
+  assert.strictEqual(mdRes.settled, true, 'markDirty() paused draw should immediately re-settle');
+  assert(mdPausedCanvas.getFillRectCalls() > mdCalls0);
+  assert.strictEqual(mdPaused.step(50, { isPlaying: false, reducedMotion: false }).drew, false, 'Should park again after dirty draw');
+
+  mdPaused.markDirty();
+  const mdRm = mdPaused.step(0, { isPlaying: true, reducedMotion: true });
+  assert.strictEqual(mdRm.drew, true, 'markDirty() must force 1 draw under reducedMotion');
+  assert.strictEqual(mdRm.settled, true);
+  assert.strictEqual(mdPaused.step(50, { isPlaying: true, reducedMotion: true }).drew, false, 'Should re-park under reducedMotion');
+  console.log('[PASS] markDirty() triggers 1 immediate redraw while paused or reducedMotion, then parks');
 
   renderer.dispose();
   assert.strictEqual(canvas.width, 0);

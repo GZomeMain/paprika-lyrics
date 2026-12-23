@@ -206,7 +206,7 @@ html, body {
   z-index: 1;
   pointer-events: none;
   image-rendering: auto;
-  opacity: clamp(0.45, calc(1 - var(--cust-bg-dim, 0.4) * 0.45), 1);
+  opacity: clamp(0.25, calc(var(--bg-base-op, 0.85) * (1 - var(--cust-bg-dim, 0.4) * 0.35)), 1);
   transition: opacity 0.6s var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
   will-change: opacity;
 }

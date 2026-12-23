@@ -469,6 +469,7 @@
     const cachedFadeIn = new Array(5).fill("");
     const cachedFadeMid = new Array(5).fill("");
     const cachedFadeOut = new Array(5).fill("");
+    let lastContrastKey = -1;
     const blobConfigs = [
       { colorIdx: 1, baseX: 0.24, baseY: 0.26, ampX: 0.22, ampY: 0.18, fx: 0.27, fy: 0.19, px: 0, py: 0.8, radius: 0.78, alpha: 0.86 },
       { colorIdx: 2, baseX: 0.76, baseY: 0.24, ampX: 0.2, ampY: 0.22, fx: 0.21, fy: 0.31, px: 1.7, py: 0.2, radius: 0.74, alpha: 0.8 },
@@ -489,13 +490,39 @@
     let accumMs = FRAME_INTERVAL_MS;
     let needsStaticDraw = true;
     let disposed = false;
-    const refreshColorCache = () => {
+    const lastRenderState = {
+      phase: 0,
+      baseColor: "",
+      radiusScale: 1,
+      warpActive: false,
+      posterizeBands: 0,
+      stopCount: 3,
+      contrast: 1,
+      blur: 14
+    };
+    const computePosterizeBands = (posterizePct, posterizeStyle2) => {
+      const p = clamp(posterizePct || 0, 0, 100);
+      if (p <= 0) return 0;
+      const t = p / 100;
+      if (posterizeStyle2 === "graphic") {
+        return Math.max(3, Math.round(5 - t * 2));
+      }
+      if (posterizeStyle2 === "pop") {
+        return Math.max(3, Math.round(6 - t * 2.5));
+      }
+      return Math.max(3, Math.round(8 - t * 4));
+    };
+    const refreshColorCache = (contrast) => {
+      const c = clamp(contrast === void 0 ? 1 : contrast, 0.5, 2);
+      const contrastKey = Math.round(c * 100);
+      const contrastChanged = contrastKey !== lastContrastKey;
+      if (contrastChanged) lastContrastKey = contrastKey;
       for (let slot = 0; slot < 5; slot++) {
         const o = slot * 3;
-        const r = Math.round(clamp(currentRgb[o], 0, 255));
-        const g = Math.round(clamp(currentRgb[o + 1], 0, 255));
-        const b = Math.round(clamp(currentRgb[o + 2], 0, 255));
-        if (cachedIntRgb[o] !== r || cachedIntRgb[o + 1] !== g || cachedIntRgb[o + 2] !== b) {
+        const r = Math.round(clamp(128 + (currentRgb[o] - 128) * c, 0, 255));
+        const g = Math.round(clamp(128 + (currentRgb[o + 1] - 128) * c, 0, 255));
+        const b = Math.round(clamp(128 + (currentRgb[o + 2] - 128) * c, 0, 255));
+        if (contrastChanged || cachedIntRgb[o] !== r || cachedIntRgb[o + 1] !== g || cachedIntRgb[o + 2] !== b) {
           cachedIntRgb[o] = r;
           cachedIntRgb[o + 1] = g;
           cachedIntRgb[o + 2] = b;
@@ -506,34 +533,84 @@
         }
       }
     };
-    const renderFrame = (beatEnergy) => {
+    const renderFrame = (beatEnergy, beatWarp, blurPx, contrast, posterizePct, posterizeStyle2) => {
       if (!ctx || disposed) return;
-      refreshColorCache();
+      const cVal = clamp(contrast === void 0 ? 1 : contrast, 0.5, 2);
+      const blurVal = clamp(blurPx === void 0 ? 14 : blurPx, 0, 60);
+      const warpAmt = clamp(beatWarp || 0, 0, 1);
+      const beatBoost = clamp(beatEnergy || 0, 0, 1);
+      refreshColorCache(cVal);
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
       ctx.fillStyle = cachedSolid[0];
       ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
-      const beatBoost = clamp(beatEnergy || 0, 0, 1);
-      const radiusScale = 1 + beatBoost * 0.06;
+      const softness = 0.55 + blurVal / 60 * 0.75;
+      const radiusScale = softness * (1 + beatBoost * 0.06);
       const alphaBoost = 1 + beatBoost * 0.07;
+      const bands = computePosterizeBands(posterizePct || 0, posterizeStyle2 || "off");
+      const isGraphic = posterizeStyle2 === "graphic";
+      const isPop = posterizeStyle2 === "pop";
+      const useWarp = warpAmt > 5e-3 && typeof ctx.save === "function" && typeof ctx.restore === "function";
+      let lastStops = 3;
       for (let i = 0; i < blobConfigs.length; i++) {
         const cfg = blobConfigs[i];
         const cx = (cfg.baseX + Math.sin(phase * cfg.fx + cfg.px) * cfg.ampX) * MESH_SIZE;
         const cy = (cfg.baseY + Math.cos(phase * cfg.fy + cfg.py) * cfg.ampY) * MESH_SIZE;
         const rad = cfg.radius * radiusScale * MESH_SIZE;
+        if (useWarp) {
+          const wWave = Math.sin(phase * 1.45 + i * 1.25) * 0.14 + beatBoost * 0.24;
+          const w = wWave * warpAmt;
+          const sx = 1 + w;
+          const sy = Math.max(0.55, 1 - w * 0.7);
+          ctx.save();
+          if (typeof ctx.translate === "function") ctx.translate(cx, cy);
+          if (typeof ctx.scale === "function") ctx.scale(sx, sy);
+          if (typeof ctx.translate === "function") ctx.translate(-cx, -cy);
+        }
         const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-        grad.addColorStop(0, cachedFadeIn[cfg.colorIdx]);
-        grad.addColorStop(0.45, cachedFadeMid[cfg.colorIdx]);
-        grad.addColorStop(1, cachedFadeOut[cfg.colorIdx]);
+        if (bands > 0) {
+          const inv = 1 / bands;
+          const edgeTight = isGraphic ? 0.012 : isPop ? 0.025 : 0.045;
+          let stopCount = 0;
+          for (let bIdx = 0; bIdx < bands; bIdx++) {
+            const inner = bIdx * inv;
+            const outer = Math.min(1, (bIdx + 1) * inv - edgeTight);
+            const col = bIdx === 0 ? cachedFadeIn[cfg.colorIdx] : bIdx === bands - 1 ? cachedFadeOut[cfg.colorIdx] : cachedFadeMid[cfg.colorIdx];
+            grad.addColorStop(inner, col);
+            stopCount++;
+            if (outer > inner) {
+              grad.addColorStop(outer, col);
+              stopCount++;
+            }
+          }
+          grad.addColorStop(1, cachedFadeOut[cfg.colorIdx]);
+          lastStops = stopCount + 1;
+        } else {
+          grad.addColorStop(0, cachedFadeIn[cfg.colorIdx]);
+          grad.addColorStop(0.45, cachedFadeMid[cfg.colorIdx]);
+          grad.addColorStop(1, cachedFadeOut[cfg.colorIdx]);
+          lastStops = 3;
+        }
         ctx.globalAlpha = Math.min(1, cfg.alpha * alphaBoost);
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
+        if (useWarp) {
+          ctx.restore();
+        }
       }
       ctx.globalAlpha = 1;
       if (vignetteGrad) {
         ctx.fillStyle = vignetteGrad;
         ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
       }
+      lastRenderState.phase = phase;
+      lastRenderState.baseColor = cachedSolid[0];
+      lastRenderState.radiusScale = radiusScale;
+      lastRenderState.warpActive = useWarp;
+      lastRenderState.posterizeBands = bands;
+      lastRenderState.stopCount = lastStops;
+      lastRenderState.contrast = cVal;
+      lastRenderState.blur = blurVal;
     };
     const advanceCrossfade = (dtMs) => {
       if (fadeElapsedMs >= CROSSFADE_DURATION_MS) return true;
@@ -570,6 +647,15 @@
         needsStaticDraw = true;
       },
       /**
+       * Marks the mesh dirty so the next `step()` redraws immediately even while
+       * paused or under `reducedMotion`, then parks again.
+       */
+      markDirty() {
+        if (disposed) return;
+        needsStaticDraw = true;
+        accumMs = FRAME_INTERVAL_MS;
+      },
+      /**
        * Resets palette back to the dark neutral fallback.
        */
       reset() {
@@ -580,7 +666,19 @@
        * Returns `{ drew, settled }` so callers can idle-park cleanly.
        *
        * @param {number} deltaMs
-       * @param {{ isPlaying?: boolean, reducedMotion?: boolean, hidden?: boolean, enabled?: boolean, beatEnergy?: number }} [opts]
+       * @param {{
+       *   isPlaying?: boolean,
+       *   reducedMotion?: boolean,
+       *   hidden?: boolean,
+       *   enabled?: boolean,
+       *   beatEnergy?: number,
+       *   bgSpeed?: number,
+       *   beatWarp?: number,
+       *   blur?: number,
+       *   contrast?: number,
+       *   posterize?: number,
+       *   posterizeStyle?: string,
+       * }} [opts]
        * @returns {{ drew: boolean, settled: boolean }}
        */
       step(deltaMs, opts) {
@@ -600,7 +698,7 @@
           fadeElapsedMs = CROSSFADE_DURATION_MS;
           needsStaticDraw = false;
           accumMs = 0;
-          renderFrame(0);
+          renderFrame(0, 0, o.blur, o.contrast, o.posterize, o.posterizeStyle);
           return { drew: true, settled: true };
         }
         const isPlaying2 = Boolean(o.isPlaying);
@@ -617,11 +715,19 @@
         const stepMs = accumMs > 0 ? Math.min(250, accumMs) : FRAME_INTERVAL_MS;
         accumMs = 0;
         needsStaticDraw = false;
-        if (isPlaying2) {
-          phase += stepMs * 1e-3;
+        const speedMult = o.bgSpeed === void 0 ? 1 : clamp(o.bgSpeed, 0, 2);
+        if (isPlaying2 && speedMult > 0) {
+          phase += stepMs * 1e-3 * speedMult;
         }
         const fadeDone = advanceCrossfade(stepMs);
-        renderFrame(isPlaying2 ? o.beatEnergy || 0 : 0);
+        renderFrame(
+          isPlaying2 ? o.beatEnergy || 0 : 0,
+          isPlaying2 ? o.beatWarp || 0 : 0,
+          o.blur,
+          o.contrast,
+          o.posterize,
+          o.posterizeStyle
+        );
         const settled = !isPlaying2 && fadeDone;
         return { drew: true, settled };
       },
@@ -651,6 +757,9 @@
       },
       getFadeProgress() {
         return Math.min(1, fadeElapsedMs / CROSSFADE_DURATION_MS);
+      },
+      getLastRenderState() {
+        return lastRenderState;
       }
     };
   }
@@ -3977,6 +4086,10 @@
   var lastBakedCoverImage = null;
   var coverRebakeRaf = null;
   var coverLayerToken = 0;
+  var backdropMeshCanvas = null;
+  var backdropMeshRenderer = null;
+  var meshSampleCanvas = null;
+  var meshSampleCtx = null;
   function applyEffectiveBgBlur(posterizeVal, baseBlurVal) {
     const p = Math.max(0, Math.min(100, parseInt(posterizeVal, 10) || 0));
     const base = Math.max(0, parseInt(baseBlurVal !== void 0 ? baseBlurVal : sliderBgBlur, 10) || 0);
@@ -4027,8 +4140,10 @@
     const pct = Math.max(20, Math.min(100, parseInt(val, 10) || 74));
     const b = (pct / 100).toFixed(2);
     document.documentElement.style.setProperty("--bg-brightness", b);
+    document.documentElement.style.setProperty("--bg-base-op", b);
     for (const ab of document.querySelectorAll(".ambient-backdrop")) {
       ab.style.setProperty("--bg-brightness", b);
+      ab.style.setProperty("--bg-base-op", b);
     }
     scheduleCoverRebake();
   }
@@ -4121,15 +4236,35 @@
     return 1 - u * u * u * u * u;
   }
   var _sheetAnimState = null;
+  function flushSheetAnimation() {
+    if (!_sheetAnimState) return;
+    const prev = _sheetAnimState;
+    _sheetAnimState = null;
+    if (prev.raf) {
+      cancelAnimationFrame(prev.raf);
+      prev.raf = 0;
+    }
+    const sheet = document.querySelector(".sp-sheet");
+    if (sheet) {
+      sheet.classList.remove("is-resizing-height");
+      sheet.style.height = "";
+    }
+    if (prev.onDone) {
+      const done = prev.onDone;
+      prev.onDone = null;
+      done();
+    }
+  }
   function animateSheetHeight(startSheetH, endSheetH, durationMs, onStep, onDone) {
     const sheet = document.querySelector(".sp-sheet");
     const maxH = sheet ? parseFloat(getComputedStyle(sheet).maxHeight) || window.innerHeight * 0.88 : window.innerHeight * 0.88;
     const clampedStart = Math.min(maxH, Math.max(0, startSheetH));
     const clampedEnd = Math.min(maxH, Math.max(0, endSheetH));
-    if (_sheetAnimState && _sheetAnimState.raf) {
-      cancelAnimationFrame(_sheetAnimState.raf);
+    const isStaticSheet = Math.abs(clampedEnd - clampedStart) < 1;
+    if (_sheetAnimState) {
+      flushSheetAnimation();
     }
-    const st = { raf: 0, startTs: 0, lastPaintTs: 0 };
+    const st = { raf: 0, startTs: 0, lastPaintTs: 0, onDone: onDone || null };
     _sheetAnimState = st;
     if (sheet) {
       sheet.classList.add("is-resizing-height");
@@ -4142,7 +4277,11 @@
         sheet.classList.remove("is-resizing-height");
         sheet.style.height = "";
       }
-      if (onDone) onDone();
+      if (st.onDone) {
+        const done = st.onDone;
+        st.onDone = null;
+        done();
+      }
     };
     const step = (ts) => {
       if (_sheetAnimState !== st) return;
@@ -4157,8 +4296,12 @@
       st.lastPaintTs = ts;
       const e = _easeOutQuint(rawT);
       if (sheet) {
-        const sh = clampedStart + (clampedEnd - clampedStart) * e;
-        sheet.style.height = `${sh.toFixed(2)}px`;
+        if (isStaticSheet) {
+          sheet.style.height = `${clampedStart.toFixed(2)}px`;
+        } else {
+          const sh = clampedStart + (clampedEnd - clampedStart) * e;
+          sheet.style.height = `${sh.toFixed(2)}px`;
+        }
       }
       if (onStep) onStep(e, rawT);
       if (rawT < 1) {
@@ -4277,15 +4420,18 @@
       if (is && parseInt(is.value, 10) !== val) is.value = val;
       const ib = document.getElementById("island-badge-beat");
       if (ib) ib.textContent = val === 0 ? "Off" : `${val}%`;
+      notifyBackdropMeshDirty();
     } else if (name === "beat-bg") {
       sliderBeatBg = val;
       document.documentElement.style.setProperty("--beat-bg-scale", (val / 100).toFixed(2));
       const b = document.getElementById("badge-beat-bg");
       if (b) b.textContent = val === 0 ? "Off" : `${val}%`;
+      notifyBackdropMeshDirty();
     } else if (name === "bg-speed") {
       sliderBgSpeed = val;
       const b = document.getElementById("badge-bg-speed");
       if (b) b.textContent = val === 0 ? "Frozen" : `${val}%`;
+      notifyBackdropMeshDirty();
     } else if (name === "beat-art") {
       sliderBeatArt = val;
       document.documentElement.style.setProperty("--beat-art-scale", (val / 100).toFixed(2));
@@ -4295,6 +4441,7 @@
       sliderBeatWarp = val;
       const b = document.getElementById("badge-beat-warp");
       if (b) b.textContent = val === 0 ? "Off" : `${val}%`;
+      notifyBackdropMeshDirty();
     } else if (name === "chroma") {
       sliderChroma = val;
       chromaLevel = val === 0 ? 0 : 2;
@@ -7267,6 +7414,9 @@
       group.classList.toggle("collapsed", !open);
       return;
     }
+    const isAlreadyTarget = open ? !group.classList.contains("collapsed") && !group.classList.contains("is-collapsing") : group.classList.contains("collapsed") && !group.classList.contains("is-animating-group");
+    if (isAlreadyTarget) return;
+    if (_sheetAnimState) flushSheetAnimation();
     const title = group.querySelector(".sp-group-title");
     const titleH = title ? title.getBoundingClientRect().height : 32;
     const cs = getComputedStyle(group);
@@ -7274,23 +7424,38 @@
     const curH = group.getBoundingClientRect().height;
     const sheet = document.querySelector(".sp-sheet");
     const startSheetH = sheet ? sheet.getBoundingClientRect().height : 0;
+    const maxSheetH = sheet ? parseFloat(getComputedStyle(sheet).maxHeight) || window.innerHeight * 0.88 : window.innerHeight * 0.88;
     const children = [...group.children].filter(
       (el) => el !== title && !el.classList.contains("sp-group-indicator")
     );
-    const isAlreadyTarget = open ? !group.classList.contains("collapsed") && !group.classList.contains("is-collapsing") : group.classList.contains("collapsed") && !group.classList.contains("is-animating-group");
-    if (isAlreadyTarget) return;
+    const measureTargetSheetHeight = (wantOpen) => {
+      if (!sheet) return startSheetH;
+      const prevSheetH = sheet.style.height;
+      const prevGroupH = group.style.height;
+      const prevCollapsed = group.classList.contains("collapsed");
+      sheet.style.height = "auto";
+      if (wantOpen) {
+        group.classList.remove("collapsed", "is-collapsing");
+        group.style.height = "auto";
+      } else {
+        group.classList.remove("is-animating-group");
+        group.classList.add("collapsed");
+        group.style.height = "";
+      }
+      const measured = Math.min(maxSheetH, sheet.getBoundingClientRect().height);
+      sheet.style.height = prevSheetH;
+      group.style.height = prevGroupH;
+      group.classList.toggle("collapsed", prevCollapsed);
+      return measured;
+    };
     if (open) {
       group.classList.remove("is-collapsing", "collapsed");
       group.style.height = "auto";
       const endH = group.scrollHeight + borderPad;
       const startH = Math.max(titleH + borderPad, curH);
+      const targetSheetH = measureTargetSheetHeight(true);
       group.classList.add("is-animating-group");
       group.style.height = `${startH}px`;
-      const body = document.getElementById("qp-body");
-      const sheetGap = startSheetH - (body ? body.clientHeight : 0);
-      const bodyScrollDelta = endH - startH;
-      const projectedSheetH = Math.max(startSheetH, startSheetH + bodyScrollDelta);
-      const targetSheetH = body ? Math.min(projectedSheetH, sheetGap + body.scrollHeight + bodyScrollDelta) : projectedSheetH;
       animateSheetHeight(
         startSheetH,
         targetSheetH,
@@ -7317,10 +7482,9 @@
       group.classList.remove("is-animating-group", "collapsed");
       const startH = curH;
       const targetH = Math.ceil(titleH + borderPad);
+      const targetSheetH = measureTargetSheetHeight(false);
       group.classList.add("is-collapsing");
       group.style.height = `${startH}px`;
-      const deltaH = targetH - startH;
-      const targetSheetH = startSheetH + deltaH;
       animateSheetHeight(
         startSheetH,
         targetSheetH,
@@ -8413,7 +8577,15 @@
       }
     }
   }
+  function notifyBackdropMeshDirty() {
+    if (!backdropMeshRenderer || !isAuroraMeshEnabled()) return;
+    if (typeof backdropMeshRenderer.markDirty === "function") {
+      backdropMeshRenderer.markDirty();
+    }
+    if (typeof wakeRenderLoop === "function") wakeRenderLoop();
+  }
   function scheduleCoverRebake() {
+    notifyBackdropMeshDirty();
     if (!currentCoverLayer || !lastBakedCoverImage || currentCoverLayer.tagName !== "CANVAS") return;
     if (coverRebakeRaf !== null) return;
     coverRebakeRaf = requestAnimationFrame(() => {
@@ -8425,10 +8597,34 @@
   }
   window.scheduleCoverRebake = scheduleCoverRebake;
   var MESH_SAMPLE_SIZE = 32;
-  var backdropMeshCanvas = null;
-  var backdropMeshRenderer = null;
-  var meshSampleCanvas = null;
-  var meshSampleCtx = null;
+  var _meshStepOpts = {
+    isPlaying: false,
+    reducedMotion: false,
+    hidden: false,
+    enabled: true,
+    beatEnergy: 0,
+    bgSpeed: 1,
+    beatWarp: 0,
+    blur: 14,
+    contrast: 1.28,
+    posterize: 0,
+    posterizeStyle: "off"
+  };
+  function fillMeshStepOpts() {
+    const beatScale = sliderBeat / 100 * (sliderBeatBg / 100);
+    _meshStepOpts.isPlaying = isPlaying;
+    _meshStepOpts.reducedMotion = reducedMotion;
+    _meshStepOpts.hidden = typeof document !== "undefined" ? Boolean(document.hidden) : false;
+    _meshStepOpts.enabled = isAuroraMeshEnabled();
+    _meshStepOpts.beatEnergy = Math.min(1, Math.abs(beatSpringPos) * beatScale);
+    _meshStepOpts.bgSpeed = sliderBgSpeed / 100;
+    _meshStepOpts.beatWarp = sliderBeatWarp / 100;
+    _meshStepOpts.blur = sliderBgBlur;
+    _meshStepOpts.contrast = sliderBgContrast / 100;
+    _meshStepOpts.posterize = sliderBgPosterize;
+    _meshStepOpts.posterizeStyle = posterizeStyle;
+    return _meshStepOpts;
+  }
   function isAuroraMeshEnabled() {
     if (window.customization && typeof window.customization.get === "function") {
       const val = window.customization.get("visuals.aurora_mesh_enabled");
@@ -10937,13 +11133,7 @@
       const artworkSettled = !custArtwork || !custArtwork._homing && custArtwork.angularVel === 0;
       let meshSettled = true;
       if (backdropMeshRenderer) {
-        const meshRes = backdropMeshRenderer.step(delta, {
-          isPlaying,
-          reducedMotion,
-          hidden: typeof document !== "undefined" ? document.hidden : false,
-          enabled: isAuroraMeshEnabled(),
-          beatEnergy: Math.min(1, Math.abs(beatSpringPos))
-        });
+        const meshRes = backdropMeshRenderer.step(delta, fillMeshStepOpts());
         meshSettled = meshRes.settled;
       }
       springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled && meshSettled;
