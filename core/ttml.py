@@ -287,7 +287,7 @@ def _split_leaf(leaf) -> list[dict]:
     return out
 
 
-def _syllables_from_leaves(leaves, line_begin, line_end) -> list[dict]:
+def _syllables_from_leaves(leaves, line_begin, line_end, explicit_word_spaces: bool = False) -> list[dict]:
     """
     Leaves -> syllable dicts in the shape `fallback_segment_syllables` groups.
 
@@ -329,6 +329,18 @@ def _syllables_from_leaves(leaves, line_begin, line_end) -> list[dict]:
             "letters": None,
             "isPartOfWord": _part_of_word(leaf, pieces, i),
         })
+
+    # When the caller declares that word boundaries are marked explicitly by
+    # whitespace between spans (e.g. Unison / Better Lyrics Composer TTML:
+    # `<span>sc</span><span>ary</span> <span>gar</span><span>goyle</span>`),
+    # adjacent spans with NO whitespace between them belong to the same word.
+    if explicit_word_spaces and len(syllables) > 1 and any(
+        s["rawText"].endswith((" ", "\t")) for s in syllables[:-1]
+    ):
+        for s in syllables[:-1]:
+            if s["isPartOfWord"] is None and not s["rawText"].endswith((" ", "\t")):
+                s["isPartOfWord"] = True
+
     return syllables
 
 
@@ -483,7 +495,12 @@ def _empty_meta() -> dict:
     }
 
 
-def parse_ttml(text: str, filename_hint: str = "") -> tuple[list[dict], dict]:
+def parse_ttml(
+    text: str,
+    filename_hint: str = "",
+    *,
+    explicit_word_spaces: bool = False,
+) -> tuple[list[dict], dict]:
     """
     Parses one TTML document.
 
@@ -582,7 +599,9 @@ def parse_ttml(text: str, filename_hint: str = "") -> tuple[list[dict], dict]:
             end = max(begin + 400.0, span_end or 0.0)
 
         if lead:
-            syllables = _syllables_from_leaves(lead, begin, end)
+            syllables = _syllables_from_leaves(
+                lead, begin, end, explicit_word_spaces=explicit_word_spaces
+            )
             words = _words_for(syllables, line_text)
         else:
             # Line-timed (or text-only): one syllable per written word, then the
@@ -610,7 +629,9 @@ def parse_ttml(text: str, filename_hint: str = "") -> tuple[list[dict], dict]:
                          default=end)
             if bg_end is None or bg_end <= bg_begin:
                 bg_end = bg_begin + 400.0
-            bg_syllables = _syllables_from_leaves(bg, bg_begin, bg_end)
+            bg_syllables = _syllables_from_leaves(
+                bg, bg_begin, bg_end, explicit_word_spaces=explicit_word_spaces
+            )
             bg_raw_text = _norm_ws(" ".join(lf["text"] for lf in bg))
             bg_words = _words_for(bg_syllables, bg_raw_text)
             if bg_words:

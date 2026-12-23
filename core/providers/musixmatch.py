@@ -217,6 +217,18 @@ def _extract_mxm_message(res) -> tuple[dict, dict, int]:
     return header, body, code
 
 
+def _is_dummy_token(token: str) -> bool:
+    """Returns True for placeholder/blocked tokens like all-zeros or UpgradeOnly."""
+    t = (token or "").strip()
+    if not t:
+        return True
+    if t == "UpgradeOnlyUpgradeOnlyUpgradeOnlyUpgradeOnly":
+        return True
+    if len(t) >= 16 and set(t) == {"0"}:
+        return True
+    return False
+
+
 class MusixmatchProvider(LyricProvider):
     """Best-effort keyless Musixmatch desktop richsync provider."""
 
@@ -323,7 +335,9 @@ class MusixmatchProvider(LyricProvider):
             if code != 200:
                 return ""
             token = str(body.get("user_token") or "").strip()
-            if not token or token == "UpgradeOnlyUpgradeOnlyUpgradeOnlyUpgradeOnly":
+            if _is_dummy_token(token):
+                self.cooldown.trip_from_response(res)
+                debug_log("Musixmatch token.get returned a dummy/blocked token; cooling down.")
                 return ""
             self._token = token
             self._token_saved_at = now
@@ -394,34 +408,46 @@ class MusixmatchProvider(LyricProvider):
         match_params: dict = {
             "q_track": query.clean_title or query.title,
             "q_artist": query.primary_artist or query.artist,
+            "namespace": "lyrics_richsynched",
+            "optional_calls": "track.richsync",
         }
         if query.duration_ms and query.duration_ms > 0:
             match_params["q_duration"] = int(round(query.duration_ms / 1000.0))
 
-        _, match_body, match_code = self._api_get("matcher.track.get", match_params)
-        if match_code != 200:
+        # `matcher.track.get` returns 404 "endpoint not found" on apic-desktop;
+        # matching goes through `macro.subtitles.get` -> body.macro_calls.
+        _, macro_body, macro_code = self._api_get("macro.subtitles.get", match_params)
+        if macro_code != 200:
             return None
-        track = match_body.get("track") if isinstance(match_body.get("track"), dict) else {}
-        if not track:
+        macro_calls = macro_body.get("macro_calls") if isinstance(macro_body.get("macro_calls"), dict) else {}
+        track_call = macro_calls.get("matcher.track.get") if isinstance(macro_calls.get("matcher.track.get"), dict) else {}
+        track = ((track_call.get("message") or {}).get("body") or {}).get("track")
+        if not isinstance(track, dict) or not track:
             return None
         if not track.get("has_richsync"):
             return None
 
-        track_id = track.get("track_id")
-        commontrack_id = track.get("commontrack_id")
-        rich_params = {}
-        if track_id:
-            rich_params["track_id"] = track_id
-        elif commontrack_id:
-            rich_params["commontrack_id"] = commontrack_id
-        else:
-            return None
+        # Use inline richsync if macro.subtitles.get already included it.
+        rich_call = macro_calls.get("track.richsync.get") if isinstance(macro_calls.get("track.richsync.get"), dict) else {}
+        inline_rich = ((rich_call.get("message") or {}).get("body") or {}).get("richsync")
+        raw_body = inline_rich.get("richsync_body") if isinstance(inline_rich, dict) else None
 
-        _, rich_body, rich_code = self._api_get("track.richsync.get", rich_params)
-        if rich_code != 200:
-            return None
-        richsync = rich_body.get("richsync") if isinstance(rich_body.get("richsync"), dict) else {}
-        raw_body = richsync.get("richsync_body")
+        if not raw_body:
+            track_id = track.get("track_id")
+            commontrack_id = track.get("commontrack_id")
+            rich_params = {}
+            if track_id:
+                rich_params["track_id"] = track_id
+            elif commontrack_id:
+                rich_params["commontrack_id"] = commontrack_id
+            else:
+                return None
+
+            _, rich_body, rich_code = self._api_get("track.richsync.get", rich_params)
+            if rich_code != 200:
+                return None
+            richsync = rich_body.get("richsync") if isinstance(rich_body.get("richsync"), dict) else {}
+            raw_body = richsync.get("richsync_body")
         lines = parse_richsync(raw_body)
         if not lines or lines_look_corrupt(lines):
             return None

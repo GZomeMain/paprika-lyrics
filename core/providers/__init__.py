@@ -19,6 +19,7 @@ from core.providers.musixmatch import (
 )
 from core.providers.qrc import QrcProvider, build_qrc_attribution, parse_qrc
 from core.providers.spicy import SpicyProvider
+from core.providers.unison import UnisonProvider, build_unison_attribution
 from core.providers.yrc import NetEaseYrcProvider, build_netease_attribution, parse_yrc
 
 __all__ = [
@@ -35,12 +36,14 @@ __all__ = [
     "NetEaseYrcProvider",
     "QrcProvider",
     "SpicyProvider",
+    "UnisonProvider",
     "LrclibProvider",
     "build_amll_attribution",
     "build_lrclib_attribution",
     "build_musixmatch_attribution",
     "build_netease_attribution",
     "build_qrc_attribution",
+    "build_unison_attribution",
     "parse_qrc",
     "parse_richsync",
     "parse_yrc",

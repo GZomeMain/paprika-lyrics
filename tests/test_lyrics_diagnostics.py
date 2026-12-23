@@ -891,8 +891,10 @@ class AttributionTest(unittest.TestCase):
         L.CACHE.get_lyrics = lambda *a, **k: None
         L.CACHE.set_lyrics = lambda *a, **k: None
         try:
-            with mock.patch.object(L.AMLL_PROVIDER, "enabled", return_value=False), \
-                 mock.patch.object(L.NETEASE_YRC_PROVIDER, "enabled", return_value=False):
+            with mock.patch.object(L.UNISON_PROVIDER, "enabled", return_value=False), \
+                 mock.patch.object(L.AMLL_PROVIDER, "enabled", return_value=False), \
+                 mock.patch.object(L.NETEASE_YRC_PROVIDER, "enabled", return_value=False), \
+                 mock.patch.object(L.MUSIXMATCH_PROVIDER, "enabled", return_value=False):
                 # 1) Keyless -> Spicy chain skips Spotify ID resolution
                 L.get_spicy_api_key = lambda: ""
                 with L._SPICY_COOLDOWN_LOCK:

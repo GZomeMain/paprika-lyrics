@@ -4550,6 +4550,8 @@ function resolveAttributionProvider(attr, srcLabel) {
     provider = 'spotify';
   } else if (rawProvider === 'lrclib') {
     provider = 'lrclib';
+  } else if (rawProvider === 'unison') {
+    provider = 'unison';
   } else if (rawProvider === 'amll' || rawProvider === 'amll-ttml-db' || rawProvider === 'amll_ttml_db') {
     provider = 'amll';
   } else if (rawProvider === 'musixmatch' || rawProvider === 'mxm') {
@@ -4566,6 +4568,7 @@ function resolveAttributionProvider(attr, srcLabel) {
     if (s === 'unknown' || s === 'none' || s.includes('(unknown)') || s.includes('(none)')) provider = 'unknown';
     else if (s.includes('apple')) provider = 'apple_music';
     else if (s.includes('spotify')) provider = 'spotify';
+    else if (s.includes('unison')) provider = 'unison';
     else if (s.includes('amll')) provider = 'amll';
     else if (s.includes('musixmatch') || s.includes('mxm')) provider = 'musixmatch';
     else if (s.includes('netease') || s.includes('yrc')) provider = 'netease';
@@ -4595,6 +4598,8 @@ function resolveAttributionProvider(attr, srcLabel) {
     label = 'Apple Music';
   } else if (labelLower === 'spotify' || provider === 'spotify') {
     label = 'Spotify';
+  } else if (provider === 'unison') {
+    label = 'Unison';
   } else if (provider === 'amll') {
     label = 'AMLL TTML DB';
   } else if (provider === 'musixmatch') {
@@ -4906,6 +4911,15 @@ function renderCornerAttribution() {
     html += `<span class="hud-attr-prov">Apple Music</span>`;
   } else if (provider === 'spotify') {
     html += `<span class="hud-attr-prov">Spotify</span>`;
+  } else if (provider === 'unison') {
+    const uUrl = attrObj.url || 'https://unison.betterlyrics.org';
+    html += `<a class="hud-attr-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Unison</span></a>`;
+    if (maker && maker.username) {
+      const mName = formatCreditUsername(maker.username);
+      html += `<span class="hud-attr-dot">·</span>`;
+      html += `<span class="hud-attr-role">by</span>`;
+      html += `<span class="hud-attr-name">${escapeHtml(mName)}</span>`;
+    }
   } else if (provider === 'amll') {
     const aUrl = attrObj.url || 'https://github.com/amll-dev/amll-ttml-db';
     html += `<a class="hud-attr-link" href="${escapeHtml(aUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">AMLL TTML DB</span></a>`;
@@ -5494,8 +5508,8 @@ document.addEventListener('click', (e) => {
 // =========================================================
 var providerPrefsState = {
   providers: [],
-  order: ['spicy', 'amll', 'musixmatch', 'netease_yrc', 'qq_qrc', 'lrclib'],
-  enabled: { spicy: true, amll: true, musixmatch: true, netease_yrc: true, qq_qrc: false, lrclib: true },
+  order: ['spicy', 'unison', 'amll', 'musixmatch', 'netease_yrc', 'qq_qrc', 'lrclib'],
+  enabled: { spicy: true, unison: true, amll: true, musixmatch: true, netease_yrc: true, qq_qrc: false, lrclib: true },
   preferred: ''
 };
 var providerPrefsWired = false;
@@ -10937,7 +10951,10 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
   }
 
   if (state === 'singing' && !reducedMotion) {
-    const envelope = progress !== null ? Math.sin(progress * Math.PI) : 1.0;
+    // Squared-sine (Hann) envelope gives zero velocity at both onset and release,
+    // so the motion settles gently into rest instead of arriving mid-slope.
+    const halfSine = progress !== null ? Math.sin(progress * Math.PI) : 1.0;
+    const envelope = halfSine * halfSine;
     const dur = sylDom.durationMs || (sylDom.isExtended ? 900 : 250);
     const t = (typeof ms === 'number') ? ms : performance.now();
     const p = progress !== null ? progress : 0.5;

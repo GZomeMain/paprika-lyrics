@@ -1530,7 +1530,7 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
   display: inline-block;
   white-space: pre;
   transform-origin: bottom center;
-  transition: none !important;
+  transition: none;
 }
 
 /* Layer 1: Crisp dimmed base text */

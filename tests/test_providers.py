@@ -14,6 +14,7 @@ from core.providers import (
     ProviderCooldown,
     QrcProvider,
     TrackQuery,
+    UnisonProvider,
     parse_qrc,
     parse_retry_after,
     parse_richsync,
@@ -311,6 +312,7 @@ class PipelineFallbackOrderTest(unittest.TestCase):
 
     def test_keyless_falls_through_to_amll_and_clears_resolve_note(self):
         with mock.patch.object(L, "get_provider_prefs", return_value=config.default_provider_prefs()), \
+             mock.patch.object(L.UNISON_PROVIDER, "enabled", return_value=False), \
              mock.patch.object(L, "get_spicy_api_key", return_value=""), \
              mock.patch.object(L, "fetch_lrclib", return_value=[]), \
              mock.patch.object(L, "resolve_spotify_track_id", return_value="sp_test_123"), \
@@ -335,6 +337,7 @@ class PipelineFallbackOrderTest(unittest.TestCase):
             return _resp(200, text=SAMPLE_TTML)
 
         with mock.patch.object(L, "get_provider_prefs", return_value=config.default_provider_prefs()), \
+             mock.patch.object(L.UNISON_PROVIDER, "enabled", return_value=False), \
              mock.patch.object(L, "get_spicy_api_key", return_value="sl_pk_test"), \
              mock.patch.object(L, "fetch_lrclib", return_value=[]), \
              mock.patch.object(L, "resolve_spotify_track_id", resolve_mock), \
@@ -357,13 +360,13 @@ class PipelineFallbackOrderTest(unittest.TestCase):
             "enabled": {"spicy": False, "amll": True},
             "preferred": "netease_yrc",
         })
-        self.assertEqual(prefs["order"], ["amll", "spicy", "musixmatch", "netease_yrc", "qq_qrc", "lrclib"])
+        self.assertEqual(prefs["order"], ["amll", "spicy", "unison", "musixmatch", "netease_yrc", "qq_qrc", "lrclib"])
         self.assertFalse(prefs["enabled"]["spicy"])
         self.assertTrue(prefs["enabled"]["amll"])
         self.assertEqual(prefs["preferred"], "netease_yrc")
         self.assertEqual(
             config.effective_provider_order(prefs),
-            ["netease_yrc", "amll", "spicy", "musixmatch", "qq_qrc", "lrclib"],
+            ["netease_yrc", "amll", "spicy", "unison", "musixmatch", "qq_qrc", "lrclib"],
         )
 
     def test_preferred_and_disabled_toggles_change_fetch_order(self):
@@ -457,7 +460,7 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
                 return _resp(200, payload={
                     "message": {"header": {"status_code": 200}, "body": {"user_token": f"tok_{token_calls}"}}
                 })
-            if "matcher.track.get" in url:
+            if "macro.subtitles.get" in url:
                 matcher_calls += 1
                 if matcher_calls == 1:
                     return _resp(200, payload={
@@ -466,7 +469,16 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
                 return _resp(200, payload={
                     "message": {
                         "header": {"status_code": 200},
-                        "body": {"track": {"track_id": 99, "has_richsync": 1}},
+                        "body": {
+                            "macro_calls": {
+                                "matcher.track.get": {
+                                    "message": {
+                                        "header": {"status_code": 200},
+                                        "body": {"track": {"track_id": 99, "has_richsync": 1}},
+                                    }
+                                }
+                            }
+                        },
                     }
                 })
             if "track.richsync.get" in url:
@@ -483,6 +495,27 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
             self.assertEqual(res.attribution["provider"], "musixmatch")
             self.assertEqual(token_calls, 2)
             self.assertTrue((Path(tmp) / "musixmatch_token.json").exists())
+
+            # Dummy all-zero token is rejected and trips cooldown
+            p_zero = MusixmatchProvider(
+                http_get_fn=lambda url, **k: _resp(200, payload={
+                    "message": {"header": {"status_code": 200}, "body": {"user_token": "0" * 56}}
+                }),
+                token_dir=Path(tmp),
+            )
+            p_zero._token_path().unlink(missing_ok=True)
+            self.assertIsNone(p_zero.fetch(TrackQuery("Hi", "Artist", "Hi", "Artist")))
+            self.assertTrue(p_zero.in_cooldown())
+
+            # UpgradeOnly token is rejected and trips cooldown
+            p_upg = MusixmatchProvider(
+                http_get_fn=lambda url, **k: _resp(200, payload={
+                    "message": {"header": {"status_code": 200}, "body": {"user_token": "UpgradeOnlyUpgradeOnlyUpgradeOnlyUpgradeOnly"}}
+                }),
+                token_dir=Path(tmp),
+            )
+            self.assertIsNone(p_upg.fetch(TrackQuery("Hi", "Artist", "Hi", "Artist")))
+            self.assertTrue(p_upg.in_cooldown())
 
             # Captcha response trips cooldown immediately
             p_cap = MusixmatchProvider(
@@ -505,9 +538,21 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
                 return _resp(200, payload={
                     "message": {"header": {"status_code": 200}, "body": {"user_token": "tok_ok"}}
                 })
-            if "matcher.track.get" in url:
+            if "macro.subtitles.get" in url:
                 return _resp(200, payload={
-                    "message": {"header": {"status_code": 200}, "body": {"track": {"track_id": 7, "has_richsync": 0}}}
+                    "message": {
+                        "header": {"status_code": 200},
+                        "body": {
+                            "macro_calls": {
+                                "matcher.track.get": {
+                                    "message": {
+                                        "header": {"status_code": 200},
+                                        "body": {"track": {"track_id": 7, "has_richsync": 0}},
+                                    }
+                                }
+                            }
+                        },
+                    }
                 })
             if "track.richsync.get" in url:
                 rich_calls.append(url)
@@ -517,6 +562,99 @@ class MusixmatchParserAndProviderTest(unittest.TestCase):
             p = MusixmatchProvider(http_get_fn=fake_get, token_dir=Path(tmp))
             self.assertIsNone(p.fetch(TrackQuery("NoRich", "Artist", "NoRich", "Artist")))
             self.assertEqual(rich_calls, [])
+
+
+class UnisonProviderTest(unittest.TestCase):
+    def test_ttml_richsync_hit_extracts_submitter_and_songwriters(self):
+        ttml = """<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+    xmlns:composer="https://composer.betterlyrics.org/ttml"
+    itunes:timing="Word">
+  <head>
+    <metadata>
+      <composer:meta key="songwriter" value="Alice Writer"/>
+      <composer:meta key="songwriter" value="Bob Writer"/>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="0:01.000" end="0:02.500">
+        <span begin="0:01.000" end="0:01.500">Hello</span> <span begin="0:01.600" end="0:02.500">world</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+        payload = {
+            "success": True,
+            "data": {
+                "id": 19301,
+                "format": "ttml",
+                "syncType": "richsync",
+                "lyrics": ttml,
+                "submitter": {
+                    "keyId": "abc123",
+                    "displayName": "omnyx",
+                    "avatarUrl": "https://cdn.example/avatar.png",
+                },
+            },
+        }
+        p = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=payload))
+        res = p.fetch(TrackQuery("Blinding Lights", "The Weeknd", "Blinding Lights", "The Weeknd"))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.source, "Unison")
+        self.assertEqual(res.provider_id, "unison")
+        self.assertEqual(res.timing, "Syllable")
+        self.assertEqual(res.syllables, 2)
+        self.assertEqual(res.attribution["provider"], "unison")
+        self.assertEqual(res.attribution["maker"]["username"], "omnyx")
+        self.assertEqual(res.attribution["songwriters"], ["Alice Writer", "Bob Writer"])
+
+    def test_lrc_hit_plain_rejected_404_and_429_cooldown(self):
+        lrc_payload = {
+            "success": True,
+            "data": {"id": 2, "format": "lrc", "syncType": "synced", "lyrics": "[00:01.00]Hello world\n"},
+        }
+        p_lrc = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=lrc_payload))
+        res = p_lrc.fetch(TrackQuery("Song", "Artist", "Song", "Artist"))
+        self.assertIsNotNone(res)
+        self.assertEqual(res.timing, "Line")
+
+        plain_payload = {
+            "success": True,
+            "data": {"id": 3, "format": "plain", "syncType": "plain", "lyrics": "Just text"},
+        }
+        p_plain = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=plain_payload))
+        self.assertIsNone(p_plain.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+
+        p_404 = UnisonProvider(http_get_fn=lambda url, **k: _resp(404))
+        self.assertIsNone(p_404.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+
+        p_429 = UnisonProvider(http_get_fn=lambda url, **k: _resp(429, headers={"Retry-After": "45"}))
+        self.assertIsNone(p_429.fetch(TrackQuery("Song", "Artist", "Song", "Artist")))
+        self.assertTrue(p_429.in_cooldown())
+
+    def test_joins_unison_syllable_spans_without_spaces(self):
+        ttml = """<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+    itunes:timing="Word">
+  <body>
+    <div>
+      <p begin="0:10.279" end="0:13.057">
+        <span begin="0:10.279" end="0:10.407">I'm</span> <span begin="0:10.407" end="0:10.528">a</span> <span begin="0:10.528" end="0:10.736">sc</span><span begin="0:10.736" end="0:11.168">ary</span> <span begin="0:11.168" end="0:11.562">gar</span><span begin="0:11.562" end="0:11.862">goyle</span> <span begin="0:11.862" end="0:12.227">on</span> <span begin="0:12.227" end="0:12.400">a</span> <span begin="0:12.400" end="0:12.797">to</span><span begin="0:12.797" end="0:13.057">wer</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+        payload = {"success": True, "data": {"id": 1, "format": "ttml", "syncType": "richsync", "lyrics": ttml}}
+        p = UnisonProvider(http_get_fn=lambda url, **k: _resp(200, payload=payload))
+        res = p.fetch(TrackQuery("Rhinestone Eyes", "Gorillaz", "Rhinestone Eyes", "Gorillaz"))
+        self.assertIsNotNone(res)
+        self.assertEqual(
+            [w["text"] for w in res.lines[0]["words"]],
+            ["I'm", "a", "scary", "gargoyle", "on", "a", "tower"],
+        )
 
 
 if __name__ == "__main__":

@@ -1232,7 +1232,12 @@ body.beat-live .cover-art-wrap {
     text-shadow var(--cust-syllable-settle-ms, 520ms) cubic-bezier(0.32, 0.72, 0.36, 1);
 }
 
-#lyrics-container .syllable.singing .syllable-base {
+#lyrics-container .syllable:not(.singing) .char-glyph {
+  transition: transform var(--cust-syllable-settle-ms, 520ms) cubic-bezier(0.32, 0.72, 0.36, 1);
+}
+
+#lyrics-container .syllable.singing .syllable-base,
+#lyrics-container .syllable.singing .char-glyph {
   transition: none;
 }
 
@@ -1250,21 +1255,24 @@ body.beat-live .cover-art-wrap {
 /* Silk Glide: softer settle */
 [data-main-anim-style="silk_glide"] #lyrics-container .syllable:not(.singing) .syllable-base,
 [data-main-anim-style="silk_glide"] #lyrics-container .syllable:not(.singing) .syllable-highlight,
+[data-main-anim-style="silk_glide"] #lyrics-container .syllable:not(.singing) .char-glyph,
 [data-main-anim-style="silk_glide"] #lyrics-container .syllable {
   transition-duration: max(var(--cust-syllable-settle-ms, 520ms), 720ms);
 }
 
-/* Syllable Scale Pop Impulse (Subtle, Graceful Optical Swell) */
+/* Syllable Scale Pop Impulse (Subtle, Graceful Optical Swell).
+   Uses individual `scale` so it composes with `.syllable.singing`/`.passed`
+   `transform` instead of overriding and snapping it back to 1.0. */
 .syllable-pop {
   display: inline-block;
-  animation: syllable-pop-transient 0.50s cubic-bezier(0.32, 0.72, 0.36, 1);
+  animation: syllable-pop-transient 0.50s cubic-bezier(0.22, 1, 0.36, 1);
   transform-origin: center bottom;
 }
 
 @keyframes syllable-pop-transient {
-  0%   { transform: scale(1.0); }
-  45%  { transform: scale(1.016); filter: brightness(1.04); }
-  100% { transform: scale(1.0); filter: brightness(1.0); }
+  0%   { scale: 1; }
+  45%  { scale: 1.016; filter: brightness(1.04); }
+  100% { scale: 1; filter: brightness(1.0); }
 }
 
 /* Multi-Syllable Left-to-Right Continuous Wave Flow */

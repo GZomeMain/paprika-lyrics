@@ -17,11 +17,13 @@ from core.providers import (
     NegativeMissCache,
     QrcProvider,
     TrackQuery,
+    UnisonProvider,
     build_amll_attribution,
     build_lrclib_attribution,
     build_musixmatch_attribution,
     build_netease_attribution,
     build_qrc_attribution,
+    build_unison_attribution,
     lines_look_corrupt as _shared_lines_look_corrupt,
 )
 
@@ -41,6 +43,7 @@ def _spicy_resolve_track_id(*args, **kwargs):
     return resolve_spotify_track_id(*args, **kwargs)
 
 
+UNISON_PROVIDER = UnisonProvider(http_get_fn=_spicy_http_get)
 AMLL_PROVIDER = AmllTtmlProvider(
     http_get_fn=_spicy_http_get,
     spotify_resolver=_spicy_resolve_track_id,
@@ -277,6 +280,8 @@ def _build_fallback_attribution(source: str | None = None, ttml: str = "") -> di
             }
     if "lrclib" in s:
         return build_lrclib_attribution()
+    if "unison" in s:
+        return build_unison_attribution()
     if "amll" in s:
         return build_amll_attribution()
     if "musixmatch" in s or "mxm" in s:
@@ -782,6 +787,7 @@ def fetch_lyrics(title: str, artist: str, duration_ms: float | None = None,
         return None, None, None
 
     keyless_providers = {
+        "unison": UNISON_PROVIDER,
         "amll": AMLL_PROVIDER,
         "musixmatch": MUSIXMATCH_PROVIDER,
         "netease_yrc": NETEASE_YRC_PROVIDER,

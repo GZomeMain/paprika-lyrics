@@ -449,6 +449,11 @@ AMLL_BASE_URL = os.getenv(
     "AMLL_BASE_URL",
     "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main",
 ).rstrip("/")
+UNISON_BASE_URL = os.getenv(
+    "UNISON_BASE_URL",
+    "https://unison.betterlyrics.org",
+).rstrip("/")
+ENABLE_UNISON = _env_bool("ENABLE_UNISON", True)
 ENABLE_AMLL_PROVIDER = _env_bool("ENABLE_AMLL_PROVIDER", True)
 ENABLE_MUSIXMATCH = _env_bool("ENABLE_MUSIXMATCH", True)
 ENABLE_NETEASE_YRC = _env_bool("ENABLE_NETEASE_YRC", True)
@@ -456,13 +461,19 @@ ENABLE_QQ_QRC_LIVE = _env_bool("ENABLE_QQ_QRC_LIVE", False)
 PROVIDER_MISS_TTL_SECONDS = 3600
 PROVIDER_MISS_MAX_ENTRIES = 500
 
-DEFAULT_PROVIDER_ORDER = ("spicy", "amll", "musixmatch", "netease_yrc", "qq_qrc", "lrclib")
+DEFAULT_PROVIDER_ORDER = ("spicy", "unison", "amll", "musixmatch", "netease_yrc", "qq_qrc", "lrclib")
 PROVIDER_META = (
     {
         "id": "spicy",
         "label": "Spicy Lyrics",
         "detail": "Syllable sync · requires sl_pk_ key",
         "requires_key": True,
+    },
+    {
+        "id": "unison",
+        "label": "Unison",
+        "detail": "Syllable sync · keyless Better Lyrics community DB",
+        "requires_key": False,
     },
     {
         "id": "amll",
@@ -503,6 +514,7 @@ def default_provider_prefs() -> dict:
         "order": list(DEFAULT_PROVIDER_ORDER),
         "enabled": {
             "spicy": True,
+            "unison": bool(ENABLE_UNISON),
             "amll": bool(ENABLE_AMLL_PROVIDER),
             "musixmatch": bool(ENABLE_MUSIXMATCH),
             "netease_yrc": bool(ENABLE_NETEASE_YRC),
