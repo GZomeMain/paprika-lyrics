@@ -162,11 +162,11 @@ html, body {
   pointer-events: none;
   background:
     linear-gradient(180deg,
-      rgba(6, 6, 10, 0.60) 0%,
-      rgba(6, 6, 10, 0.24) 34%,
-      rgba(6, 6, 10, 0.34) 64%,
-      rgba(6, 6, 10, 0.68) 100%),
-    radial-gradient(125% 95% at 50% 42%, transparent 28%, rgba(6, 6, 10, 0.54) 100%);
+      rgba(6, 6, 10, 0.48) 0%,
+      rgba(6, 6, 10, 0.16) 34%,
+      rgba(6, 6, 10, 0.24) 64%,
+      rgba(6, 6, 10, 0.56) 100%),
+    radial-gradient(125% 95% at 50% 42%, transparent 28%, rgba(6, 6, 10, 0.48) 100%);
 }
 
 /* Dynamic Album Cover Backdrop — the artwork itself, blurred hard and drifting.
@@ -206,11 +206,18 @@ html, body {
   z-index: 1;
   pointer-events: none;
   image-rendering: auto;
-  opacity: clamp(0.25, calc(var(--bg-base-op, 0.85) * (1 - var(--cust-bg-dim, 0.4) * 0.35)), 1);
+  mix-blend-mode: screen;
+  opacity: clamp(0.28, calc(var(--bg-base-op, 0.85) * 0.56), 0.58);
   transition: opacity 0.6s var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
   will-change: opacity;
 }
 
+[data-backdrop-mode="aurora_mesh"] .backdrop-mesh-canvas {
+  mix-blend-mode: normal;
+  opacity: clamp(0.45, calc(var(--bg-base-op, 0.85) * (1 - var(--cust-bg-dim, 0.4) * 0.35)), 1);
+}
+
+[data-backdrop-mode="cover_art"] .backdrop-mesh-canvas,
 [data-aurora-mesh="false"] .backdrop-mesh-canvas {
   opacity: 0 !important;
   visibility: hidden;
@@ -249,9 +256,10 @@ body.in-breakdown-stasis .backdrop-mesh-canvas {
   z-index: 2;
   pointer-events: none;
   opacity: 0;
-  background: radial-gradient(85% 75% at 50% 44%,
-    color-mix(in srgb, var(--art-accent) 26%, rgba(255, 255, 255, 0.22)),
-    rgba(255, 255, 255, 0.06) 72%,
+  mix-blend-mode: screen;
+  background: radial-gradient(88% 76% at 50% 44%,
+    rgba(var(--mesh-accent-rgb, 185, 205, 255), 0.58),
+    rgba(var(--mesh-accent-rgb, 185, 205, 255), 0.16) 62%,
     transparent 100%);
   will-change: opacity;
 }
@@ -1182,23 +1190,19 @@ body.mini .fx-canvas,
 
 #lyrics-container > .gap-indicator {
   --gap-scale: 1;
-  --gap-progress: 0;
   --gap-exit: 460ms;   /* keep in sync with GAP_EXIT_MS in app.js */
-  box-sizing: border-box;  /* so the row can shrink to genuinely zero height */
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 13px 7px 12px;
-  margin: 2px 0 26px 2px;
+  gap: 12px;
+  padding: 12px 2px;
+  margin: 4px 0 26px 2px;
   align-self: flex-start;
-  border-radius: var(--r-pill);
   pointer-events: none;
   opacity: 0;
-  background: var(--glass-bg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-shadow), var(--glass-edge);
+  background: transparent;
+  border: none;
+  box-shadow: none;
   animation: gap-enter var(--dur-4) var(--ease-fluid) both;
 }
 
@@ -1226,14 +1230,10 @@ body.mini .fx-canvas,
   text-align: left;
 }
 
-/* Left in place for the reduced-motion path, where the animations are dropped
-   and this is what makes the chip visible at all. */
 #lyrics-container > .gap-indicator.visible {
   opacity: 1;
 }
 
-/* Only while the row is growing or shrinking: clipping the contents is the
-   whole trick, and the element's own box-shadow is not affected by it. */
 #lyrics-container > .gap-indicator.sizing {
   overflow: hidden;
   transition: height var(--dur-4) var(--ease-fluid);
@@ -1244,62 +1244,40 @@ body.mini .fx-canvas,
 }
 
 @keyframes gap-enter {
-  0%   { opacity: 0; transform: translateY(7px) scale(calc(var(--gap-scale) * 0.94)); }
+  0%   { opacity: 0; transform: translateY(6px); }
   55%  { opacity: 1; }
-  100% { opacity: 1; transform: translateY(0) scale(var(--gap-scale)); }
+  100% { opacity: 1; transform: translateY(0); }
 }
 
-/* The arrival: a small swell, then a quick shrink out of sight. Kept under 8%
-   of growth and well under half a second so it reads as a punctuation mark
-   rather than a performance. */
 #lyrics-container > .gap-indicator.arrived {
   animation: gap-arrive var(--gap-exit) var(--ease-fluid) forwards;
 }
 
 @keyframes gap-arrive {
-  0%   { opacity: 1; transform: translateY(0) scale(var(--gap-scale)); }
-  32%  { opacity: 1; transform: translateY(0) scale(calc(var(--gap-scale) * 1.07)); }
-  100% { opacity: 0; transform: translateY(0) scale(calc(var(--gap-scale) * 0.68)); }
+  0%   { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-4px); }
 }
 
-/* Interrupted instead of completed (pause, seek, moved next line): just leave. */
 #lyrics-container > .gap-indicator.leaving {
   animation: gap-leave var(--gap-exit) var(--ease-fluid) forwards;
 }
 
 @keyframes gap-leave {
-  0%   { opacity: 1; transform: translateY(0) scale(var(--gap-scale)); }
-  100% { opacity: 0; transform: translateY(-4px) scale(calc(var(--gap-scale) * 0.95)); }
+  0%   { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-4px); }
 }
 
-/* The three dots are a segmented meter, and each one fills CONTINUOUSLY across
-   its own third of the countdown (--fill ramps 0 -> 1) rather than switching on
-   at a boundary. That is what makes the row read as filling up and reaching the
-   value: with thirds-only lighting, the last dot switched on at 2/3 and then sat
-   there, so a 24-second break looked finished eight seconds early. */
+/* Apple Music / AMLL-style progressive breathing interlude dots.
+   GPU-only opacity & transform driven by frontend/src/interlude-dots.js. */
 .gap-dot {
-  --fill: clamp(0, calc(var(--gap-progress) * 3), 1);
-  width: 5px;
-  height: 5px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, calc(0.55 + 0.33 * var(--fill)));
-  opacity: calc(0.32 + 0.68 * var(--fill));
-  transform: scale(calc(0.7 + 0.3 * var(--fill)));
-  box-shadow: 0 0 calc(5px * var(--fill)) rgba(255, 255, 255, calc(0.55 * var(--fill)));
-}
-
-.gap-dot:nth-child(2) { --fill: clamp(0, calc((var(--gap-progress) - 0.3333) * 3), 1); }
-.gap-dot:nth-child(3) { --fill: clamp(0, calc((var(--gap-progress) - 0.6667) * 3), 1); }
-
-.gap-value {
-  margin-left: 4px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  /* Lifts to full white as the countdown completes, so the number itself is part
-     of the fill rather than just a label next to it. */
-  color: rgba(255, 255, 255, calc(0.66 + 0.30 * var(--gap-progress)));
+  background: rgba(255, 255, 255, 0.94);
+  opacity: 0.28;
+  transform: scale3d(0.85, 0.85, 1);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.32);
+  will-change: transform, opacity;
 }
 
 .loading-box {

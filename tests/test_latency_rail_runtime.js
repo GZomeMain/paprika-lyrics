@@ -201,12 +201,18 @@ sandbox.window.performance = sandbox.performance;
 sandbox.window.localStorage = sandbox.localStorage;
 
 const code = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'legacy-app.js'), 'utf8');
+const clockSrc = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'playback-clock.js'), 'utf8')
+  .replace(/export\s+/g, '');
 
 // Run the script in VM context
 console.log('1. Executing ui/app.js in VM...');
 let errorOccurred = null;
 try {
   vm.createContext(sandbox);
+  vm.runInContext(
+    `window.__paprikaModules = (() => { ${clockSrc}\n return { createPlaybackClock, SEEK_GUARD_MS, SYNC_IGNORE_MS, SYNC_SNAP_MS, SYNC_GLIDE_MS, SYNC_GLIDE_TAU_MS }; })();`,
+    sandbox
+  );
   vm.runInContext(code, sandbox);
 } catch (err) {
   errorOccurred = err;

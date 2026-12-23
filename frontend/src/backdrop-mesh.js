@@ -101,7 +101,7 @@ export function hslToRgb(h, s, l) {
  * @param {Uint8ClampedArray | Uint8Array | number[]} pixelData
  * @param {number} width
  * @param {number} height
- * @returns {{ base: [number, number, number], blobs: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]] }}
+ * @returns {{ base: [number, number, number], blobs: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]], accent: [number, number, number] }}
  */
 export function extractMeshPalette(pixelData, width, height) {
   if (!pixelData || pixelData.length < 4 || width <= 0 || height <= 0) {
@@ -113,6 +113,7 @@ export function extractMeshPalette(pixelData, width, height) {
         [DEFAULT_BLOBS[2][0], DEFAULT_BLOBS[2][1], DEFAULT_BLOBS[2][2]],
         [DEFAULT_BLOBS[3][0], DEFAULT_BLOBS[3][1], DEFAULT_BLOBS[3][2]],
       ],
+      accent: [DEFAULT_BLOBS[0][0], DEFAULT_BLOBS[0][1], DEFAULT_BLOBS[0][2]],
     };
   }
 
@@ -189,6 +190,7 @@ export function extractMeshPalette(pixelData, width, height) {
         [DEFAULT_BLOBS[2][0], DEFAULT_BLOBS[2][1], DEFAULT_BLOBS[2][2]],
         [DEFAULT_BLOBS[3][0], DEFAULT_BLOBS[3][1], DEFAULT_BLOBS[3][2]],
       ],
+      accent: [DEFAULT_BLOBS[0][0], DEFAULT_BLOBS[0][1], DEFAULT_BLOBS[0][2]],
     };
   }
 
@@ -236,17 +238,42 @@ export function extractMeshPalette(pixelData, width, height) {
     if (isMonochrome) {
       // Preserve neutral slate/charcoal mood without washing out white lyrics
       outS = clamp(sVal * 0.5, 0.0, 0.10);
-      outL = clamp(lVal * 0.30 + 0.16 + monoOffsets[q], 0.18, 0.42);
+      outL = clamp(lVal * 0.30 + 0.16 + monoOffsets[q], 0.18, 0.44);
     } else {
-      // Boost chromatic saturation slightly and clamp peak lightness so lyrics always pop
-      outS = clamp(sVal * 1.25, 0.25, 0.85);
-      outL = clamp(lVal * 0.52 + 0.12, 0.18, 0.48);
+      // Boost chromatic saturation (1.35x) and raise lightness cap (0.58) so colors glow vividly
+      outS = clamp(sVal * 1.35, 0.28, 0.90);
+      outL = clamp(lVal * 0.56 + 0.14, 0.20, 0.58);
     }
 
     blobs[q] = hslToRgb(hVal, outS, outL);
   }
 
-  return { base, blobs };
+  return { base, blobs, accent: pickAccentColor(blobs) };
+}
+
+/**
+ * Picks the highest-chroma, well-lit blob color from a palette for beat bloom
+ * and harmonized particle tinting.
+ *
+ * @param {Array<[number, number, number]>} blobs
+ * @returns {[number, number, number]}
+ */
+export function pickAccentColor(blobs) {
+  if (!blobs || !blobs.length) return [185, 205, 255];
+  let best = blobs[0];
+  let bestScore = -1;
+  for (let i = 0; i < blobs.length; i++) {
+    const c = blobs[i];
+    if (!c) continue;
+    const [, s, l] = rgbToHsl(c[0], c[1], c[2]);
+    // Prefer saturated, mid-bright highlights
+    const score = s * 1.4 + l * 0.65;
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return [best[0], best[1], best[2]];
 }
 
 /**
@@ -304,16 +331,8 @@ export function createBackdropMeshRenderer(canvas) {
     { colorIdx: 2, baseX: 0.50, baseY: 0.50, ampX: 0.20, ampY: 0.16, fx: 0.15, fy: 0.23, px: 2.3, py: 3.8, radius: 0.64, alpha: 0.42 },
   ];
 
-  // Cached top-to-bottom contrast vignette gradient
-  let vignetteGrad = null;
-  if (ctx && typeof ctx.createLinearGradient === 'function') {
-    vignetteGrad = ctx.createLinearGradient(0, 0, 0, MESH_SIZE);
-    vignetteGrad.addColorStop(0.0, 'rgba(6, 7, 12, 0.52)');
-    vignetteGrad.addColorStop(0.32, 'rgba(6, 7, 12, 0.26)');
-    vignetteGrad.addColorStop(0.68, 'rgba(6, 7, 12, 0.22)');
-    vignetteGrad.addColorStop(1.0, 'rgba(6, 7, 12, 0.56)');
-  }
-
+  // No internal dark vignette: .ambient-backdrop::after already provides the legibility scrim,
+  // so removing the redundant double-vignette keeps the mesh vibrant like Apple Music / Spicy Lyrics.
   let phase = 0;
   let fadeElapsedMs = CROSSFADE_DURATION_MS;
   let accumMs = FRAME_INTERVAL_MS; // allow immediate first draw
@@ -454,12 +473,8 @@ export function createBackdropMeshRenderer(canvas) {
       }
     }
 
-    // Top-to-bottom contrast vignette protecting upper-third active lyrics
+    // Restored globalAlpha after radial blob compositing (no redundant internal vignette)
     ctx.globalAlpha = 1;
-    if (vignetteGrad) {
-      ctx.fillStyle = vignetteGrad;
-      ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
-    }
 
     lastRenderState.phase = phase;
     lastRenderState.baseColor = cachedSolid[0];
@@ -619,7 +634,6 @@ export function createBackdropMeshRenderer(canvas) {
      */
     dispose() {
       disposed = true;
-      vignetteGrad = null;
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;

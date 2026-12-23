@@ -60,7 +60,7 @@ assert(html.includes('onclick="toggleBgJitter()"'), 'FAIL: toggleBgJitter onclic
 // Assert JS manages bgJitter state and toggling
 assert(js.includes('function toggleBgJitter'), 'FAIL: toggleBgJitter function missing in app.js');
 assert(js.includes("Settings.get('bgJitter', 'off') === 'on'"), "FAIL: bgJitter must default to 'off'");
-assert(js.includes('if (!bgJitter)'), 'FAIL: bakeCoverArtCanvas must inspect !bgJitter setting to gate anti-scintillation smoothing');
+assert(js.includes('if (!bgJitter)') || js.includes('if (!_bakeOpts.bgJitter'), 'FAIL: bakeCoverArtCanvas must inspect !bgJitter setting to gate anti-scintillation smoothing');
 console.log('PASS: Edge vibration is a separate dedicated toggle defaulting to Off with raw discrete quantization on activation');
 
 

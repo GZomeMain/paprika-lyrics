@@ -106,6 +106,7 @@
     'visuals.backdropOpacity': 'visuals.background_dim',
     'visuals.breakdownStasisEnabled': 'visuals.breakdown_stasis_enabled',
     'visuals.auroraMeshEnabled': 'visuals.aurora_mesh_enabled',
+    'visuals.backdropMode': 'visuals.backdrop_mode',
     'visuals.visualizerRibbonEnabled': 'visuals.visualizer_ribbon_enabled',
 
     'reactive.beatSyncEnabled': 'reactive.beat_sync_enabled',
@@ -818,6 +819,14 @@
         label: 'Breakdown Stasis Calm',
         tags: ['visuals', 'beat']
       });
+      this.registerProperty('visuals', 'backdrop_mode', {
+        type: 'enum',
+        default: 'cover_aurora',
+        options: ['cover_aurora', 'aurora_mesh', 'cover_art'],
+        cssVar: '--cust-backdrop-mode',
+        label: 'Backdrop Mode',
+        tags: ['visuals', 'background']
+      });
       this.registerProperty('visuals', 'aurora_mesh_enabled', {
         type: 'boolean',
         default: true,
@@ -1272,6 +1281,12 @@
             if (canSetAttr) {
               rootEl.setAttribute('data-color-mode', val || 'artwork_adaptive');
             }
+          } else if (varName === '--cust-backdrop-mode') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-backdrop-mode', val || 'cover_aurora');
+              if (val === 'cover_art') rootEl.setAttribute('data-aurora-mesh', 'false');
+              else rootEl.setAttribute('data-aurora-mesh', 'true');
+            }
           } else if (varName === '--cust-visuals-aurora-mesh') {
             if (canSetAttr) {
               rootEl.setAttribute('data-aurora-mesh', toBoolStr(val));
@@ -1560,6 +1575,7 @@
           particle_count: 0,
           background_blur: 0.0,
           background_dim: 1.0,
+          backdrop_mode: 'cover_art',
           aurora_mesh_enabled: false
         },
         reactive: {
@@ -1610,6 +1626,7 @@
           particle_size: 9.0,
           particle_color: 'rgba(225, 175, 90, 0.35)',
           background_blur: 42.0,
+          backdrop_mode: 'cover_aurora',
           aurora_mesh_enabled: true
         },
         reactive: {
@@ -1662,6 +1679,7 @@
           particle_color: '#00f0ff',
           particle_opacity: 0.72,
           background_blur: 30.0,
+          backdrop_mode: 'cover_aurora',
           aurora_mesh_enabled: true,
           visualizer_ribbon_enabled: true
         },
@@ -1919,10 +1937,18 @@
           console.warn(`[Customization Store] Preset not found: ${presetId}`);
           return false;
         }
-        targetState = deepMerge(this._registry.getDefaults(), preset.state);
+        const rawSrc = preset.state;
+        const normalizedRaw = (rawSrc && isObject(rawSrc.visuals) && !('backdrop_mode' in rawSrc.visuals) && 'aurora_mesh_enabled' in rawSrc.visuals)
+          ? { ...rawSrc, visuals: { ...rawSrc.visuals, backdrop_mode: rawSrc.visuals.aurora_mesh_enabled ? 'cover_aurora' : 'cover_art' } }
+          : rawSrc;
+        targetState = deepMerge(this._registry.getDefaults(), normalizedRaw);
       } else if (isObject(presetIdOrObject)) {
         presetId = presetIdOrObject.id || 'custom';
-        targetState = deepMerge(this._registry.getDefaults(), presetIdOrObject.state || presetIdOrObject);
+        const rawSrc = presetIdOrObject.state || presetIdOrObject;
+        const normalizedRaw = (rawSrc && isObject(rawSrc.visuals) && !('backdrop_mode' in rawSrc.visuals) && 'aurora_mesh_enabled' in rawSrc.visuals)
+          ? { ...rawSrc, visuals: { ...rawSrc.visuals, backdrop_mode: rawSrc.visuals.aurora_mesh_enabled ? 'cover_aurora' : 'cover_art' } }
+          : rawSrc;
+        targetState = deepMerge(this._registry.getDefaults(), normalizedRaw);
       }
 
       if (!targetState) return false;
@@ -2740,6 +2766,7 @@
     setElemText('badge-cust-particle-opacity', Math.round(particleOpacity * 100) + '%');
 
     setElemText('cust-breakdown-stasis-state', engine.get('visuals.breakdown_stasis_enabled') !== false ? 'On' : 'Off');
+    setElemValue('cust-backdrop-mode-select', engine.get('visuals.backdrop_mode') || 'cover_aurora');
     setElemText('cust-aurora-mesh-state', engine.get('visuals.aurora_mesh_enabled') !== false ? 'On' : 'Off');
     setElemText('cust-visualizer-ribbon-state', Boolean(engine.get('visuals.visualizer_ribbon_enabled')) ? 'On' : 'Off');
 
@@ -3001,10 +3028,36 @@
 
   function toggleCustomizationAuroraMesh() {
     const res = toggleBooleanSetting('visuals.aurora_mesh_enabled', 'cust-aurora-mesh-state', true);
+    const enabled = engine.get('visuals.aurora_mesh_enabled') !== false;
+    engine.set('visuals.backdrop_mode', enabled ? 'cover_aurora' : 'cover_art');
     if (typeof window !== 'undefined' && typeof window.syncBackdropMode === 'function') {
       window.syncBackdropMode();
     }
     return res;
+  }
+
+  function onBackdropModeChange(mode) {
+    const normalized = (mode === 'aurora_mesh' || mode === 'cover_art' || mode === 'cover_aurora')
+      ? mode
+      : 'cover_aurora';
+    engine.set('visuals.backdrop_mode', normalized);
+    engine.set('visuals.aurora_mesh_enabled', normalized !== 'cover_art');
+    if (typeof document !== 'undefined' && document.documentElement && document.documentElement.setAttribute) {
+      document.documentElement.setAttribute('data-backdrop-mode', normalized);
+      document.documentElement.setAttribute('data-aurora-mesh', normalized !== 'cover_art' ? 'true' : 'false');
+    }
+    setElemText('cust-aurora-mesh-state', normalized !== 'cover_art' ? 'On' : 'Off');
+    setElemValue('cust-backdrop-mode-select', normalized);
+    if (typeof window !== 'undefined' && typeof window.syncCustomSelects === 'function') {
+      window.syncCustomSelects();
+    }
+    if (typeof window !== 'undefined' && typeof window.syncBackdropMode === 'function') {
+      window.syncBackdropMode();
+    }
+    return normalized;
+  }
+  if (typeof window !== 'undefined') {
+    window.onBackdropModeChange = onBackdropModeChange;
   }
 
   function toggleCustomizationVisualizerRibbon() {

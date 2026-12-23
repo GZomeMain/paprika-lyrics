@@ -22,32 +22,33 @@ let lyrics = [];
 let lyricDom = [];
 let currentTrackKey = "";
 
+const _paprikaMods = (typeof window !== 'undefined' && window.__paprikaModules) ? window.__paprikaModules : null;
+const _playbackClock = _paprikaMods && typeof _paprikaMods.createPlaybackClock === 'function'
+  ? _paprikaMods.createPlaybackClock({ now: () => performance.now() })
+  : null;
 let targetDriftMs = 0;
 
 // A seek the bridge measured and asked the UI to travel to (see syncPlayhead):
-// while this window is open the wipe eases from where it was to the new position
-// instead of cutting to it, the drift decays on a shorter tau so the travel
-// finishes inside the window, and the two transient lyric effects a sweep would
-// otherwise trip — the break countdown and a moment's grade — are held off.
-// Zero means no glide is in flight.
 let glideUntilMs = 0;
 
 function syncGlideInFlight() {
-  return glideUntilMs > 0 && performance.now() < glideUntilMs;
+  if (!_playbackClock) return glideUntilMs > 0 && performance.now() < glideUntilMs;
+  _playbackClock.glideUntilMs = glideUntilMs;
+  return _playbackClock.isGlideInFlight();
 }
 
-// Wall-clock anchored playhead. The position is derived from an anchor plus a
-// decaying drift correction, so an irregular/stalled animation frame can never
-// teleport the wipe forward (which read as stutter + "finishes the word too fast").
+// Wall-clock anchored playhead (delegates to frontend/src/playback-clock.js).
 let anchorPosMs = 0;
 let anchorWallMs = 0;
 
-// Words separated by a short breath are joined so the wipe keeps gliding instead
-// of parking at 100% while it waits for the next syllable to begin.
 const MAX_GAP_BRIDGE_MS = 700;
 
 function predictedPlayhead() {
-  return anchorPosMs + (performance.now() - anchorWallMs) + targetDriftMs;
+  if (!_playbackClock) return anchorPosMs + (performance.now() - anchorWallMs) + targetDriftMs;
+  _playbackClock.anchorPosMs = anchorPosMs;
+  _playbackClock.anchorWallMs = anchorWallMs;
+  _playbackClock.targetDriftMs = targetDriftMs;
+  return _playbackClock.predictedPlayhead();
 }
 
 // A soft report that is behind the wipe by more than this is not drift the eye
@@ -1669,7 +1670,16 @@ function initCursorIdle() {
 let showSecondary = true;
 let audioReactiveMode = 'lyric-onset';
 let liveAudioFrame = { sub: 0, mid: 0, high: 0, flux: 0, active: false };
+let lastLiveAudioFrameAt = 0;
 let lastAudioBeatImpulseAt = 0;
+let lastLyricOnsetAt = 0;
+const LIVE_AUDIO_STALE_MS = 600;
+
+function isLiveAudioFresh(now) {
+  if (audioReactiveMode !== 'audio-reactive' || !liveAudioFrame.active) return false;
+  const ts = typeof now === 'number' ? now : performance.now();
+  return (ts - lastLiveAudioFrameAt) <= LIVE_AUDIO_STALE_MS;
+}
 
 function applyAudioReactiveSetting() {
   const wantAudio = audioReactiveMode === 'audio-reactive';
@@ -1683,6 +1693,7 @@ function toggleAudioReactiveMode() {
   audioReactiveMode = audioReactiveMode === 'audio-reactive' ? 'lyric-onset' : 'audio-reactive';
   if (audioReactiveMode !== 'audio-reactive') {
     liveAudioFrame = { sub: 0, mid: 0, high: 0, flux: 0, active: false };
+    lastLiveAudioFrameAt = 0;
   }
   Settings.set('audio_mode', audioReactiveMode);
   applyAudioReactiveSetting();
@@ -2123,20 +2134,7 @@ const POSTERIZE_LABELS = { off: 'Off', silk: 'Silkscreen', pop: 'Pop Art', graph
 let bgJitter = Settings.get('bgJitter', 'off') === 'on';
 let posterizeAnimRaf = null;
 let effectiveBgBlurPx = 38;
-const COVER_BAKE_SIZE = 256;
-const COVER_BAKE_PAD = 32;
-let currentCoverLayer = null;
-let coverBakeScratch = null;
-let coverBakeScratchCtx = null;
-let coverBakeSmooth = null;
-let coverBakeSmoothCtx = null;
-let lastBakedCoverImage = null;
-let coverRebakeRaf = null;
 let coverLayerToken = 0;
-let backdropMeshCanvas = null;
-let backdropMeshRenderer = null;
-let meshSampleCanvas = null;
-let meshSampleCtx = null;
 
 function applyEffectiveBgBlur(posterizeVal, baseBlurVal) {
   const p = Math.max(0, Math.min(100, parseInt(posterizeVal, 10) || 0));
@@ -2855,6 +2853,9 @@ function pulseRange() {
 function updateBeatEnvelope(dt) {
   const body = document.body;
   if (!body) return true;
+  if (isLiveAudioFresh()) {
+    return true;
+  }
   if (!isPlaying || sliderBeat === 0 || beatLevel === 0 || reducedMotion || !beatPlan) {
     beatTargetStrength = 0;
     beatCurrentStrength = 0;
@@ -2889,6 +2890,13 @@ function updateBeatEnvelope(dt) {
 }
 
 function updateBeatLive(ms) {
+  if (audioReactiveMode === 'audio-reactive' && liveAudioFrame.active) {
+    if (isLiveAudioFresh()) {
+      return;
+    }
+    liveAudioFrame.active = false;
+    lastLiveAudioFrameAt = 0;
+  }
   const body = document.body;
   if (sliderBeat === 0 || beatLevel === 0 || reducedMotion || !beatPlan || !isPlaying) {
     beatTargetStrength = 0;
@@ -2910,13 +2918,16 @@ function updateBeatLive(ms) {
   const stasis = window.customizationModules && window.customizationModules.stasis;
   const stasisDamp = stasis ? Math.max(0, 1 - (stasis.stasisFactor || 0) * 1.35) : 1;
 
-  const passesGate = !!(run && run[2] >= (beatGateOpen ? exitGate : enterGate) && stasisDamp > 0.05);
+  const passesRunGate = !!(run && run[2] >= (beatGateOpen ? exitGate : enterGate) && stasisDamp > 0.05);
+  const passesGrooveFallback = !passesRunGate && activeScrollLineIdx >= 0 && stasisDamp > 0.05;
   const live = body.classList.contains('beat-live');
 
-  if (passesGate) {
+  if (passesRunGate || passesGrooveFallback) {
     beatGateOpen = true;
     const scale = 0.35 + sliderFrac * 0.85;
-    beatTargetStrength = Math.min(1, run[2] * scale * stasisDamp);
+    beatTargetStrength = passesRunGate
+      ? Math.min(1, run[2] * scale * stasisDamp)
+      : Math.min(1, 0.35 * sliderFrac * stasisDamp);
     if (!live) {
       // Seed slightly above 0 so entry feels immediate; updateBeatEnvelope() eases up.
       beatCurrentStrength = Math.min(beatTargetStrength, 0.08);
@@ -2979,6 +2990,8 @@ let lastBeatScaleStr = '';
 let lastLampBeatSpringStr = '';
 let cachedBeatStageEls = null;
 let cachedArtLightEls = null;
+let cachedBeatBloomEl = null;
+let lastBeatBloomOpStr = '';
 
 // Beat-driven erratic background drift velocity state (GPU transform only)
 let bgDriftPhase = 0;
@@ -2995,13 +3008,14 @@ let bgSkewVx = 0;
 let bgSkewVy = 0;
 
 function updateBackdropDrift(clampedDt) {
-  if (typeof isAuroraMeshEnabled === 'function' && isAuroraMeshEnabled()) {
+  if (typeof isCoverBlurActive === 'function' && !isCoverBlurActive()) {
     bgDriftSpeedVel = 0;
     bgKickVx = 0; bgKickVy = 0; bgRotVel = 0;
     bgSkewVx = 0; bgSkewVy = 0;
     return true;
   }
-  const layer = typeof currentCoverLayer !== 'undefined' ? currentCoverLayer : null;
+  const _br = getBackdropRenderer();
+  const layer = _br ? _br.getCurrentCoverLayer() : null;
   if (!layer || !layer.style) return true;
   if (!isPlaying || reducedMotion || miniMode) {
     if (layer.classList && layer.classList.contains('bg-drift-live')) {
@@ -3148,6 +3162,20 @@ function updateBeatSprings(dt) {
     subSpringPos = 0;
     subSpringVel = 0;
   }
+
+  // Dynamic #backdrop-beat-bloom swell tinted with --mesh-accent-rgb (peak 0.50)
+  const bloomOp = (!isPlaying || reducedMotion || sliderBeat === 0 || beatLevel === 0)
+    ? 0
+    : Math.min(0.50, Math.abs(beatSpringPos) * 0.48 * (sliderBeat / 100) * Math.max(0.4, sliderBeatBg / 100));
+  const bloomStr = bloomOp.toFixed(3);
+  if (bloomStr !== lastBeatBloomOpStr) {
+    lastBeatBloomOpStr = bloomStr;
+    if (!cachedBeatBloomEl) cachedBeatBloomEl = document.getElementById('backdrop-beat-bloom');
+    if (cachedBeatBloomEl && cachedBeatBloomEl.style) {
+      cachedBeatBloomEl.style.opacity = bloomStr;
+    }
+  }
+
   const driftSettled = updateBackdropDrift(clampedDt);
   return settled && driftSettled;
 }
@@ -3254,7 +3282,8 @@ class AudioDspClockEngine {
     if (!beatPlan || sliderBeat === 0 || beatLevel === 0 || reducedMotion || !isPlaying) return;
     if (!beatGateOpen || beatTargetStrength <= 0) return;
     const run = beatRunAt(ms);
-    if (!run) return;
+    if (!run && activeScrollLineIdx < 0) return;
+    const baseStrength = run ? run[2] : 0.35;
 
     const period = beatPlan.periodMs;
     if (period <= 0) return;
@@ -3280,14 +3309,16 @@ class AudioDspClockEngine {
 
     if (beatGridIdx > this.lastBeatGridIndex && (timeToNextBeat <= lookaheadMs || ms >= phaseOffset + beatGridIdx * period)) {
       this.lastBeatGridIndex = beatGridIdx;
-      const strength = run[2] * (sliderBeat / 100) * 0.90 * envGain;
+      const strength = run
+        ? run[2] * (sliderBeat / 100) * 0.90 * envGain
+        : baseStrength * (sliderBeat / 100) * envGain;
       const isDrop = beatPhaseAt(ms) === 'drop';
       triggerBeatTransient(strength, isDrop);
     }
 
     if (subGridIdx > this.lastSubBeatGridIndex && subGridIdx !== beatGridIdx * 2 && sliderBeat >= 35) {
       this.lastSubBeatGridIndex = subGridIdx;
-      const strength = run[2] * (sliderBeat / 100) * 0.45 * envGain;
+      const strength = baseStrength * (sliderBeat / 100) * 0.45 * envGain;
       triggerSubBeatTransient(strength);
     }
   }
@@ -4402,6 +4433,12 @@ class AirParticlePipeline {
       }
 
       alpha = Math.min(1.0, Math.max(0, alpha));
+
+      // Gentle chorus/drop luminance lift harmonized with the backdrop beat bloom
+      const beatLumBoost = (isPlaying && !reducedMotion && sliderBeat > 0)
+        ? (1 + Math.min(1, Math.abs(beatSpringPos)) * 0.18)
+        : 1;
+      alpha = Math.min(1.0, alpha * beatLumBoost);
 
       const levelMult = Math.min(1.0, 0.45 + (sliderParticles / 80) * 0.55);
       alpha *= levelMult;
@@ -7385,299 +7422,60 @@ window.addEventListener('wheel', (e) => {
   }
 }, { passive: false });
 
-// =========================================================
-// Dynamic cover-art backdrop (two-layer cross-fade) + header thumbnail.
-// The low-res GSMTC thumbnail arrives instantly; a hi-res version is resolved
-// in a background task and upgrades both without blocking the lyrics.
-// =========================================================
-
-function cleanupCoverLayer(el) {
-  if (!el) return;
-  try {
-    if (el.style) el.style.backgroundImage = 'none';
-    if (el.tagName === 'CANVAS') {
-      el.width = 0;
-      el.height = 0;
-    }
-    if (typeof el.remove === 'function') el.remove();
-  } catch (e) {}
-}
-
-function bakeCoverArtCanvas(canvas, image) {
-  if (!canvas || !image || typeof canvas.getContext !== 'function') return;
-  if (canvas.width !== COVER_BAKE_SIZE) canvas.width = COVER_BAKE_SIZE;
-  if (canvas.height !== COVER_BAKE_SIZE) canvas.height = COVER_BAKE_SIZE;
-  const ctx = canvas.getContext('2d', { willReadFrequently: sliderBgPosterize > 0 });
-  if (!ctx) return;
-
-  // Prepare padded scratch canvas so Gaussian blur near edges samples clamped border colors,
-  // avoiding dark edge erosion without any oversized CSS inset layer.
-  const paddedSize = COVER_BAKE_SIZE + COVER_BAKE_PAD * 2;
-  if (!coverBakeScratch) {
-    coverBakeScratch = document.createElement('canvas');
-    coverBakeScratch.width = paddedSize;
-    coverBakeScratch.height = paddedSize;
-    coverBakeScratchCtx = coverBakeScratch.getContext('2d');
-  }
-  if (coverBakeScratchCtx) {
-    coverBakeScratchCtx.clearRect(0, 0, paddedSize, paddedSize);
-    coverBakeScratchCtx.drawImage(image, 0, 0, paddedSize, paddedSize);
-    coverBakeScratchCtx.drawImage(image, COVER_BAKE_PAD, COVER_BAKE_PAD, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
-  }
-
-  let blurPx = effectiveBgBlurPx;
-  const custBlurRaw = document.documentElement && document.documentElement.style
-    ? parseFloat(document.documentElement.style.getPropertyValue('--cust-bg-blur'))
-    : NaN;
-  const custActivePreset = (window.customization && typeof window.customization.getCurrentPresetId === 'function')
-    ? window.customization.getCurrentPresetId()
-    : 'default';
-  const hasExplicitCustBlur = Number.isFinite(custBlurRaw) && custBlurRaw >= 0 &&
-    (custActivePreset !== 'default' || Math.abs(custBlurRaw - 20) > 0.01);
-  if (hasExplicitCustBlur && sliderBgPosterize === 0) {
-    blurPx = custBlurRaw;
-  }
-  const blurRadius = Math.min(28, Math.max(0.5, blurPx * (COVER_BAKE_SIZE / 960)));
-  const brightness = Math.max(0.2, Math.min(1.5, (sliderBgDim || 74) / 100));
-  const contrast = Math.max(0.8, Math.min(2.0, (sliderBgContrast || 128) / 100));
-
-  ctx.save();
-  ctx.clearRect(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
-  if ('filter' in ctx) {
-    ctx.filter = `blur(${blurRadius.toFixed(2)}px) saturate(185%) brightness(${brightness.toFixed(2)}) contrast(${contrast.toFixed(2)})`;
-  }
-  if (coverBakeScratch) {
-    ctx.drawImage(
-      coverBakeScratch,
-      COVER_BAKE_PAD, COVER_BAKE_PAD, COVER_BAKE_SIZE, COVER_BAKE_SIZE,
-      0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE
-    );
-  } else {
-    ctx.drawImage(image, 0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
-  }
-  if ('filter' in ctx) ctx.filter = 'none';
-  ctx.restore();
-
-  // Optional offscreen posterization: discrete color quantization + optional anti-scintillation smooth
-  const pVal = Math.max(0, Math.min(100, parseInt(sliderBgPosterize, 10) || 0));
-  if (pVal > 0) {
-    const t = pVal / 100;
-    const steps = Math.max(3, Math.round(12 - t * 8));
-    const invSpan = 1 / (steps - 1);
-    const lut = new Uint8ClampedArray(256);
-    for (let v = 0; v < 256; v++) {
-      const quantized = Math.round((v / 255) * (steps - 1)) * invSpan * 255;
-      lut[v] = Math.round(quantized * t + v * (1 - t));
-    }
-    try {
-      const imgData = ctx.getImageData(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
-      const d = imgData.data;
-      for (let i = 0; i < d.length; i += 4) {
-        d[i] = lut[d[i]];
-        d[i + 1] = lut[d[i + 1]];
-        d[i + 2] = lut[d[i + 2]];
-      }
-      ctx.putImageData(imgData, 0, 0);
-
-      if (!bgJitter) {
-        if (!coverBakeSmooth) {
-          coverBakeSmooth = document.createElement('canvas');
-          coverBakeSmooth.width = COVER_BAKE_SIZE;
-          coverBakeSmooth.height = COVER_BAKE_SIZE;
-          coverBakeSmoothCtx = coverBakeSmooth.getContext('2d');
-        }
-        if (coverBakeSmoothCtx) {
-          coverBakeSmoothCtx.clearRect(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
-          coverBakeSmoothCtx.drawImage(canvas, 0, 0);
-          ctx.save();
-          if ('filter' in ctx) {
-            ctx.filter = `blur(${(0.55 + 0.25 * t).toFixed(2)}px)`;
-          }
-          ctx.clearRect(0, 0, COVER_BAKE_SIZE, COVER_BAKE_SIZE);
-          ctx.drawImage(coverBakeSmooth, 0, 0);
-          if ('filter' in ctx) ctx.filter = 'none';
-          ctx.restore();
-        }
-      }
-    } catch (e) {
-      // Cross-origin tainted image without CORS headers skips pixel posterization gracefully.
-    }
-  }
-}
-
-function notifyBackdropMeshDirty() {
-  if (!backdropMeshRenderer || !isAuroraMeshEnabled()) return;
-  if (typeof backdropMeshRenderer.markDirty === 'function') {
-    backdropMeshRenderer.markDirty();
-  }
-  if (typeof wakeRenderLoop === 'function') wakeRenderLoop();
-}
-
-function scheduleCoverRebake() {
-  notifyBackdropMeshDirty();
-  if (!currentCoverLayer || !lastBakedCoverImage || currentCoverLayer.tagName !== 'CANVAS') return;
-  if (coverRebakeRaf !== null) return;
-  coverRebakeRaf = requestAnimationFrame(() => {
-    coverRebakeRaf = null;
-    if (currentCoverLayer && lastBakedCoverImage && currentCoverLayer.tagName === 'CANVAS') {
-      bakeCoverArtCanvas(currentCoverLayer, lastBakedCoverImage);
-    }
+var _backdropRenderer = null;
+function getBackdropRenderer() {
+  if (_backdropRenderer) return _backdropRenderer;
+  const mods = typeof window !== 'undefined' ? window.__paprikaModules : null;
+  if (!mods || typeof mods.createBackdropRenderer !== 'function') return null;
+  _backdropRenderer = mods.createBackdropRenderer({
+    doc: () => (typeof document !== 'undefined' ? document : null),
+    getCustomization: () => (typeof window !== 'undefined' ? window.customization : null),
+    getAirPipeline: () => (typeof window !== 'undefined' ? window.airPipeline : null),
+    getMeshModule: () => (typeof window !== 'undefined' ? window.__paprikaModules : null),
+    wakeRenderLoop: () => { if (typeof wakeRenderLoop === 'function') wakeRenderLoop(); },
+    populateBakeSettings: (out) => {
+      out.effectiveBgBlurPx = effectiveBgBlurPx;
+      out.sliderBgDim = sliderBgDim;
+      out.sliderBgContrast = sliderBgContrast;
+      out.sliderBgPosterize = sliderBgPosterize;
+      out.bgJitter = bgJitter;
+    },
+    populateMeshStepOpts: (out) => {
+      const beatScale = (sliderBeat / 100) * (sliderBeatBg / 100);
+      out.isPlaying = isPlaying;
+      out.reducedMotion = reducedMotion;
+      out.beatEnergy = Math.min(1, Math.abs(beatSpringPos) * beatScale);
+      out.bgSpeed = sliderBgSpeed / 100;
+      out.beatWarp = sliderBeatWarp / 100;
+      out.blur = sliderBgBlur;
+      out.contrast = sliderBgContrast / 100;
+      out.posterize = sliderBgPosterize;
+      out.posterizeStyle = posterizeStyle;
+    },
   });
+  return _backdropRenderer;
 }
+
+const COVER_BAKE_SIZE = (_paprikaMods && _paprikaMods.COVER_BAKE_SIZE) || 256;
+const COVER_BAKE_PAD = (_paprikaMods && _paprikaMods.COVER_BAKE_PAD) || 32;
+const MESH_SAMPLE_SIZE = (_paprikaMods && _paprikaMods.MESH_SAMPLE_SIZE) || 32;
+
+function cleanupCoverLayer(el) { const r = getBackdropRenderer(); if (r) r.cleanupCoverLayer(el); }
+function bakeCoverArtCanvas(canvas, image) { const r = getBackdropRenderer(); if (r) r.bakeCoverArtCanvas(canvas, image); }
+function notifyBackdropMeshDirty() { const r = getBackdropRenderer(); if (r) r.notifyBackdropMeshDirty(); }
+function scheduleCoverRebake() { const r = getBackdropRenderer(); if (r) r.scheduleCoverRebake(); }
 window.scheduleCoverRebake = scheduleCoverRebake;
-
-// =========================================================
-// Low-RAM 128x128 4-Color Fluid Mesh Backdrop Controller
-// (Backed by frontend/src/backdrop-mesh.js; falls back cleanly
-//  to the 256x256 .cover-art-blur layer when disabled.)
-// =========================================================
-const MESH_SAMPLE_SIZE = 32;
-
-// Single reusable options object mutated in place inside tick() (zero per-frame alloc)
-const _meshStepOpts = {
-  isPlaying: false,
-  reducedMotion: false,
-  hidden: false,
-  enabled: true,
-  beatEnergy: 0,
-  bgSpeed: 1,
-  beatWarp: 0,
-  blur: 14,
-  contrast: 1.28,
-  posterize: 0,
-  posterizeStyle: 'off',
-};
-
-function fillMeshStepOpts() {
-  const beatScale = (sliderBeat / 100) * (sliderBeatBg / 100);
-  _meshStepOpts.isPlaying = isPlaying;
-  _meshStepOpts.reducedMotion = reducedMotion;
-  _meshStepOpts.hidden = typeof document !== 'undefined' ? Boolean(document.hidden) : false;
-  _meshStepOpts.enabled = isAuroraMeshEnabled();
-  _meshStepOpts.beatEnergy = Math.min(1, Math.abs(beatSpringPos) * beatScale);
-  _meshStepOpts.bgSpeed = sliderBgSpeed / 100;
-  _meshStepOpts.beatWarp = sliderBeatWarp / 100;
-  _meshStepOpts.blur = sliderBgBlur;
-  _meshStepOpts.contrast = sliderBgContrast / 100;
-  _meshStepOpts.posterize = sliderBgPosterize;
-  _meshStepOpts.posterizeStyle = posterizeStyle;
-  return _meshStepOpts;
-}
-
-function isAuroraMeshEnabled() {
-  if (window.customization && typeof window.customization.get === 'function') {
-    const val = window.customization.get('visuals.aurora_mesh_enabled');
-    if (val !== undefined && val !== null) return val !== false;
-  }
-  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute) {
-    return document.documentElement.getAttribute('data-aurora-mesh') !== 'false';
-  }
-  return true;
-}
-
-function ensureBackdropMesh() {
-  if (backdropMeshRenderer && backdropMeshCanvas && backdropMeshCanvas.isConnected) {
-    return backdropMeshRenderer;
-  }
-  const mods = window.__paprikaModules;
-  if (!mods || typeof mods.createBackdropMeshRenderer !== 'function') return null;
-  const backdrop = document.querySelector('.ambient-backdrop');
-  if (!backdrop) return null;
-
-  if (!backdropMeshCanvas) {
-    backdropMeshCanvas = document.createElement('canvas');
-    backdropMeshCanvas.className = 'backdrop-mesh-canvas';
-    backdropMeshCanvas.width = mods.MESH_SIZE || 128;
-    backdropMeshCanvas.height = mods.MESH_SIZE || 128;
-    backdropMeshCanvas.setAttribute('aria-hidden', 'true');
-  }
-  if (backdropMeshCanvas.parentNode !== backdrop) {
-    backdrop.insertBefore(backdropMeshCanvas, backdrop.firstChild);
-  }
-  if (!backdropMeshRenderer) {
-    backdropMeshRenderer = mods.createBackdropMeshRenderer(backdropMeshCanvas);
-  }
-  return backdropMeshRenderer;
-}
-
-function extractPaletteFromImage(image) {
-  const mods = window.__paprikaModules;
-  if (!image || !mods || typeof mods.extractMeshPalette !== 'function') return null;
-  if (!meshSampleCanvas) {
-    meshSampleCanvas = document.createElement('canvas');
-    meshSampleCanvas.width = MESH_SAMPLE_SIZE;
-    meshSampleCanvas.height = MESH_SAMPLE_SIZE;
-    meshSampleCtx = meshSampleCanvas.getContext('2d', { willReadFrequently: true });
-  }
-  if (!meshSampleCtx) return null;
-  try {
-    meshSampleCtx.clearRect(0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
-    meshSampleCtx.drawImage(image, 0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
-    const imgData = meshSampleCtx.getImageData(0, 0, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
-    return mods.extractMeshPalette(imgData.data, MESH_SAMPLE_SIZE, MESH_SAMPLE_SIZE);
-  } catch (e) {
-    return null;
-  }
-}
-
-function sampleAndApplyMeshPalette(image) {
-  const renderer = ensureBackdropMesh();
-  if (!renderer) return false;
-  const palette = extractPaletteFromImage(image);
-  if (palette) {
-    renderer.setPalette(palette);
-  }
-  if (backdropMeshCanvas) {
-    backdropMeshCanvas.hidden = false;
-  }
-  if (reducedMotion || !isPlaying) {
-    renderer.step(41, {
-      isPlaying,
-      reducedMotion,
-      hidden: typeof document !== 'undefined' ? document.hidden : false,
-      enabled: true,
-      beatEnergy: 0,
-    });
-  }
-  if (typeof wakeRenderLoop === 'function') wakeRenderLoop();
-  return true;
-}
-
-function hideBakedCoverLayers() {
-  if (currentCoverLayer) {
-    const prev = currentCoverLayer;
-    currentCoverLayer = null;
-    prev.classList.remove('active');
-    setTimeout(() => cleanupCoverLayer(prev), 1600);
-  }
-}
-
-function syncBackdropMode() {
-  const meshOn = isAuroraMeshEnabled();
-  const backdrop = document.querySelector('.ambient-backdrop');
-  if (meshOn) {
-    const renderer = ensureBackdropMesh();
-    if (backdropMeshCanvas) backdropMeshCanvas.hidden = false;
-    hideBakedCoverLayers();
-    if (renderer && lastBakedCoverImage) {
-      sampleAndApplyMeshPalette(lastBakedCoverImage);
-    } else if (renderer && typeof wakeRenderLoop === 'function') {
-      wakeRenderLoop();
-    }
-  } else {
-    if (backdropMeshCanvas) backdropMeshCanvas.hidden = true;
-    if (backdrop && lastBakedCoverImage && !currentCoverLayer) {
-      const layer = document.createElement('canvas');
-      layer.className = 'cover-art-blur';
-      layer.width = COVER_BAKE_SIZE;
-      layer.height = COVER_BAKE_SIZE;
-      bakeCoverArtCanvas(layer, lastBakedCoverImage);
-      backdrop.insertBefore(layer, backdrop.firstChild);
-      requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add('active')));
-      currentCoverLayer = layer;
-    }
-  }
-}
+function fillMeshStepOpts() { const r = getBackdropRenderer(); return r ? r.fillMeshStepOpts() : null; }
+function getBackdropMode() { const r = getBackdropRenderer(); return r ? r.getBackdropMode() : 'cover_aurora'; }
+window.getBackdropMode = getBackdropMode;
+function isMeshActive() { const r = getBackdropRenderer(); return r ? r.isMeshActive() : true; }
+function isCoverBlurActive() { const r = getBackdropRenderer(); return r ? r.isCoverBlurActive() : true; }
+function isAuroraMeshEnabled() { const r = getBackdropRenderer(); return r ? r.isAuroraMeshEnabled() : true; }
+function applyMeshAccentAndParticles(palette) { const r = getBackdropRenderer(); if (r) r.applyMeshAccentAndParticles(palette); }
+function sampleAndApplyMeshPalette(image) { const r = getBackdropRenderer(); return r ? r.sampleAndApplyMeshPalette(image) : false; }
+function mountBakedCoverLayer(backdrop, image) { const r = getBackdropRenderer(); if (r) r.mountBakedCoverLayer(backdrop, image); }
+function hideBakedCoverLayers() { const r = getBackdropRenderer(); if (r) r.hideBakedCoverLayers(); }
+function syncBackdropMode() { const r = getBackdropRenderer(); if (r) r.syncBackdropMode(); }
 window.syncBackdropMode = syncBackdropMode;
 
 const trackArtEl = document.getElementById('track-art');
@@ -7964,31 +7762,19 @@ window.setCoverArt = function(url, isHiRes) {
     ++accentToken;
     ++coverLayerToken;
     lastBakedCoverImage = null;
-    if (coverRebakeRaf !== null) {
-      cancelAnimationFrame(coverRebakeRaf);
-      coverRebakeRaf = null;
-    }
+    // Clear cover art, cancel pending rebakes, and reset mesh renderer.
     window._coverPixelGrid = null;
     if (window.airPipeline) {
       window.airPipeline.setCoverPixelGrid(null);
     }
-    // No artwork at all: the theme's own lamp, not the last track's colour.
-    // The air's palette goes too — its tints describe a cover that isn't there.
     const root = document.documentElement;
     root.style.removeProperty('--art-accent');
+    root.style.removeProperty('--mesh-accent-rgb');
     root.style.removeProperty('--mote-a');
     root.style.removeProperty('--mote-b');
     applyMoteTints();
-    if (currentCoverLayer) {
-      const el = currentCoverLayer;
-      currentCoverLayer = null;
-      el.classList.remove('active');
-      setTimeout(() => cleanupCoverLayer(el), 1600);
-    }
-    if (backdropMeshRenderer) {
-      backdropMeshRenderer.reset();
-      if (typeof wakeRenderLoop === 'function') wakeRenderLoop();
-    }
+    const _brClear = getBackdropRenderer();
+    if (_brClear) _brClear.clearCoverState();
     if (trackArtEl) trackArtEl.classList.remove('visible');
     if (sideArtEl) sideArtEl.classList.remove('visible');
     return;
@@ -8011,29 +7797,8 @@ window.setCoverArt = function(url, isHiRes) {
   img.crossOrigin = 'anonymous';
   img.onload = () => {
     if (token !== coverLayerToken) return;
-    lastBakedCoverImage = img;
-    if (isAuroraMeshEnabled()) {
-      sampleAndApplyMeshPalette(img);
-      hideBakedCoverLayers();
-      return;
-    }
-    if (backdropMeshCanvas) backdropMeshCanvas.hidden = true;
-    const layer = document.createElement('canvas');
-    layer.className = 'cover-art-blur';
-    layer.width = COVER_BAKE_SIZE;
-    layer.height = COVER_BAKE_SIZE;
-    bakeCoverArtCanvas(layer, img);
-    backdrop.insertBefore(layer, backdrop.firstChild);
-
-    // Double rAF so the initial (0 opacity) frame paints before we fade in.
-    requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add('active')));
-
-    const previous = currentCoverLayer;
-    currentCoverLayer = layer;
-    if (previous) {
-      previous.classList.remove('active');
-      setTimeout(() => cleanupCoverLayer(previous), 1600);
-    }
+    const _brLoad = getBackdropRenderer();
+    if (_brLoad) _brLoad.handleCoverImageLoaded(backdrop, img);
   };
   img.onerror = () => {
     if (token !== coverLayerToken) return;
@@ -10242,6 +10007,14 @@ function scrollToActiveCluster(indices) {
   if (primaryIdx !== activeScrollLineIdx) {
     const prevIdx = activeScrollLineIdx;
     activeScrollLineIdx = primaryIdx;
+    // Fallback onset pulse when no tempo-locked beatPlan exists in Lyric onset mode
+    if (!beatPlan && audioReactiveMode !== 'audio-reactive' && isPlaying && !reducedMotion && sliderBeat > 0 && beatLevel > 0 && prevIdx >= 0) {
+      const onsetNow = performance.now();
+      if ((onsetNow - lastLyricOnsetAt) > 180) {
+        lastLyricOnsetAt = onsetNow;
+        triggerBeatTransient(0.38, false);
+      }
+    }
     if (lineCascadeEngine) {
       if (isVerticalCol) {
         lineCascadeEngine.clearAll();
@@ -10381,34 +10154,24 @@ function tick() {
   let springSettled = false;
   try {
     if (isPlaying) {
-      // Decay any pending drift correction, then read the position off the wall clock.
-      const gliding = syncGlideInFlight();
+      let gliding = false;
       let landingGlide = false;
-      if (glideUntilMs > 0 && !gliding) {
-        // A gliding seek's travel window has closed: land whatever is left, so the
-        // wipe ends exactly where the bridge said it is rather than trailing it by
-        // the tail of an exponential that never quite reaches zero.
-        anchorPosMs += targetDriftMs;
-        targetDriftMs = 0;
-        glideUntilMs = 0;
-        // This frame is the tail of that same travel, so it may paint backwards
-        // exactly as the frames inside the window did.
-        landingGlide = true;
-      }
-      if (Math.abs(targetDriftMs) > 1) {
-        // Time-based exponential decay (tau ≈ 250 ms), so the ease completes in
-        // about a second whatever the display's refresh rate. The old per-frame
-        // 12% decay finished in 2–6 frames — a yank, not an ease — and its depth
-        // silently depended on 60 vs 144 Hz. A glide uses a shorter tau: its whole
-        // travel is meant to be over inside SYNC_GLIDE_MS, and anything still
-        // outstanding when that window closes is landed outright above.
-        const tau = gliding ? SYNC_GLIDE_TAU_MS : 250;
-        targetDriftMs -= targetDriftMs * Math.min(1, delta / tau);
+      if (_playbackClock) {
+        _playbackClock.anchorPosMs = anchorPosMs;
+        _playbackClock.anchorWallMs = anchorWallMs;
+        _playbackClock.targetDriftMs = targetDriftMs;
+        _playbackClock.glideUntilMs = glideUntilMs;
+        const frame = _playbackClock.advanceFrame(delta, now);
+        anchorPosMs = _playbackClock.anchorPosMs;
+        anchorWallMs = _playbackClock.anchorWallMs;
+        targetDriftMs = _playbackClock.targetDriftMs;
+        glideUntilMs = _playbackClock.glideUntilMs;
+        gliding = frame.gliding;
+        landingGlide = frame.landingGlide;
+        playheadMs = frame.playheadMs;
       } else {
-        targetDriftMs = 0;
+        playheadMs = predictedPlayhead();
       }
-
-      playheadMs = predictedPlayhead();
       // The wipe only ever moves forward while playing: a soft correction that
       // lands behind the fade, or a stale player number that slips through, must
       // not re-sweep letters already sung. A snap, a seek and a track load each
@@ -10451,11 +10214,8 @@ function tick() {
       || window.customizationModules.reactive._allSettled;
     const custArtwork = window.customizationModules && window.customizationModules.artwork;
     const artworkSettled = !custArtwork || (!custArtwork._homing && custArtwork.angularVel === 0);
-    let meshSettled = true;
-    if (backdropMeshRenderer) {
-      const meshRes = backdropMeshRenderer.step(delta, fillMeshStepOpts());
-      meshSettled = meshRes.settled;
-    }
+    const _brStep = getBackdropRenderer();
+    const meshSettled = _brStep ? _brStep.stepMesh(delta) : true;
     springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled && meshSettled;
   } catch (err) {
     // One thrown frame used to kill the whole animation loop: the rAF chain was
@@ -11210,56 +10970,86 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
 // Long instrumental sections used to look like a frozen app: nothing was being
 // sung and nothing on screen moved. A quiet countdown fills those breaks.
 // =========================================================
-const GAP_MIN_MS = 3200;
-// How early the arrival is played. The value reads 0:00 for its final second, so
-// this has to stay inside that second or the pop would fire before the countdown
-// said so. It is 700 rather than 0 so the pop (460 ms) and the row collapse are
-// both finished by the time the next line is actually sung, and so a dropped
-// frame cannot miss the window entirely.
-const GAP_ARRIVE_MS = 700;
-// Keep in sync with .gap-exit in style.css — the pop and the shrink are one
-// animation there, and this is how long it runs before the element is detached.
+const GAP_MIN_MS = (_paprikaMods && _paprikaMods.GAP_MIN_MS) || 3200;
+const GAP_ARRIVE_MS = 400;
 const GAP_EXIT_MS = 460;
-let lastGapSecond = -1;
-let gapChip = null;      // the live chip; see the re-insert note in ensureGapChip
-let gapSpanMs = 0;       // remaining ms when it appeared, minus the arrival window
-let gapSpanIdx = -1;     // the next line the span was measured against
-let gapArrived = false;  // the pop has run; only the shrink is left
+const _computeInterludeDotsState = _paprikaMods && typeof _paprikaMods.computeInterludeDotsState === 'function'
+  ? _paprikaMods.computeInterludeDotsState
+  : null;
+const _shouldShowInterlude = _paprikaMods && typeof _paprikaMods.shouldShowInterlude === 'function'
+  ? _paprikaMods.shouldShowInterlude
+  : null;
+const _interludeOut = _paprikaMods && typeof _paprikaMods.createInterludeDotsOutput === 'function'
+  ? _paprikaMods.createInterludeDotsOutput()
+  : {
+      envelope: 0,
+      breath: 1,
+      dots: [
+        { fill: 0, opacity: 0, scale: 1 },
+        { fill: 0, opacity: 0, scale: 1 },
+        { fill: 0, opacity: 0, scale: 1 },
+      ],
+    };
 
-function formatCountdown(ms) {
-  // Whole seconds remaining. Was a ceil, which meant the countdown stalled at
-  // 0:01 and was torn down before it ever reached 0:00 — the value never
-  // "arrived" at the line it was counting to.
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
+let gapChip = null;      // the live 3-dot interlude row
+let gapChipDots = null;  // cached [dot0, dot1, dot2] elements
+let gapSpanMs = 0;       // remaining ms when it appeared, minus arrival window
+let gapSpanIdx = -1;     // the next line the span was measured against
+let gapArrived = false;  // the collapse has started
+let gapStartMs = 0;      // start of the active interlude for elapsedMs / breath
+let gapLastOp = ['', '', ''];
+let gapLastTf = ['', '', ''];
+let introDotsEls = null;
+let introLastOp = ['', '', ''];
+let introLastTf = ['', '', ''];
+
+const GAP_CHIP_HTML = '<span class="gap-dot"></span><span class="gap-dot"></span><span class="gap-dot"></span>';
+
+function applyInterludeDots(dotEls, lastOp, lastTf, progress, elapsedMs, remainingMs) {
+  if (!dotEls || dotEls.length < 3 || !_computeInterludeDotsState) return;
+  const st = _computeInterludeDotsState(
+    {
+      progress,
+      elapsedMs,
+      remainingMs,
+      isPlaying,
+      reducedMotion,
+    },
+    _interludeOut
+  );
+  for (let i = 0; i < 3; i++) {
+    const el = dotEls[i];
+    if (!el || !el.style) continue;
+    const d = st.dots[i];
+    const opStr = d.opacity.toFixed(3);
+    if (lastOp[i] !== opStr) {
+      lastOp[i] = opStr;
+      el.style.opacity = opStr;
+    }
+    const scStr = d.scale.toFixed(3);
+    const tfStr = reducedMotion ? 'none' : `scale3d(${scStr}, ${scStr}, 1)`;
+    if (lastTf[i] !== tfStr) {
+      lastTf[i] = tfStr;
+      el.style.transform = tfStr;
+    }
+  }
 }
 
-const GAP_CHIP_HTML = '<span class="gap-dot"></span><span class="gap-dot"></span>' +
-  '<span class="gap-dot"></span><span class="gap-value">0:00</span>';
-
 function hideGapIndicator() {
-  // Instant teardown, for the paths that are about to replace the whole lyric
-  // flow anyway — animating a chip out of a container being wiped is pointless.
-  lastGapSecond = -1;
   gapChip = null;
+  gapChipDots = null;
   gapSpanMs = 0;
   gapSpanIdx = -1;
   gapArrived = false;
-  // Every chip, not just the first: nothing should be able to leave one behind.
+  gapStartMs = 0;
+  gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = '';
+  gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = '';
   document.querySelectorAll('.gap-indicator').forEach(el => el.remove());
   document.body.classList.remove('gap-active');
 }
 
-// Inserts the chip into the lyric flow, opening the row it occupies rather than
-// dropping into it, and without disturbing a chip that is already in place.
 function ensureGapChip(nextLineElement) {
   if (Settings.get('showCountdownChip', '1') === '0') return null;
-  // Adopt whatever chip is already in the tree rather than building another one:
-  // at most one chip can ever be mounted. A single frame of jitter that flipped
-  // the show condition off and back on used to leave two chips stacked in the
-  // flow, then three — each one mid-exit and overlapping the next.
   let el = (gapChip && gapChip.isConnected) ? gapChip : document.getElementById('gap-indicator');
   const revived = !!el && el !== gapChip;
   const fresh = !el;
@@ -11270,19 +11060,18 @@ function ensureGapChip(nextLineElement) {
     el.setAttribute('aria-hidden', 'true');
     el.innerHTML = GAP_CHIP_HTML;
     gapChip = el;
+    gapChipDots = el.querySelectorAll ? Array.from(el.querySelectorAll('.gap-dot')) : null;
+    gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = '';
+    gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = '';
   } else if (revived) {
-    // Was on its way out but the gap is still live: pull it back instead of
-    // stacking a second chip beside it. Dropping the exit classes restores the
-    // enter animation, so it fades back in rather than snapping.
     gapChip = el;
+    gapChipDots = el.querySelectorAll ? Array.from(el.querySelectorAll('.gap-dot')) : null;
     el.classList.remove('leaving', 'arrived', 'sizing');
     el.style.height = '';
+  } else if (!gapChipDots && el.querySelectorAll) {
+    gapChipDots = Array.from(el.querySelectorAll('.gap-dot'));
   }
 
-  // Only move the element when it is not already sitting in the right place.
-  // Re-inserting a node that has not moved restarts its CSS animations, which is
-  // why the old dots visibly stuttered once a second: the whole chip was being
-  // re-inserted on every tick of the countdown.
   const parent = nextLineElement ? nextLineElement.parentNode : null;
   if (parent === container && el.nextElementSibling !== nextLineElement) {
     container.insertBefore(el, nextLineElement);
@@ -11293,20 +11082,13 @@ function ensureGapChip(nextLineElement) {
 
   if (fresh || revived) {
     if (container) document.body.classList.add('gap-active');
-    // Measure at its natural height, then hand the row its growth: 0 -> measured.
-    // The transition is suppressed for the collapse to zero, because `auto` is
-    // not an interpolable height: left to transition it would sit at full height
-    // for half the duration and only then snap, which is the jump we are
-    // removing. The 0 -> measured step is two lengths, so it animates cleanly.
     el.style.height = 'auto';
     const natural = el.offsetHeight;
     el.classList.add('sizing');
     el.style.transition = 'none';
     el.style.height = '0px';
-    el.offsetHeight; // commit the zero-height frame before growing
+    el.offsetHeight;
     el.style.transition = '';
-    // Back to natural sizing once it is open, so a fullscreen toggle resizing
-    // the dots cannot clip against a stale pixel height.
     el.addEventListener('transitionend', function onGrow(event) {
       if (event.propertyName !== 'height') return;
       el.removeEventListener('transitionend', onGrow);
@@ -11324,21 +11106,20 @@ function ensureGapChip(nextLineElement) {
   return el;
 }
 
-// Smooth exit for the cases that are NOT the countdown finishing: a pause, a
-// seek, or a different gap. Shrinks the row back to nothing so the line below
-// slides up instead of jumping.
 function closeGapChip() {
   const el = gapChip;
   gapChip = null;
+  gapChipDots = null;
   gapSpanMs = 0;
   gapSpanIdx = -1;
+  gapStartMs = 0;
+  gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = '';
+  gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = '';
   const arrived = gapArrived;
   gapArrived = false;
-  lastGapSecond = -1;
   document.body.classList.remove('gap-active');
   if (!el || !el.isConnected) return;
   if (arrived) {
-    // The pop-and-shrink is already running on its own timing; just outlive it.
     setTimeout(() => el.remove(), GAP_EXIT_MS);
     return;
   }
@@ -11355,56 +11136,22 @@ function updateGapIndicator(ms) {
     return;
   }
 
-  // A gliding seek sweeps the playhead across lyrics nobody is hearing, so a
-  // break the sweep passes through is not a break anyone is waiting out: keep
-  // the countdown out of it (and take down one that is already showing).
   if (syncGlideInFlight()) {
     if (gapChip) closeGapChip();
     return;
   }
 
-  let nextIdx = -1;
-  let singing = false;
-  for (let i = 0; i < lyrics.length; i++) {
-    const line = lyrics[i];
-    // Same activity window renderProgress uses, so the countdown can never
-    // appear on top of a line that is currently being sung.
-    if (ms >= line.startTimeMs - 160 && ms < line.endTimeMs + 260) singing = true;
-    if (nextIdx === -1 && line.startTimeMs > ms) nextIdx = i;
-    // Lines are ordered, so nothing after this point can be singing or next.
-    if (nextIdx !== -1 && line.startTimeMs - 160 > ms) break;
-  }
+  const info = _shouldShowInterlude
+    ? _shouldShowInterlude(ms, lyrics, { isPlaying, wasShowing: !!gapChip, gapMinMs: GAP_MIN_MS })
+    : { show: false, kind: 'none', nextIdx: -1, elapsedMs: 0, remainingMs: 0, gapLengthMs: 0 };
 
-  const remaining = nextIdx >= 0 ? (lyrics[nextIdx].startTimeMs - ms) : Infinity;
-
-  // Worth showing? That is a question about the LENGTH of the break, not about
-  // how much is left in it. Testing `remaining` instead meant the chip was torn
-  // down with 3.2 s still to go, so its countdown stopped at 0:03, the meter
-  // never filled, and the last few seconds of every break went uncounted. The
-  // break itself is measured from the end of the previous line's activity
-  // window, which is where the silence actually starts.
-  const gapStartMs = nextIdx > 0 ? lyrics[nextIdx - 1].endTimeMs + 260 : 0;
-  const gapLengthMs = nextIdx > 0 ? lyrics[nextIdx].startTimeMs - gapStartMs : 0;
-
-  // Two different questions, answered differently on purpose:
-  //
-  //   * may it START? Only with real headroom left, or a chip mounts for the
-  //     last few hundred ms of a break and leaves again before its own enter
-  //     animation has finished;
-  //   * does it STAY? For as long as the break does. Once it is up, its
-  //     countdown always runs to the end and plays the arrival.
-
-  // Only meaningful between two lines: the intro has its own dots, and a pause
-  // should not be advertised while the transport is stopped.
-  const showing = isPlaying && !singing && nextIdx > 0 && gapLengthMs > GAP_MIN_MS
-    && (!!gapChip || remaining > GAP_MIN_MS);
-
-  if (!showing) {
+  // Intro gaps are rendered exclusively by #intro-dots — never render both.
+  if (!info.show || info.kind !== 'mid') {
     if (gapChip) closeGapChip();
     return;
   }
 
-  // A gap that skipped to a different next line (a seek) restarts its own meter.
+  const { nextIdx, remainingMs } = info;
   if (gapChip && gapSpanIdx !== nextIdx) closeGapChip();
 
   const nextDom = lyricDom[nextIdx];
@@ -11413,29 +11160,17 @@ function updateGapIndicator(ms) {
 
   if (gapSpanIdx !== nextIdx || gapSpanMs <= 0) {
     gapSpanIdx = nextIdx;
-    gapSpanMs = Math.max(1, remaining - GAP_ARRIVE_MS);
+    gapSpanMs = Math.max(1, remainingMs - GAP_ARRIVE_MS);
+    gapStartMs = ms;
     gapArrived = false;
   }
 
-  // Fill spans exactly the chip's own lifetime, so the meter reads full at the
-  // same moment the value reads 0:00 and the line begins.
-  const progress = Math.min(1, Math.max(0, 1 - (remaining - GAP_ARRIVE_MS) / gapSpanMs));
-  el.style.setProperty('--gap-progress', progress.toFixed(3));
+  const progress = Math.min(1, Math.max(0, 1 - (remainingMs - GAP_ARRIVE_MS) / gapSpanMs));
+  const elapsedMs = Math.max(0, ms - gapStartMs);
+  applyInterludeDots(gapChipDots, gapLastOp, gapLastTf, progress, elapsedMs, remainingMs);
 
-  const second = Math.floor(remaining / 1000);
-  if (second !== lastGapSecond) {
-    lastGapSecond = second;
-    const value = el.querySelector('.gap-value');
-    if (value) value.textContent = formatCountdown(remaining);
-  }
-
-  // Full meter on the final second: grow a touch, then shrink out of sight. The
-  // line does not start for another ~260 ms, so the exit is driven from here
-  // rather than waiting to be told the gap is over.
   if (!gapArrived && progress >= 1) {
     gapArrived = true;
-    // Collapse the row on the same clock as the pop, so the line below slides up
-    // while the chip shrinks instead of waiting for the element to be detached.
     el.classList.add('arrived', 'sizing');
     el.style.height = '0px';
   }
@@ -11824,6 +11559,9 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
     container.appendChild(dotsEl);
     cachedIntroDotsEl = dotsEl;
     cachedIntroDotsDisplay = '';
+    introDotsEls = dotsEl.querySelectorAll ? Array.from(dotsEl.querySelectorAll('.dot')) : null;
+    introLastOp[0] = introLastOp[1] = introLastOp[2] = '';
+    introLastTf[0] = introLastTf[1] = introLastTf[2] = '';
 
     ensureLyricsDelegation(container);
 
@@ -12156,27 +11894,35 @@ window.applyAudioFrame = function(frame) {
   if (!frame || typeof frame !== 'object') return;
   if (!frame.active || audioReactiveMode !== 'audio-reactive') {
     liveAudioFrame.active = false;
+    lastLiveAudioFrameAt = 0;
     return;
   }
+  const now = performance.now();
+  const prevLiveSub = liveAudioFrame.sub || 0;
   const sub = Math.max(0, Math.min(1, Number(frame.sub) || 0));
   const mid = Math.max(0, Math.min(1, Number(frame.mid) || 0));
   const high = Math.max(0, Math.min(1, Number(frame.high) || 0));
   const flux = Math.max(0, Math.min(1, Number(frame.flux) || 0));
   liveAudioFrame = { sub, mid, high, flux, active: true };
+  lastLiveAudioFrameAt = now;
 
   if (reducedMotion || !isPlaying || (typeof document !== 'undefined' && document.hidden)) return;
   if (sliderBeat === 0 || beatLevel === 0) return;
 
-  const strength = Math.max(sub * 0.85, mid * 0.45 + flux * 0.65);
-  const strengthStr = Math.min(1, strength).toFixed(3);
+  const strength = Math.min(1, Math.max(sub * 0.85, mid * 0.45 + flux * 0.65));
+  beatTargetStrength = strength;
+  const strengthStr = strength.toFixed(3);
   if (typeof document !== 'undefined' && document.body && document.body.style) {
-    document.body.style.setProperty('--beat-strength', strengthStr);
+    setBodyBeatStrength(document.body, strengthStr);
+    document.body.classList.toggle('beat-live', strength > 0.12);
   }
 
-  const now = performance.now();
-  if (flux > 0.28 && (now - lastAudioBeatImpulseAt) > 120) {
+  const fluxHit = flux > 0.22;
+  const subHit = sub > 0.45 && (sub - prevLiveSub) > 0.12;
+  if ((fluxHit || subHit) && (now - lastAudioBeatImpulseAt) > 130) {
     lastAudioBeatImpulseAt = now;
-    triggerBeatTransient(Math.min(1, flux * 0.9 + sub * 0.3), sub > 0.72 && flux > 0.55);
+    const impulse = Math.min(1, Math.max(flux * 0.9 + sub * 0.35, subHit ? sub * 0.72 : 0));
+    triggerBeatTransient(impulse, sub > 0.72 && flux > 0.45);
   } else if (high > 0.35 && (now - lastAudioBeatImpulseAt) > 90 && sliderBeat >= 35) {
     subSpringVel = Math.min(1.2, subSpringVel + high * 0.45);
   }
@@ -12247,119 +11993,64 @@ window.setPlaybackState = function(playing) {
 // it sent the seek and when the player agreed), but a report it read in the
 // meantime can still arrive here, and obeying it would snap the lyrics back to
 // where the seek came from.
-const SEEK_GUARD_MS = 900;
+const SEEK_GUARD_MS = (_paprikaMods && _paprikaMods.SEEK_GUARD_MS) || 900;
 let lastUserSeekAt = -Infinity;
+const SYNC_IGNORE_MS = (_paprikaMods && _paprikaMods.SYNC_IGNORE_MS) || 50;
+const SYNC_SNAP_MS = (_paprikaMods && _paprikaMods.SYNC_SNAP_MS) || 1200;
+const SYNC_GLIDE_MS = (_paprikaMods && _paprikaMods.SYNC_GLIDE_MS) || 320;
+const SYNC_GLIDE_TAU_MS = (_paprikaMods && _paprikaMods.SYNC_GLIDE_TAU_MS) || 90;
 
-// A position report this close to where the lyrics already are is sub-frame
-// noise: taking it would micro-slew the wipe for nothing. Past SYNC_SNAP_MS the
-// correction is a move rather than drift, and the lyrics land on it instead of
-// gliding through the song to reach it.
-const SYNC_IGNORE_MS = 50;
-const SYNC_SNAP_MS = 1200;
-
-// How long a 'glide' takes, and the decay it uses to get there. The bridge sends
-// 'glide' for a move it measured as a seek inside the song: the audio is already
-// at the new position, so this is the wipe catching up, and the whole of it is
-// meant to be over in about a third of a second. A shorter tau than the soft
-// path's is what makes that true — the ease is ~97% done by then rather than
-// 63% — and whatever is left when the window closes is landed outright in tick().
-const SYNC_GLIDE_MS = 320;
-const SYNC_GLIDE_TAU_MS = 90;
-
-// Position report from the bridge. `mode` says how to take it, because only the
-// bridge sees the sequence of the player's samples:
-//
-//   * 'snap' — playback moved somewhere the lyrics must land on now: a track
-//     change, a player skip, a play/pause edge, the first reading of a track, or
-//     a move too large for the eye to follow;
-//   * 'glide' — a real move inside the song (a seek the user made in the player)
-//     that the wipe should travel to, so it reads as catching up with the audio
-//     rather than as a hard cut;
-//   * 'soft' — ordinary drift it measured, absorbed as a decaying correction;
-//   * 'hold' — the clock had no FRESH sample and is reporting its leashed
-//     projection (core.timeline.Reading.held). It is an estimate, not a
-//     correction: obeying it dragged the wipe back to a parked number on every
-//     poll, which stalled real-time sync on players that publish rarely or
-//     blank their timeline (a browser after a site-side seek, SimpMusic) and
-//     re-swept the syllables it had already passed. On a hold the UI simply
-//     keeps projecting; the next real sample corrects it.
-//
-// This side used to guess the classification from a threshold, and every guess it
-// got wrong reset the lyrics mid-song (a stale snapshot read as a big jump
-// backwards repeated the current line until the next click).
 window.syncPlayhead = function(ms, mode) {
-  if (typeof ms !== 'number' || isNaN(ms)) return;
-
+  if (!_playbackClock) return;
   const now = performance.now();
+  _playbackClock.anchorPosMs = anchorPosMs;
+  _playbackClock.anchorWallMs = anchorWallMs;
+  _playbackClock.targetDriftMs = targetDriftMs;
+  _playbackClock.glideUntilMs = glideUntilMs;
+  _playbackClock.lastUserSeekAt = lastUserSeekAt;
 
-  // A held number is an estimate, never a correction: obeying it dragged the wipe
-  // back to a parked projection on every poll (the "loops on a few letters"
-  // report). The wipe keeps its own 1x projection instead — and a hold is no
-  // reason to stop that clock either, which is why there is no park on this side:
-  // a held source is a live one, just with no fresh timeline to report yet.
-  if (mode === 'hold') return;
+  const res = _playbackClock.sync(ms, mode, {
+    isPlaying,
+    playheadMs,
+    renderMs,
+    now,
+  });
 
-  if (now - lastUserSeekAt < SEEK_GUARD_MS) return;   // pre-seek echo: ignore
+  if (res.action === 'ignore') return;
 
-  const predicted = isPlaying ? predictedPlayhead() : playheadMs;
-  const diff = ms - predicted;
+  anchorPosMs = _playbackClock.anchorPosMs;
+  anchorWallMs = _playbackClock.anchorWallMs;
+  targetDriftMs = _playbackClock.targetDriftMs;
+  glideUntilMs = _playbackClock.glideUntilMs;
 
-  // While paused, playback does not advance. A report stepping backwards by less than
-  // SYNC_SNAP_MS is timeline settle, bridge poll latency, or clock skew from the pause edge —
-  // never drag the frozen playhead or progress bar backwards on a pause snapshot.
-  if (!isPlaying && diff < 0 && Math.abs(diff) < SYNC_SNAP_MS) {
-    return;
-  }
-
-  // Progression or seek in player: if diff is significant (> 600ms) or mode is snap,
-  // immediately land on the new playhead without stalling or waiting for pause/unpause!
-  const isProgression = mode === 'snap' || (mode !== 'glide' && Math.abs(diff) > 600);
-
-  if (isProgression) {
-    const movedBackward = ms < renderMs;
-    glideUntilMs = 0;
-    targetDriftMs = 0;
-    playheadMs = ms;
-    renderMs = ms;        // snap / seek landing updates renderMs immediately!
-    anchorPosMs = ms;
-    anchorWallMs = now;
+  if (res.action === 'snap') {
+    playheadMs = res.ms;
+    renderMs = res.ms;
     if (window.audioDspClock) window.audioDspClock.reset();
     lastDisplayedSecond = -1;
     lastSideFillSecond = -1;
     lastArtFillSecond = -1;
-    updateTimer(ms);
-    if (movedBackward) resetAllLines();
+    updateTimer(res.ms);
+    if (res.movedBackward) resetAllLines();
     lastActiveSig = "";
-    if (lyrics.length > 0) renderProgress(ms + latencyOffsetMs);
+    if (lyrics.length > 0) renderProgress(res.ms + latencyOffsetMs);
     wakeRenderLoop();
     return;
   }
 
-  const glide = mode === 'glide';
-  if (!glide && Math.abs(diff) < SYNC_IGNORE_MS) return;
-
   wakeRenderLoop();
 
-  if (isPlaying) {
-    const cur = predictedPlayhead();
-    anchorPosMs = ms;
-    anchorWallMs = now;
-    targetDriftMs = cur - ms;
-    if (glide) glideUntilMs = now + SYNC_GLIDE_MS;
-    return;
-  }
+  if (res.action === 'drift') return;
 
-  glideUntilMs = 0;
-  targetDriftMs = 0;
-  playheadMs = ms;
-  renderMs = ms;
+  playheadMs = res.ms;
+  renderMs = res.ms;
   if (window.audioDspClock) window.audioDspClock.reset();
   lastDisplayedSecond = -1;
   lastSideFillSecond = -1;
   lastArtFillSecond = -1;
-  updateTimer(ms);
+  updateTimer(res.ms);
   lastActiveSig = "";
-  if (lyrics.length > 0) renderProgress(ms + latencyOffsetMs);
+  if (lyrics.length > 0) renderProgress(res.ms + latencyOffsetMs);
 };
 
 function renderProgress(ms) {
@@ -12392,7 +12083,14 @@ function renderProgress(ms) {
   const isIntro = (lyrics.length > 0 && ms < lyrics[0].startTimeMs);
 
   if (isIntro) {
-    setIntroDotsDisplay('flex');
+    const firstStart = lyrics[0].startTimeMs;
+    if (firstStart > GAP_MIN_MS && Settings.get('showCountdownChip', '1') !== '0') {
+      setIntroDotsDisplay('flex');
+      const introProgress = Math.min(1, Math.max(0, ms / Math.max(1, firstStart)));
+      applyInterludeDots(introDotsEls, introLastOp, introLastTf, introProgress, Math.max(0, ms), Math.max(0, firstStart - ms));
+    } else {
+      setIntroDotsDisplay('none');
+    }
     if (lastActiveSig !== "-1") {
       resetAllLines();
       lastActiveSig = "-1";

@@ -21,6 +21,8 @@ function readAppSource() {
     'ui-motion.js',
     'lyric-spring-engine.js',
     'customization-bridge.js',
+    'playback-clock.js',
+    'backdrop-renderer.js',
     'legacy-app.js',
   ];
   return parts

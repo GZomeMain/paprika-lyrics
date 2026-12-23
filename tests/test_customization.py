@@ -239,10 +239,63 @@ class TestCustomizationRegistry(unittest.TestCase):
             self.assertEqual(coerced, ptype)
         self.assertIn("breakdown_stasis_enabled", vis_opts)
         self.assertEqual(vis_opts["breakdown_stasis_enabled"].default, True)
+        self.assertIn("backdrop_mode", vis_opts)
+        self.assertEqual(vis_opts["backdrop_mode"].default, "cover_aurora")
+        self.assertEqual(
+            vis_opts["backdrop_mode"].enum_values,
+            ["cover_aurora", "aurora_mesh", "cover_art"],
+        )
         self.assertIn("aurora_mesh_enabled", vis_opts)
         self.assertEqual(vis_opts["aurora_mesh_enabled"].default, True)
         self.assertIn("visualizer_ribbon_enabled", vis_opts)
         self.assertEqual(vis_opts["visualizer_ribbon_enabled"].default, False)
+
+    def test_backdrop_mode_legacy_migration_and_sync(self):
+        # Legacy aurora_mesh_enabled=False must NOT be masked by default "cover_aurora"
+        merged_off = self.registry.merge_with_defaults({"visuals": {"aurora_mesh_enabled": False}})
+        self.assertEqual(merged_off["visuals"]["backdrop_mode"], "cover_art")
+        self.assertEqual(merged_off["visuals"]["aurora_mesh_enabled"], False)
+
+        valid, cleaned_off, _ = self.registry.validate_state({"visuals": {"aurora_mesh_enabled": False}})
+        self.assertTrue(valid)
+        self.assertEqual(cleaned_off["visuals"]["backdrop_mode"], "cover_art")
+        self.assertEqual(cleaned_off["visuals"]["aurora_mesh_enabled"], False)
+
+        merged_on = self.registry.merge_with_defaults({"visuals": {"aurora_mesh_enabled": True}})
+        self.assertEqual(merged_on["visuals"]["backdrop_mode"], "cover_aurora")
+        self.assertEqual(merged_on["visuals"]["aurora_mesh_enabled"], True)
+
+        # Bidirectional sync from backdrop_mode -> aurora_mesh_enabled
+        for mode, expected_enabled in (
+            ("cover_art", False),
+            ("cover_aurora", True),
+            ("aurora_mesh", True),
+        ):
+            m = self.registry.merge_with_defaults({"visuals": {"backdrop_mode": mode}})
+            self.assertEqual(m["visuals"]["backdrop_mode"], mode)
+            self.assertEqual(m["visuals"]["aurora_mesh_enabled"], expected_enabled)
+
+        # Built-in presets stay consistent
+        for pid, expected_mode in (
+            ("studio_oled", "cover_art"),
+            ("apple_classical", "cover_aurora"),
+            ("retro_arcade", "cover_aurora"),
+        ):
+            preset = self.registry.get_builtin_preset(pid)
+            self.assertIsNotNone(preset)
+            self.assertEqual(preset.state["visuals"]["backdrop_mode"], expected_mode)
+            self.assertEqual(
+                preset.state["visuals"]["aurora_mesh_enabled"],
+                expected_mode != "cover_art",
+            )
+
+        # migrate_preset preserves legacy aurora_mesh_enabled=False
+        migrated = self.registry.migrate_preset(
+            {"version": 1, "state": {"visuals": {"aurora_mesh_enabled": False}}},
+            from_version=1,
+        )
+        self.assertEqual(migrated["state"]["visuals"]["backdrop_mode"], "cover_art")
+        self.assertEqual(migrated["state"]["visuals"]["aurora_mesh_enabled"], False)
 
         # Layout extensions
         lay_opts = self.registry.get_domain_options("layout")

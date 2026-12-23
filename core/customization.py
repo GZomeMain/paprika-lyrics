@@ -350,6 +350,22 @@ class CustomizationRegistry:
         except Exception as exc:
             return False, spec.default, f"Validation exception for {spec.domain}.{spec.name}: {exc}"
 
+    @staticmethod
+    def _sync_legacy_backdrop_mode(raw_visuals: dict) -> dict:
+        """
+        Migrates legacy `visuals.aurora_mesh_enabled` to `visuals.backdrop_mode`
+        on the raw dict BEFORE defaults are merged, and keeps both keys synced.
+        """
+        out = dict(raw_visuals)
+        valid_modes = ("cover_aurora", "aurora_mesh", "cover_art")
+        mode = out.get("backdrop_mode")
+        if mode in valid_modes:
+            out["aurora_mesh_enabled"] = (mode != "cover_art")
+        elif "aurora_mesh_enabled" in out:
+            enabled = bool(out["aurora_mesh_enabled"])
+            out["backdrop_mode"] = "cover_aurora" if enabled else "cover_art"
+        return out
+
     def validate_state(
         self,
         state: dict,
@@ -375,7 +391,11 @@ class CustomizationRegistry:
         for domain, domain_opts in self._domains.items():
             if domain in raw_state and isinstance(raw_state[domain], dict):
                 clean_state[domain] = {}
-                domain_input = raw_state[domain]
+                domain_input = (
+                    self._sync_legacy_backdrop_mode(raw_state[domain])
+                    if domain == "visuals"
+                    else raw_state[domain]
+                )
 
                 for name, spec in domain_opts.items():
                     if name in domain_input:
@@ -408,7 +428,12 @@ class CustomizationRegistry:
 
         for domain, domain_data in actual_state.items():
             if domain in self._domains and isinstance(domain_data, dict):
-                for name, val in domain_data.items():
+                src = (
+                    self._sync_legacy_backdrop_mode(domain_data)
+                    if domain == "visuals"
+                    else domain_data
+                )
+                for name, val in src.items():
                     spec = self.get_option(domain, name)
                     if spec is not None:
                         _, coerced, _ = self.validate_value(spec, val, clamp_bounds=True)
@@ -639,6 +664,10 @@ class CustomizationRegistry:
                 curr = self._migration_handlers[next_ver](curr)
             ver = next_ver
         curr["version"] = SCHEMA_VERSION
+        if isinstance(curr.get("state"), dict) and isinstance(curr["state"].get("visuals"), dict):
+            curr["state"]["visuals"] = self._sync_legacy_backdrop_mode(curr["state"]["visuals"])
+        elif isinstance(curr.get("visuals"), dict):
+            curr["visuals"] = self._sync_legacy_backdrop_mode(curr["visuals"])
         return curr
 
     # =========================================================================
@@ -1088,6 +1117,16 @@ class CustomizationRegistry:
                 description="Pause particle motion during musical breakdowns/pauses",
                 css_var="--cust-visuals-breakdown-stasis",
                 tags=["visuals", "beat"],
+            ),
+            OptionSpec(
+                domain="visuals",
+                name="backdrop_mode",
+                type=OptionType.ENUM,
+                default="cover_aurora",
+                enum_values=["cover_aurora", "aurora_mesh", "cover_art"],
+                description="Backdrop rendering mode: cover + aurora hybrid, pure fluid mesh, or classic cover art",
+                css_var="--cust-backdrop-mode",
+                tags=["visuals", "background"],
             ),
             OptionSpec(
                 domain="visuals",
@@ -1653,6 +1692,7 @@ class CustomizationRegistry:
             "particle_count": 0,
             "background_blur": 0.0,
             "background_dim": 1.0,
+            "backdrop_mode": "cover_art",
             "aurora_mesh_enabled": False,
         })
         oled_state["reactive"].update({
@@ -1707,6 +1747,7 @@ class CustomizationRegistry:
             "particle_size": 9.0,
             "particle_color": "rgba(225, 175, 90, 0.35)",
             "background_blur": 42.0,
+            "backdrop_mode": "cover_aurora",
             "aurora_mesh_enabled": True,
         })
         classical_state["reactive"].update({
@@ -1763,6 +1804,7 @@ class CustomizationRegistry:
             "particle_color": "#00f0ff",
             "particle_opacity": 0.72,
             "background_blur": 30.0,
+            "backdrop_mode": "cover_aurora",
             "aurora_mesh_enabled": True,
             "visualizer_ribbon_enabled": True,
         })

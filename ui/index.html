@@ -1155,6 +1155,14 @@
             <!-- Background & Posterize Controls -->
             <section class="sp-group" id="qp-group-background" data-group-name="Background">
               <h2 class="sp-group-title">Background</h2>
+              <div class="qp-row qp-static" id="qp-backdrop-mode-row">
+                <span class="qp-label">Backdrop style</span>
+                <select class="cust-select cust-select-sm" id="cust-backdrop-mode-select" onchange="onBackdropModeChange(this.value)" aria-label="Backdrop style mode">
+                  <option value="cover_aurora">Cover + Aurora</option>
+                  <option value="aurora_mesh">Vibrant Mesh</option>
+                  <option value="cover_art">Classic Cover</option>
+                </select>
+              </div>
               <button class="qp-row qp-action" id="qp-bg-posterize-style" onclick="cyclePosterizeMode()">
                 <span class="qp-label">Posterize style</span>
                 <span class="qp-state" id="qp-bg-posterize-state">Off</span>

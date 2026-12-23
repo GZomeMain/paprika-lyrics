@@ -2444,37 +2444,33 @@ async function run(label) {
   // backgroundImage, which is the silent way to lose every cover with an & in
   // its query string).
   const backdrop = document.querySelector('.ambient-backdrop');
-  // Verify low-RAM 128x128 fluid mesh when aurora_mesh_enabled is true,
-  // and 256x256 baked cover-art-blur fallback when aurora_mesh_enabled is false.
+  // Verify all 3 backdrop modes:
+  // - cover_aurora (default): 128x128 mesh canvas AND 256x256 baked cover-art-blur
+  // - aurora_mesh: 128x128 mesh canvas
+  // - cover_art: 256x256 baked cover-art-blur with mesh hidden
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-  const auroraOn = !(window.customization && window.customization.get('visuals.aurora_mesh_enabled') === false);
   window.setCoverArt(tinyPng, false);
   await new Promise((resolve) => setTimeout(resolve, 45));
-  if (auroraOn) {
-    const meshLayer = backdrop ? backdrop.querySelector('canvas.backdrop-mesh-canvas') : null;
-    result.coverBakedCanvasOk = !!(meshLayer && meshLayer.width === 128 && meshLayer.height === 128);
-    if (!result.coverBakedCanvasOk) {
-      problems.push('setCoverArt did not initialize a 128x128 backdrop-mesh-canvas while aurora_mesh_enabled is true');
-    }
-    if (window.customization && typeof window.customization.set === 'function') {
-      window.customization.set('visuals.aurora_mesh_enabled', false);
-      if (typeof window.syncBackdropMode === 'function') window.syncBackdropMode();
-      await new Promise((resolve) => setTimeout(resolve, 35));
-      const fallbackLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
-      const fallbackOk = !!(fallbackLayer && fallbackLayer.width === 256 && fallbackLayer.height === 256);
-      if (!fallbackOk) {
-        problems.push('setCoverArt did not bake a 256x256 cover-art-blur canvas when aurora_mesh_enabled is false');
-      }
-      result.coverBakedCanvasOk = result.coverBakedCanvasOk && fallbackOk;
-      window.customization.set('visuals.aurora_mesh_enabled', true);
-      if (typeof window.syncBackdropMode === 'function') window.syncBackdropMode();
-    }
-  } else {
-    const bakedLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
-    result.coverBakedCanvasOk = !!(bakedLayer && bakedLayer.width === 256 && bakedLayer.height === 256);
-    if (!result.coverBakedCanvasOk) {
-      problems.push('setCoverArt did not bake a 256x256 cover-art-blur canvas');
-    }
+  const meshLayer = backdrop ? backdrop.querySelector('canvas.backdrop-mesh-canvas') : null;
+  const hybridCover = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
+  const hybridOk = !!(meshLayer && meshLayer.width === 128 && meshLayer.height === 128 &&
+    hybridCover && hybridCover.width === 256 && hybridCover.height === 256);
+  result.coverBakedCanvasOk = hybridOk;
+  if (!hybridOk) {
+    problems.push('cover_aurora mode did not mount both 128x128 backdrop-mesh-canvas and 256x256 cover-art-blur');
+  }
+  if (typeof window.onBackdropModeChange === 'function') {
+    window.onBackdropModeChange('aurora_mesh');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const meshOnlyOk = !!(meshLayer && !meshLayer.hidden && meshLayer.width === 128 && meshLayer.height === 128);
+    if (!meshOnlyOk) problems.push('aurora_mesh mode did not keep 128x128 mesh visible');
+    window.onBackdropModeChange('cover_art');
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    const coverOnlyLayer = backdrop ? backdrop.querySelector('canvas.cover-art-blur') : null;
+    const coverOnlyOk = !!(meshLayer && meshLayer.hidden && coverOnlyLayer && coverOnlyLayer.width === 256 && coverOnlyLayer.height === 256);
+    if (!coverOnlyOk) problems.push('cover_art mode did not hide mesh and keep 256x256 cover-art-blur');
+    result.coverBakedCanvasOk = result.coverBakedCanvasOk && meshOnlyOk && coverOnlyOk;
+    window.onBackdropModeChange('cover_aurora');
   }
   const quoteUrl = 'https://example.invalid/a"b.png';
   const ampUrl = 'https://example.invalid/a&b.png';

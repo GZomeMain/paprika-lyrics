@@ -114,21 +114,22 @@ class SpectrumAnalyzer:
         self._sub_bins = self._band_range(20.0, 120.0)
         self._mid_bins = self._band_range(120.0, 2000.0)
         self._high_bins = self._band_range(2000.0, 12000.0)
+        self._kick_snare_lo, self._kick_snare_hi = self._band_range(20.0, 500.0)
 
         # Working buffers (reused across frames).
         self._re = [0.0] * self.fft_size
         self._im = [0.0] * self.fft_size
         self._prev_mag = [0.0] * self.half_n
 
-        # Smoothed outputs and adaptive peak trackers.
+        # Smoothed outputs and adaptive peak trackers (tuned for Hann-windowed 2/N FFT).
         self.sub = 0.0
         self.mid = 0.0
         self.high = 0.0
         self.flux = 0.0
-        self._sub_peak = 0.25
-        self._mid_peak = 0.20
-        self._high_peak = 0.12
-        self._flux_peak = 0.18
+        self._sub_peak = 0.015
+        self._mid_peak = 0.010
+        self._high_peak = 0.006
+        self._flux_peak = 0.008
 
     def _band_range(self, lo_hz: float, hi_hz: float) -> tuple[int, int]:
         nyquist = self.effective_sr * 0.5
@@ -144,10 +145,10 @@ class SpectrumAnalyzer:
         self.high = 0.0
         self.flux = 0.0
         self._prev_mag = [0.0] * self.half_n
-        self._sub_peak = 0.25
-        self._mid_peak = 0.20
-        self._high_peak = 0.12
-        self._flux_peak = 0.18
+        self._sub_peak = 0.015
+        self._mid_peak = 0.010
+        self._high_peak = 0.006
+        self._flux_peak = 0.008
 
     def _decimate_mono(self, samples: list[float] | tuple[float, ...]) -> None:
         re = self._re
@@ -231,11 +232,16 @@ class SpectrumAnalyzer:
         high_sum = 0.0
         flux_sum = 0.0
 
+        ks_lo = self._kick_snare_lo
+        ks_hi = self._kick_snare_hi
         for k in range(1, self.half_n):
             mag = math.hypot(re[k], im[k]) * scale
             diff = mag - prev_mag[k]
             if diff > 0.0:
-                flux_sum += diff
+                if ks_lo <= k < ks_hi:
+                    flux_sum += diff * 2.5
+                else:
+                    flux_sum += diff
             prev_mag[k] = mag
 
             if sub_lo <= k < sub_hi:
@@ -248,20 +254,22 @@ class SpectrumAnalyzer:
         sub_rms = math.sqrt(sub_sum / max(1, sub_hi - sub_lo))
         mid_rms = math.sqrt(mid_sum / max(1, mid_hi - mid_lo))
         high_rms = math.sqrt(high_sum / max(1, high_hi - high_lo))
-        raw_flux = flux_sum / max(1, self.half_n - 1)
+        raw_flux = flux_sum / max(1, mid_hi - sub_lo)
 
         # Near-zero floor prevents silent noise from normalizing up to 1.0.
         if sub_rms < 1e-4 and mid_rms < 1e-4 and high_rms < 1e-4:
             target_sub = target_mid = target_high = target_flux = 0.0
-            self._sub_peak = max(0.25, self._sub_peak * 0.996)
-            self._mid_peak = max(0.20, self._mid_peak * 0.996)
-            self._high_peak = max(0.12, self._high_peak * 0.996)
-            self._flux_peak = max(0.18, self._flux_peak * 0.996)
+            self._sub_peak = max(0.015, self._sub_peak * 0.996)
+            self._mid_peak = max(0.010, self._mid_peak * 0.996)
+            self._high_peak = max(0.006, self._high_peak * 0.996)
+            self._flux_peak = max(0.008, self._flux_peak * 0.996)
         else:
-            target_sub, self._sub_peak = self._normalize_band(sub_rms, self._sub_peak, 0.25)
-            target_mid, self._mid_peak = self._normalize_band(mid_rms, self._mid_peak, 0.20)
-            target_high, self._high_peak = self._normalize_band(high_rms, self._high_peak, 0.12)
-            target_flux, self._flux_peak = self._normalize_band(raw_flux * 3.0, self._flux_peak, 0.18)
+            target_sub, self._sub_peak = self._normalize_band(sub_rms, self._sub_peak, 0.015)
+            # Prevent Hann-window sub-bass skirt leakage from saturating the mid meter
+            mid_floor = max(0.010, sub_rms * 0.25)
+            target_mid, self._mid_peak = self._normalize_band(mid_rms, self._mid_peak, mid_floor)
+            target_high, self._high_peak = self._normalize_band(high_rms, self._high_peak, 0.006)
+            target_flux, self._flux_peak = self._normalize_band(raw_flux, self._flux_peak, 0.008)
 
         self.sub = self._smooth(self.sub, target_sub, self.attack, self.release)
         self.mid = self._smooth(self.mid, target_mid, self.attack, self.release)

@@ -66,6 +66,59 @@ class SpectrumAnalyzerTest(unittest.TestCase):
         self.assertEqual(frame["high"], 0.0)
         self.assertEqual(frame["flux"], 0.0)
 
+    def test_low_amplitude_kick_pulse_and_near_silence_gate(self):
+        an = SpectrumAnalyzer(sample_rate=48000.0, fft_size=512, decimate=2)
+        # Near-silence (< 1e-4) must stay completely gated at 0.0
+        tiny = [5e-5 * math.sin(2.0 * math.pi * 65.0 * i / 48000.0) for i in range(1024)]
+        silent_frame = an.process(tiny)
+        self.assertEqual(silent_frame["sub"], 0.0)
+        self.assertEqual(silent_frame["mid"], 0.0)
+        self.assertEqual(silent_frame["high"], 0.0)
+        self.assertEqual(silent_frame["flux"], 0.0)
+
+        # Realistic normal-volume kick-like low-frequency pulse (0.08 peak)
+        kick = _sine_buffer(70.0, amp=0.08)
+        frame = an.process(kick)
+        self.assertGreater(frame["sub"], 0.4, f"Expected sub > 0.4 for 0.08 kick, got {frame['sub']}")
+        self.assertGreater(frame["flux"], 0.25, f"Expected flux > 0.25 for 0.08 kick, got {frame['flux']}")
+
+    def test_adaptive_peak_floors(self):
+        an = SpectrumAnalyzer(sample_rate=48000.0, fft_size=512, decimate=2)
+        self.assertAlmostEqual(an._sub_peak, 0.015)
+        self.assertAlmostEqual(an._mid_peak, 0.010)
+        self.assertAlmostEqual(an._high_peak, 0.006)
+        self.assertAlmostEqual(an._flux_peak, 0.008)
+
+        # Peaks decay back to floors after silence, never above old floors
+        an.process(_sine_buffer(70.0, amp=0.5))
+        an.reset()
+        self.assertAlmostEqual(an._sub_peak, 0.015)
+        self.assertAlmostEqual(an._mid_peak, 0.010)
+        self.assertAlmostEqual(an._high_peak, 0.006)
+        self.assertAlmostEqual(an._flux_peak, 0.008)
+
+    def test_kick_snare_flux_weighting_20_to_500_hz(self):
+        low_an = SpectrumAnalyzer(sample_rate=48000.0, fft_size=512, decimate=2)
+        high_an = SpectrumAnalyzer(sample_rate=48000.0, fft_size=512, decimate=2)
+        silence = [0.0] * 1024
+        low_an.process(silence)
+        high_an.process(silence)
+
+        # Same amplitude onset: 150 Hz (inside 20-500 Hz 2.5x zone) vs 1500 Hz (outside)
+        low_frame = low_an.process(_sine_buffer(150.0, amp=0.04))
+        high_frame = high_an.process(_sine_buffer(1500.0, amp=0.04))
+        self.assertGreater(
+            low_frame["flux"],
+            high_frame["flux"],
+            f"Expected 150 Hz onset flux ({low_frame['flux']}) > 1500 Hz ({high_frame['flux']})",
+        )
+        # Higher amplitude pushes both above the 0.008 floor so adaptive peaks reflect ~2.5x weight
+        low_an.reset()
+        high_an.reset()
+        low_an.process(_sine_buffer(150.0, amp=0.25))
+        high_an.process(_sine_buffer(1500.0, amp=0.25))
+        self.assertGreater(low_an._flux_peak, high_an._flux_peak * 1.5)
+
 
 class SilenceGateTest(unittest.TestCase):
     def test_gates_after_half_second_and_emits_single_inactive(self):

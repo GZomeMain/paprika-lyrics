@@ -39,6 +39,7 @@ function createMockCanvas() {
   let lastFillStyle = null;
   let scaleCalls = 0;
   let lastStopCount = 0;
+  let linearGradCalls = 0;
   const ctx = {
     globalAlpha: 1,
     globalCompositeOperation: 'source-over',
@@ -54,6 +55,7 @@ function createMockCanvas() {
       };
     },
     createLinearGradient() {
+      linearGradCalls++;
       return { addColorStop() {} };
     },
     save() {},
@@ -69,7 +71,8 @@ function createMockCanvas() {
     getFillRectCalls() { return fillRectCalls; },
     getScaleCalls() { return scaleCalls; },
     getLastStopCount() { return lastStopCount; },
-    resetCounts() { fillRectCalls = 0; scaleCalls = 0; lastStopCount = 0; },
+    getLinearGradCalls() { return linearGradCalls; },
+    resetCounts() { fillRectCalls = 0; scaleCalls = 0; lastStopCount = 0; linearGradCalls = 0; },
     getLastFillStyle() { return lastFillStyle; },
   };
   return canvas;
@@ -83,6 +86,7 @@ function createMockCanvas() {
     CROSSFADE_DURATION_MS,
     rgbToHsl,
     extractMeshPalette,
+    pickAccentColor,
     createBackdropMeshRenderer,
   } = await import(modUrl);
 
@@ -120,10 +124,11 @@ function createMockCanvas() {
   assert(vividBaseL >= 0.05 && vividBaseL <= 0.14, `Vivid cover base lightness (${vividBaseL.toFixed(3)}) should be deep dark`);
   vividPal.blobs.forEach((c, idx) => {
     const [, s, l] = rgbToHsl(...c);
-    assert(l >= 0.17 && l <= 0.50, `Vivid cover blob ${idx} lightness (${l.toFixed(3)}) must be in [0.18, 0.48]`);
-    assert(s >= 0.24 && s <= 0.86, `Vivid cover blob ${idx} saturation (${s.toFixed(3)}) should stay vibrant`);
+    assert(l >= 0.19 && l <= 0.60, `Vivid cover blob ${idx} lightness (${l.toFixed(3)}) must be in [0.20, 0.58]`);
+    assert(s >= 0.27 && s <= 0.91, `Vivid cover blob ${idx} saturation (${s.toFixed(3)}) should stay vibrant`);
   });
-  console.log('[PASS] extractMeshPalette() enforces deep base and anti-washout blob clamping');
+  assert(Array.isArray(vividPal.accent) && vividPal.accent.length === 3, 'extractMeshPalette() must return RGB accent highlight');
+  console.log('[PASS] extractMeshPalette() enforces deep base, vibrant blobs (L <= 0.60), and accent highlight');
 
   // 2. 24fps throttle skips redundant draws when deltaMs < 41ms
   const canvas = createMockCanvas();
@@ -190,14 +195,53 @@ function createMockCanvas() {
   assert.strictEqual(rmCanvas.getFillRectCalls(), rmCalls, 'reducedMotion must not redraw on subsequent ticks');
   console.log('[PASS] reducedMotion renders exactly 1 static frame and parks');
 
-  // 5. hidden / disabled park immediately with 0 draws
+  // 5. hidden / disabled park immediately with 0 draws, no internal vignette, and resume cleanly
+  assert.strictEqual(canvas.getLinearGradCalls(), 0, 'Internal dark vignette (createLinearGradient) must be removed');
   const disStep = renderer.step(100, { isPlaying: true, enabled: false, hidden: false, reducedMotion: false });
   assert.strictEqual(disStep.drew, false);
   assert.strictEqual(disStep.settled, true);
   const hidStep = renderer.step(100, { isPlaying: true, enabled: true, hidden: true, reducedMotion: false });
   assert.strictEqual(hidStep.drew, false);
   assert.strictEqual(hidStep.settled, true);
-  console.log('[PASS] Hidden and disabled states park with 0 draws');
+  const resumeStep = renderer.step(50, { isPlaying: true, enabled: true, hidden: false, reducedMotion: false });
+  assert.strictEqual(resumeStep.drew, true, 'Renderer must resume drawing when switching back from cover_art');
+  console.log('[PASS] No internal vignette; hidden/disabled park with 0 draws and resume cleanly');
+
+  // 5b. pickAccentColor() & applyMeshAccentAndParticles() propagate palette to beat bloom & particles
+  const accent = pickAccentColor([
+    [30, 30, 35],
+    [255, 60, 140],
+    [40, 45, 50],
+  ]);
+  assert.deepStrictEqual(accent, [255, 60, 140], 'pickAccentColor should pick the highest-chroma blob');
+
+  const fs = require('fs');
+  const vm = require('vm');
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'src', 'backdrop-renderer.js'), 'utf8');
+  const fnStart = rendererSrc.indexOf('function applyMeshAccentAndParticles(palette)');
+  const fnEnd = rendererSrc.indexOf('function sampleAndApplyMeshPalette(image)', fnStart);
+  assert(fnStart >= 0 && fnEnd > fnStart, 'applyMeshAccentAndParticles must exist in backdrop-renderer.js');
+  const rootProps = new Map();
+  let particleUpdateCalls = 0;
+  const paletteSandbox = {
+    getDoc: () => ({
+      documentElement: {
+        style: { setProperty(k, v) { rootProps.set(k, v); } },
+      },
+    }),
+    getAirPipeline: () => ({ updateColors() { particleUpdateCalls++; } }),
+  };
+  vm.createContext(paletteSandbox);
+  vm.runInContext(rendererSrc.slice(fnStart, fnEnd), paletteSandbox);
+  paletteSandbox.applyMeshAccentAndParticles({
+    accent: [255, 60, 140],
+    blobs: [[255, 60, 140], [40, 120, 255], [60, 230, 190], [200, 100, 255]],
+  });
+  assert.strictEqual(rootProps.get('--mesh-accent-rgb'), '255, 60, 140');
+  assert.strictEqual(rootProps.get('--mote-a'), 'rgb(255, 60, 140)');
+  assert.strictEqual(rootProps.get('--mote-b'), 'rgb(60, 230, 190)');
+  assert.strictEqual(particleUpdateCalls, 1, 'airPipeline.updateColors() must be called on palette change');
+  console.log('[PASS] Palette accent propagates to --mesh-accent-rgb, --mote-a/--mote-b, and airPipeline.updateColors()');
 
   // 6. bgSpeed: 0 halts orbital drift while bgSpeed: 2 doubles it
   const spCanvas = createMockCanvas();
