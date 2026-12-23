@@ -1511,9 +1511,8 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
   flex-shrink: 0;   /* a syllable is never squeezed; the word wraps instead */
   white-space: pre;
   transform-origin: bottom center;
-  /* Eased settle used by the sung-word swell; per-frame sway is applied to the
-     inner text layers so it never fights this transition. */
-  transition: transform var(--dur-3) cubic-bezier(0.32, 0.72, 0.36, 1);
+  /* Per-frame transform is owned exclusively by lyric-spring-engine.js. */
+  transition: none;
 }
 
 /* Only lines near the viewport get a compositor hint. Applying will-change to
@@ -1611,66 +1610,21 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 
 /* =========================================================
    Living Word Motion
-   Sung words on the live line ease up in size and bloom, and the word being
-   sung sways gently, so ordinary lines never sit dead and static.
+   Transform is owned exclusively by lyric-spring-engine.js; CSS handles
+   only color and glow bloom so nothing competes with the spring solver.
    ========================================================= */
-
-.line.is-active .syllable.passed {
-  transform: scale(1.02);
-}
-
-.line.is-active .syllable.singing {
-  transform: scale(1.035);
-}
 
 /* Unsung text on the live line stays readable instead of near-invisible. */
 .line.is-active .syllable.future .syllable-base {
   color: rgba(255, 255, 255, 0.42);
 }
 
-/* =========================================================
-   Type Specials (line-level, class-driven)
-   These are pure CSS keyframes on .word-group — the only element the JS motion
-   engine never writes to — so they compose with the per-frame variants instead
-   of fighting them.
-   ========================================================= */
-
-/* Chorus hooks: the words breathe with a warm halo while the line is live. */
-.line.is-chorus.is-active .word-group {
-  animation: chorus-breathe 2.4s var(--ease-fluid) infinite;
-}
-
+/* Chorus hooks: warm halo bloom while the line is live (zero bobbing). */
 .line.is-chorus.is-active .syllable.passed .syllable-highlight {
   text-shadow:
     0 0 4px rgba(255, 255, 255, 0.72),
     0 0 14px rgba(255, 255, 255, 0.52),
     0 0 28px rgba(255, 255, 255, 0.26);
-}
-
-/* Backing vocals drift slightly out of phase, so duets read as two voices. */
-.line.backing-vocal.is-active .word-group {
-  animation: backing-float 3.6s ease-in-out infinite;
-}
-
-/* Ad-libs are an aside: they land softly and stay out of the way. */
-.line.is-adlib.is-active .syllable.singing {
-  transform: scale(1.022);
-}
-
-@keyframes chorus-breathe {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
-  50%      { transform: translate3d(0, calc(-0.8px * var(--line-breath, 1)), 0) scale(1.012); }
-}
-
-@keyframes backing-float {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  50%      { transform: translate3d(0, calc(-1px * var(--line-breath, 1)), 0); }
-}
-
-/* Reduced motion drops the type specials too (the class lives on <html>). */
-.reduce-motion .line.is-chorus.is-active .word-group,
-.reduce-motion .line.backing-vocal.is-active .word-group {
-  animation: none;
 }
 
 /* Settled bloom for words already sung on the live line.
@@ -4863,53 +4817,9 @@ body.resizing-sw, body.resizing-ne { cursor: nesw-resize !important; }
   animation: none !important;
 }
 
-.reduce-motion .line.is-active .syllable.passed,
-.reduce-motion .line.is-active .syllable.singing {
-  transform: none;
-}
-
 .reduce-motion .syllable,
 .reduce-motion .line {
   transition: none;
-}
-
-.reduce-motion .line.has-growing,
-.reduce-motion .line.part-up,
-.reduce-motion .line.part-down {
-  animation: none;
-}
-
-/* Full-line parting gesture: when the active line contains a size-changing
-   variant, the whole line breathes gently and its neighbours part vertically a
-   few pixels — a whole-line response that reads as one motion instead of a
-   word colliding into static text. Runs on the standalone `translate` property
-   so the depth-of-field inline transform (scale/translateX) is never fought
-   over, and the two compose in the compositor. */
-.line.is-active.has-growing {
-  animation: line-breathe 2.8s var(--ease-fluid) infinite;
-}
-
-@keyframes line-breathe {
-  0%, 100% { translate: 0 0; }
-  50% { translate: 0 calc(-1.5px * var(--line-breath, 1)); }
-}
-
-.line.part-up {
-  animation: part-up 2.8s var(--ease-fluid) infinite;
-}
-
-@keyframes part-up {
-  0%, 100% { translate: 0 0; }
-  50% { translate: 0 calc(-3px * var(--line-breath, 1)); }
-}
-
-.line.part-down {
-  animation: part-down 2.8s var(--ease-fluid) infinite;
-}
-
-@keyframes part-down {
-  0%, 100% { translate: 0 0; }
-  50% { translate: 0 calc(3px * var(--line-breath, 1)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4918,11 +4828,6 @@ body.resizing-sw, body.resizing-ne { cursor: nesw-resize !important; }
   .gap-indicator,
   .gap-dot,
   .track-art {
-    animation: none !important;
-  }
-  .line.has-growing,
-  .line.part-up,
-  .line.part-down {
     animation: none !important;
   }
   .art-controls {

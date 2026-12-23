@@ -162,21 +162,24 @@ assert(custCss.includes('.theme-ambient-tint'), 'FAIL: .theme-ambient-tint missi
 assert(custCss.includes('--cust-theme-bg-tint'), 'FAIL: --cust-theme-bg-tint missing in CSS');
 console.log('[PASS] Phase 4 Theme Atmospheric Background Tint Overlay CSS verified');
 
-// Phase 3 Kinetic & Breakdown Stasis
-assert(custCss.includes('.syllable-pop'), 'FAIL: .syllable-pop missing in CSS');
+// Phase 3 Kinetic & Breakdown Stasis (wobble .syllable-pop removed in favor of spring engine)
+assert(!custCss.includes('.syllable-pop'), 'FAIL: .syllable-pop must be removed from CSS');
+assert(!custCss.includes('syllable-pop-transient'), 'FAIL: syllable-pop-transient keyframes must be removed from CSS');
 assert(custCss.includes('--cust-lyrics-active-glow'), 'FAIL: active glow CSS var missing in CSS');
 assert(custCss.includes('.has-gradient-wipe'), 'FAIL: .has-gradient-wipe missing in CSS');
 assert(custCss.includes('.in-breakdown-stasis'), 'FAIL: .in-breakdown-stasis missing in CSS');
 assert(custCss.includes('.mini-ticker-mode'), 'FAIL: .mini-ticker-mode missing in CSS');
 console.log('[PASS] Phase 3 Spatial, Artwork Shapes, Kinetics, & Stasis CSS rules verified');
 
-// Phase 5 Line Containment, Spring Scroll & Hierarchy Scales
+// Phase 5 Line Containment, Removed Scroll Keyframes & Hierarchy Scales
 assert(custCss.includes('overflow-wrap: break-word'), 'FAIL: overflow-wrap: break-word missing in CSS');
-assert(custCss.includes('.line.scroll-spring-active'), 'FAIL: .line.scroll-spring-active missing in CSS');
-assert(custCss.includes('.line.scroll-spring-near'), 'FAIL: .line.scroll-spring-near missing in CSS');
+assert(!custCss.includes('.line.scroll-spring-active'), 'FAIL: .line.scroll-spring-active must be removed from CSS');
+assert(!custCss.includes('.line.scroll-spring-near'), 'FAIL: .line.scroll-spring-near must be removed from CSS');
+assert(!custCss.includes('@keyframes line-spring-entry'), 'FAIL: @keyframes line-spring-entry must be removed from CSS');
+assert(!custCss.includes('@keyframes line-spring-near-entry'), 'FAIL: @keyframes line-spring-near-entry must be removed from CSS');
 assert(custCss.includes('--cust-lyrics-secondary-scale'), 'FAIL: --cust-lyrics-secondary-scale missing in CSS');
 assert(custCss.includes('--cust-lyrics-adlib-scale'), 'FAIL: --cust-lyrics-adlib-scale missing in CSS');
-console.log('[PASS] Phase 5 Line Containment, Cascading Spring Scroll & Subordinate Scales CSS rules verified');
+console.log('[PASS] Phase 5 Line Containment, Removed Scroll Keyframes & Subordinate Scales CSS rules verified');
 
 // Phase 6 Pure Block Flow Lyrics Dock, Z-Index Layering & Keyframe Cleanliness
 assert(!custCss.includes('#lyrics-container { display: flex'), 'FAIL: #lyrics-container must not use display: flex');
@@ -190,8 +193,7 @@ assert(custCss.includes('[data-lyrics-dock="left"] #lyrics-container .word-group
 assert(custCss.includes('.fx-canvas') && custCss.includes('z-index: 2 !important;'), 'FAIL: .fx-canvas z-index: 2 !important missing in CSS');
 assert(custCss.includes('#lyrics-container') && custCss.includes('z-index: 10 !important;'), 'FAIL: #lyrics-container z-index: 10 !important missing in CSS');
 assert(custCss.includes('.line') && custCss.includes('z-index: 5;'), 'FAIL: .line z-index: 5 missing in CSS');
-assert(!custCss.includes('.line.scroll-spring-active {\n  animation: line-spring-entry 0.42s cubic-bezier(0.18, 0.89, 0.32, 1.28) forwards;'), 'FAIL: .line.scroll-spring-active must not include forwards');
-console.log('[PASS] Phase 6 Pure Block Flow Lyrics Dock, Z-Index Layering & Keyframe Cleanliness CSS rules verified');
+console.log('[PASS] Phase 6 Pure Block Flow Lyrics Dock & Z-Index Layering CSS rules verified');
 
 // --- 3. UI Controller Methods in Node simulation ---
 // Create minimal fake DOM

@@ -19,6 +19,7 @@ function readAppSource() {
     'ipc.js',
     'settings-store.js',
     'ui-motion.js',
+    'lyric-spring-engine.js',
     'customization-bridge.js',
     'legacy-app.js',
   ];

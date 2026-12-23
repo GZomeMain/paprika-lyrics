@@ -507,97 +507,13 @@
     }
 
     /**
-     * Kinetic Syllable Active Hook:
-     * Handles uniform proportional kinetic expansion for sustained notes (>=400ms)
-     * and smooth left-to-right wave progression across syllables in multi-syllable words,
-     * composing seamlessly with child syllable letter variants without clobbering them,
-     * and settling cleanly back to baseline via settleSyllable().
+     * Legacy hook retained only for optional sustained-note acoustic ripple emission.
+     * Syllable lift/scale transforms are owned exclusively by `lyric-spring-engine.js`
+     * with `transform-origin: bottom center` and zero sine oscillation or `.syllable-pop` keyframes.
      */
-    onSyllableActive(sylDom, duration, ms, lDom) {
+    onSyllableActive(sylDom, duration) {
       if (!sylDom || !sylDom.element) return;
-      const el = sylDom.element;
       const dur = duration || sylDom.durationMs || 250;
-
-      // Check if this syllable is part of a multi-syllable word group
-      const wordEl = el.parentElement;
-      const isMultiSyllableWord = wordEl && wordEl.classList &&
-        (typeof wordEl.classList.contains === 'function' && wordEl.classList.contains('word-group')) &&
-        wordEl.children && wordEl.children.length > 1;
-
-      if (isMultiSyllableWord) {
-        // Multi-syllable word: glide smoothly left-to-right across syllables
-        if (el.style) el.style.transformOrigin = 'left center';
-        if (el.classList && typeof el.classList.add === 'function') {
-          el.classList.add('word-syllable-flow', 'is-active-syl');
-        }
-        // Smoothly transition prior sibling syllables in this word back to baseline
-        const siblings = wordEl.children;
-        for (let s = 0; s < siblings.length; s++) {
-          if (siblings[s] !== el && siblings[s].classList && typeof siblings[s].classList.remove === 'function') {
-            siblings[s].classList.remove('is-active-syl');
-          }
-        }
-      }
-
-      const animStyle = this.options.mainAnimationStyle || 'apple_flow';
-      const motionMult = Number.isFinite(this.options.wordMotionIntensity) ? this.options.wordMotionIntensity : 1.0;
-
-      // 1. Kinetic Expansion for sustained/held notes (>=400ms)
-      if (dur >= 400 && this.options.syllableStretchEnabled && animStyle !== 'minimal_fade' && motionMult > 0 && typeof ms === 'number') {
-        const sStart = sylDom.startTimeMs || 0;
-        const sEnd = sylDom.endTimeMs || (sStart + dur);
-        const progress = clamp((ms - sStart) / Math.max(1, sEnd - sStart), 0, 1);
-
-        if (progress < 1.0) {
-          if (sylDom._settleTimer) {
-            clearTimeout(sylDom._settleTimer);
-            sylDom._settleTimer = null;
-          }
-          sylDom._isStretching = true;
-
-          // Restrained, proportional expansion based on note sustain length (>=400ms).
-          // Starts smoothly from 1.000 (zero 1-frame snap) and eases down to the
-          // settled .passed scale (1.020) by progress = 1.0 so there is only one
-          // cohesive fluid motion and no excessive zoom overlapping neighbours.
-          const styleScale = animStyle === 'kinetic_bounce' ? 1.25 : (animStyle === 'silk_glide' ? 0.80 : 1.0);
-          const peakBonus = clamp((0.045 + ((dur - 400) / 1600) * 0.035) * styleScale * motionMult, 0.02, 0.11);
-
-          // Unhurried vocal attack S-curve from 1.000
-          const attackDuration = Math.min(340, Math.max(180, dur * 0.35));
-          const attackProgress = clamp((ms - sStart) / attackDuration, 0, 1);
-          const attack = attackProgress * attackProgress * (3 - 2 * attackProgress);
-
-          // Gentle natural harmonic breath during sustain
-          const breath = 0.98 + 0.02 * Math.sin(progress * Math.PI * 2);
-
-          // Smooth ease toward settled .passed baseline in the final 28%
-          const passedScale = 1.020;
-          const peakScale = 1.0 + peakBonus * breath;
-          const releaseProgress = progress > 0.72 ? clamp((progress - 0.72) / 0.28, 0, 1) : 0.0;
-          const releaseEase = releaseProgress * releaseProgress * (3 - 2 * releaseProgress);
-
-          const risenScale = 1.0 + (peakScale - 1.0) * attack;
-          const currentScale = risenScale + (passedScale - risenScale) * releaseEase;
-
-          // UNIFORM proportional scale along one continuous curve
-          if (el.style) {
-            el.style.transformOrigin = isMultiSyllableWord ? 'left center' : 'center bottom';
-            el.style.transition = 'none'; // frame-exact tracking along the continuous curve
-            const scaleVal = currentScale.toFixed(4);
-            el.style.transform = `scale3d(${scaleVal}, ${scaleVal}, 1)`;
-            if (typeof el.style.setProperty === 'function') {
-              el.style.setProperty('--syllable-stretch', scaleVal);
-            }
-          }
-        } else {
-          // Reached end of note: settle smoothly
-          this.settleSyllable(sylDom, lDom);
-        }
-      } else if ((dur < 400 || !this.options.syllableStretchEnabled) && sylDom._isStretching) {
-        this.settleSyllable(sylDom, lDom);
-      }
-
-      // 1.5 Optional throttled acoustic ripple on sustained notes (>=400ms) when particleType === 'ripples'
       if (dur >= 400 && !sylDom._rippleEmitted && typeof window !== 'undefined' &&
           window.customizationModules && window.customizationModules.visuals &&
           window.customizationModules.visuals.options.particleType === 'ripples' &&
@@ -605,120 +521,15 @@
         sylDom._rippleEmitted = true;
         window.customizationModules.visuals.emitSustainedNoteRipple(null, null, dur);
       }
-
-      // 2. Singing Impact Pop (Subtle optical swell, kept low profile for standalone syllables)
-      if (this.options.syllablePopEnabled && animStyle !== 'minimal_fade' && animStyle !== 'silk_glide' && motionMult > 0 && !sylDom._popped && !isMultiSyllableWord) {
-        if (sylDom._popTimer) {
-          clearTimeout(sylDom._popTimer);
-          sylDom._popTimer = null;
-        }
-        sylDom._popped = true;
-        if (el.classList && typeof el.classList.add === 'function') {
-          el.classList.add('syllable-pop');
-          sylDom._popTimer = setTimeout(() => {
-            sylDom._popTimer = null;
-            if (el.classList && typeof el.classList.remove === 'function') {
-              el.classList.remove('syllable-pop');
-            }
-            sylDom._popped = false;
-          }, 460);
-        }
-      }
     }
 
     /**
-     * Smoothly settles a syllable back to baseline via critically damped spring ease.
+     * Clears transient ripple state. Spring settle back to rest is owned by
+     * `lyric-spring-engine.js` (continuous velocity handoff, never abrupt transform wipe).
      */
-    settleSyllable(sylDom, lDom) {
-      if (!sylDom || !sylDom.element) return;
-      const el = sylDom.element;
+    settleSyllable(sylDom) {
+      if (!sylDom) return;
       sylDom._rippleEmitted = false;
-
-      if (sylDom._settleTimer) {
-        clearTimeout(sylDom._settleTimer);
-        sylDom._settleTimer = null;
-      }
-      if (sylDom._popTimer) {
-        clearTimeout(sylDom._popTimer);
-        sylDom._popTimer = null;
-      }
-      sylDom._popped = false;
-
-      if (el.classList && typeof el.classList.remove === 'function') {
-        el.classList.remove('is-active-syl', 'syllable-pop');
-      }
-
-      if (!sylDom._isStretching) return;
-      sylDom._isStretching = false;
-
-      if (el.style) {
-        const settleMs = Math.max(150, Number(this.options.syllableSettleMs) || 520);
-        el.style.transition = `transform ${settleMs}ms cubic-bezier(0.32, 0.72, 0.36, 1)`;
-        el.style.transform = '';
-        if (typeof el.style.removeProperty === 'function') {
-          el.style.removeProperty('--syllable-stretch');
-        }
-        sylDom._settleTimer = setTimeout(() => {
-          sylDom._settleTimer = null;
-          if (el && el.style) {
-            el.style.transition = '';
-          }
-        }, settleMs + 20);
-      }
-    }
-
-    _applyScrollSpring(el, className, scaleVal, durationMs, delayMs = 0) {
-      if (!el || !el.classList || typeof el.classList.add !== 'function') return;
-      if (el._scrollCascadeTimer) {
-        clearTimeout(el._scrollCascadeTimer);
-        el._scrollCascadeTimer = null;
-      }
-      el.classList.remove('scroll-spring-active', 'scroll-spring-near');
-      if (el.style) {
-        if (typeof el.style.setProperty === 'function') {
-          el.style.setProperty('--scroll-cascade-scale', String(scaleVal));
-        }
-        el.style.animationDelay = delayMs > 0 ? `${delayMs}ms` : '';
-      }
-      el.classList.add(className);
-      el._scrollCascadeTimer = setTimeout(() => {
-        el._scrollCascadeTimer = null;
-        if (el && el.classList && typeof el.classList.remove === 'function') {
-          el.classList.remove(className);
-        }
-        if (el && el.style) {
-          el.style.animationDelay = '';
-        }
-      }, durationMs + delayMs + 30);
-    }
-
-    /**
-     * Applies fancy spring scroll animation with cascading inertia and staggered
-     * timing across the active line and all visible bottom lines.
-     */
-    triggerScrollCascade(activeIdx, lyricDom) {
-      if (!lyricDom || lyricDom.length === 0 || typeof activeIdx !== 'number' || activeIdx < 0) return;
-      if (this.options.scrollInertiaMode === 'off') return;
-
-      const mode = this.options.scrollInertiaMode || 'springy';
-      const intensity = mode === 'subtle' ? 0.40 : (mode === 'smooth' ? 0.72 : 1.15);
-      const staggerMs = mode === 'subtle' ? 20 : (mode === 'smooth' ? 30 : 40);
-      const maxFollowing = mode === 'subtle' ? 4 : (mode === 'smooth' ? 6 : 8);
-
-      // Active line: immediate weighted rise with elastic overshoot
-      const activeLine = lyricDom[activeIdx];
-      if (activeLine && activeLine.element) {
-        this._applyScrollSpring(activeLine.element, 'scroll-spring-active', intensity, 620, 0);
-      }
-
-      // Cascading staggered inertia wave across all visible bottom lines
-      for (let offset = 1; offset <= maxFollowing; offset++) {
-        const nextLine = lyricDom[activeIdx + offset];
-        if (!nextLine || !nextLine.element) break;
-        const falloff = Math.max(0.20, 1 - offset * 0.11);
-        const delayMs = offset * staggerMs;
-        this._applyScrollSpring(nextLine.element, 'scroll-spring-near', intensity * falloff, 580, delayMs);
-      }
     }
 
     /**
@@ -772,8 +583,7 @@
         : (typeof activeIndices === 'number' && activeIndices >= 0 ? [activeIndices] : []);
 
       const opts = this.options;
-      const hasGlow = opts.activeGlow > 0.05;
-      const activeTransform = `scale(calc(${opts.activeScale} * var(--cust-beat-scale, 1))) translate(${opts.activeOffsetX}px, ${opts.activeOffsetY}px) perspective(800px) rotateX(var(--cust-beat-tilt-x, 0deg)) rotateY(var(--cust-beat-tilt-y, 0deg))`;
+      const activeTransform = `scale(${opts.activeScale}) translate(${opts.activeOffsetX}px, ${opts.activeOffsetY}px)`;
       const dofSig = this._dofStyleSig || '';
 
       for (let i = 0; i < lyricDom.length; i++) {
@@ -820,10 +630,6 @@
         if (wasActive && tier !== 'active') {
           el.style.webkitTextStroke = '';
           el.style.textShadow = '';
-          el.style.fontVariationSettings = '';
-          el.style.fontWeight = lDom.isChorus ? String(opts.chorusWeight) : '';
-        } else if (tier !== 'active') {
-          el.style.fontWeight = lDom.isChorus ? String(opts.chorusWeight) : '';
         }
 
         if (tier === 'idle') {
@@ -833,7 +639,7 @@
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.idleOpacity);
         } else if (tier === 'active') {
           // Active glow renders via CSS text-shadow (--cust-lyrics-active-glow) in one pass;
-          // avoid per-frame drop-shadow filter repaints on active line shifts.
+          // avoid per-frame drop-shadow filter repaints or fontWeight/wdth reflows.
           el.style.filter = 'none';
           el.style.opacity = '1';
           el.style.transform = activeTransform;
@@ -847,13 +653,6 @@
             el.style.textShadow = opts.textShadow;
           } else if (wasActive) {
             el.style.textShadow = '';
-          }
-          if (opts.activeWeight) {
-            el.style.fontWeight = String(opts.activeWeight);
-          }
-          // Variable font settings
-          if (opts.variableFontWeightActive && opts.variableFontWidthActive) {
-            el.style.fontVariationSettings = `'wght' ${opts.variableFontWeightActive}, 'wdth' ${opts.variableFontWidthActive}`;
           }
         } else if (tier === 'near') {
           el.style.filter = opts.nearBlur > 0 ? `blur(${opts.nearBlur}px)` : 'none';
@@ -907,7 +706,7 @@
         responseAction: 'all', // 'all' | 'scale' | 'tilt' | 'glow' | 'chromatic'
 
         targetAlbumArt: true,
-        targetLyricsActive: true,
+        targetLyricsActive: false,
         targetLyricsContainer: false,
         targetControls: true,
         targetAmbientBloom: true,
@@ -1350,12 +1149,12 @@
                   el.style.setProperty('--cust-beat-scale', nextScale);
                   target._lastBeatScale = nextScale;
                 }
-                const nextTiltX = (hasTilt && Math.abs(target.tiltDispY) > 0.02) ? `${(-target.tiltDispY).toFixed(2)}deg` : '0deg';
+                const nextTiltX = '0deg';
                 if (target._lastTiltX !== nextTiltX) {
                   el.style.setProperty('--cust-beat-tilt-x', nextTiltX);
                   target._lastTiltX = nextTiltX;
                 }
-                const nextTiltY = (hasTilt && Math.abs(target.tiltDispX) > 0.02) ? `${target.tiltDispX.toFixed(2)}deg` : '0deg';
+                const nextTiltY = '0deg';
                 if (target._lastTiltY !== nextTiltY) {
                   el.style.setProperty('--cust-beat-tilt-y', nextTiltY);
                   target._lastTiltY = nextTiltY;

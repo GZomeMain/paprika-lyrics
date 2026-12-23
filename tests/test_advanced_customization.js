@@ -482,7 +482,7 @@ assert.strictEqual(mockLines[5].element.getAttribute('data-tier'), 'adlib');
 assert.strictEqual(mockLines[7].element.getAttribute('data-tier'), 'chorus');
 pass('DynamicTypographyModule decorates main, active, secondary, ad-lib, and chorus tiers');
 
-// 4.4 Kinetic Syllable Stretch & Pop
+// 4.4 Unified Spring Engine Ownership & Zero-Wobble Verification
 const mockSyllableDom = {
   element: {
     style: {
@@ -509,88 +509,21 @@ const mockSyllableDom = {
 typography.options.syllableStretchEnabled = true;
 typography.options.syllablePopEnabled = true;
 
-// Trigger syllable active at midpoint on sustained note (>=450ms)
+// onSyllableActive must NOT apply .syllable-pop, inline scale3d, or transformOrigin mutations
 typography.onSyllableActive(mockSyllableDom, 1200, 1600);
-assert(mockSyllableDom.element.style.transform.includes('scale3d'), 'Sustained vowel stretch must use zero-reflow GPU scale3d transform');
-assert(!mockSyllableDom.element.style.transform.includes('translateY'), 'Strong wobbly vertical vibrato animation must be completely removed');
-
-// Verify uniform proportional scaling (equal X and Y scale factors)
-const tfMatch = mockSyllableDom.element.style.transform.match(/scale3d\(([^,]+),\s*([^,]+)/);
-assert(tfMatch && tfMatch[1] === tfMatch[2], `Kinetic expansion must be uniform proportional scale (equal X and Y scale: ${mockSyllableDom.element.style.transform})`);
-
-assert.strictEqual(mockSyllableDom.element.style.letterSpacing, '', 'Syllable stretch must NOT modify letterSpacing (zero text-reflow guarantee)');
-assert(mockSyllableDom.element.style['--syllable-stretch'], 'Syllable stretch CSS token set');
-assert(mockSyllableDom.element.classList.contains('syllable-pop'), 'Syllable pop impulse class applied on vocal impact');
-
-// Test standard syllables (<400ms): kinetic expansion does NOT trigger, preserving rich built-in letter variants
-const mockQuickSyllable = {
-  element: {
-    style: {
-      setProperty(k, v) { this[k] = v; },
-      removeProperty(k) { delete this[k]; },
-      set transform(v) { this._tf = v; },
-      get transform() { return this._tf || ''; }
-    },
-    classList: { add() {}, remove() {}, contains() { return false; } }
-  },
-  baseEl: { style: { transform: 'translateY(-3px)' } }, // Child hop variant
-  startTimeMs: 100,
-  endTimeMs: 380,
-  durationMs: 280,
-  state: 'idle'
-};
-typography.onSyllableActive(mockQuickSyllable, 280, 200);
-assert.strictEqual(mockQuickSyllable.element.style.transform, '', 'Standard syllables (<400ms, e.g. 280ms) must leave element transform unforced for built-in letter variants');
-assert.strictEqual(mockQuickSyllable.baseEl.style.transform, 'translateY(-3px)', 'Child letter variants must be preserved without clobbering');
-
-// Test 400ms threshold: note with dur=400ms starts smoothly from 1.00 (no snap) and peaks gently (1.04x - 1.10x)
-const mock400Syllable = {
-  element: {
-    style: {
-      setProperty(k, v) { this[k] = v; },
-      removeProperty(k) { delete this[k]; },
-      set transform(v) { this._tf = v; },
-      get transform() { return this._tf || ''; }
-    },
-    classList: { add() {}, remove() {}, contains() { return false; } }
-  },
-  baseEl: { style: { transform: '' } },
-  startTimeMs: 1000,
-  endTimeMs: 1400,
-  durationMs: 400,
-  state: 'idle'
-};
-typography.onSyllableActive(mock400Syllable, 400, 1000);
-const matchStart = mock400Syllable.element.style.transform.match(/scale3d\(([^,]+)/);
-assert(matchStart && parseFloat(matchStart[1]) <= 1.005, `Note onset must start smoothly from ~1.00 without snapping (got ${matchStart && matchStart[1]})`);
-
-typography.onSyllableActive(mock400Syllable, 400, 1200);
-assert(mock400Syllable.element.style.transform.includes('scale3d'), '400ms sustained note must trigger kinetic expansion');
-const match400 = mock400Syllable.element.style.transform.match(/scale3d\(([^,]+)/);
-const scale400 = match400 ? parseFloat(match400[1]) : 0;
-assert(scale400 >= 1.04 && scale400 <= 1.10, `400ms note expansion must be smooth and restrained (1.04x - 1.10x, got ${scale400})`);
-typography.settleSyllable(mock400Syllable);
-
-// Test settle on note end
+assert(!mockSyllableDom.element.classList.contains('syllable-pop'), 'Legacy .syllable-pop class must NOT be applied');
+assert.strictEqual(mockSyllableDom.element.style.transform, '', 'onSyllableActive must NOT write competing inline transform');
+assert.strictEqual(mockSyllableDom.element.style.letterSpacing, '', 'onSyllableActive must NOT modify letterSpacing');
 typography.settleSyllable(mockSyllableDom);
-assert.strictEqual(mockSyllableDom.element.style.transform, '', 'Syllable transform cleanly resets to baseline on settle');
-pass('Uniform proportional kinetic expansion (>=400ms impactful sustained notes, zero reflow, composing with child variants) and settle verified');
+assert.strictEqual(mockSyllableDom.element.style.transform, '', 'Syllable transform stays clean on settle');
+pass('DynamicTypographyModule delegates syllable motion to unified spring engine (no .syllable-pop, no scale3d, no reflow)');
 
-// 4.5 Cascading Scroll Inertia Animation & Zero Synchronous Reflow
-assert(typeof typography.triggerScrollCascade === 'function', 'DynamicTypographyModule must provide triggerScrollCascade');
-typography.triggerScrollCascade(2, mockLines);
-assert(mockLines[2].element.classList.contains('scroll-spring-active'), 'Active line must receive scroll-spring-active class');
-assert(mockLines[3].element.classList.contains('scroll-spring-near'), 'Line +1 must receive scroll-spring-near class');
-assert(mockLines[4].element.classList.contains('scroll-spring-near'), 'Line +2 must receive scroll-spring-near class');
-const scale0 = parseFloat(mockLines[2].element.style.getPropertyValue('--scroll-cascade-scale'));
-const scale1 = parseFloat(mockLines[3].element.style.getPropertyValue('--scroll-cascade-scale'));
-const scale2 = parseFloat(mockLines[4].element.style.getPropertyValue('--scroll-cascade-scale'));
-assert(scale0 > scale1 && scale1 > scale2, 'Cascade scale must progressively taper down bottom lines');
-assert(mockLines[3].element.style.animationDelay && mockLines[4].element.style.animationDelay, 'Bottom lines must receive staggered animationDelay');
-
+// 4.5 Zero CSS Scroll Cascade & Zero Synchronous Reflow
+assert.strictEqual(typeof typography.triggerScrollCascade, 'undefined', 'triggerScrollCascade CSS keyframe firing must be removed');
 const modulesSource = fs.readFileSync(path.join(__dirname, '../ui/customization_modules.js'), 'utf8');
-assert(!modulesSource.includes('offsetWidth'), 'triggerScrollCascade and extension reflow must eliminate all synchronous layout thrashing');
-pass('Fancy spring scroll animation with cascading inertia & zero synchronous reflow verified');
+assert(!modulesSource.includes('offsetWidth'), 'Customization modules must eliminate all synchronous layout thrashing');
+assert(!modulesSource.includes('fontVariationSettings'), 'applyDepthOfField must NOT mutate fontVariationSettings (prevents reflow)');
+pass('CSS scroll cascade removed and zero synchronous layout thrashing verified');
 
 // 4.6 Small Window / PiP Line Fitting & Wrap Containment Verification
 const appJsSource = require('./_helpers/app_source').readAppSource();
@@ -745,24 +678,23 @@ assert(custCssContent.includes('[data-lyrics-dock="right"] .intro-dots'), 'CSS m
 assert(custCssContent.includes('[data-lyrics-dock="left"] .intro-dots'), 'CSS must define left dock for intro-dots');
 pass('Countdown chip (.gap-indicator) and .intro-dots dynamic alignment across center/right/left verified');
 
-// 7.4 Phase 5: Line Containment, Cascading Spring Keyframes & Subordinate Scales
+// 7.4 Phase 5: Line Containment, Removed Scroll Keyframes & Subordinate Scales
 assert(custCssContent.includes('overflow-wrap: break-word'), 'CSS must enforce overflow-wrap: break-word on .line for containment');
-assert(custCssContent.includes('.line.scroll-spring-active'), 'CSS must define .line.scroll-spring-active');
-assert(custCssContent.includes('.line.scroll-spring-near'), 'CSS must define .line.scroll-spring-near');
-assert(custCssContent.includes('@keyframes line-spring-entry'), 'CSS must define @keyframes line-spring-entry');
-assert(custCssContent.includes('@keyframes line-spring-near-entry'), 'CSS must define @keyframes line-spring-near-entry');
+assert(!custCssContent.includes('.line.scroll-spring-active'), 'CSS must NOT define .line.scroll-spring-active');
+assert(!custCssContent.includes('.line.scroll-spring-near'), 'CSS must NOT define .line.scroll-spring-near');
+assert(!custCssContent.includes('@keyframes line-spring-entry'), 'CSS must NOT define @keyframes line-spring-entry');
+assert(!custCssContent.includes('@keyframes line-spring-near-entry'), 'CSS must NOT define @keyframes line-spring-near-entry');
 assert(custCssContent.includes('--cust-lyrics-secondary-scale'), 'CSS must reference --cust-lyrics-secondary-scale');
 assert(custCssContent.includes('--cust-lyrics-adlib-scale'), 'CSS must reference --cust-lyrics-adlib-scale');
-pass('Phase 5 line containment, spring entry keyframes, and subordinate scale CSS rules verified');
+pass('Phase 5 line containment, removed CSS scroll keyframes, and subordinate scale CSS rules verified');
 
-// 7.5 Phase 6: Pure Block Flow, Z-Index Layering & Clean Scroll Keyframes
+// 7.5 Phase 6: Pure Block Flow, Z-Index Layering & Clean Scroll
 assert(!custCssContent.includes('#lyrics-container {\n  display: flex'), 'lyrics-container must NEVER have display: flex (breaks native auto-scroll)');
 assert(!custCssContent.includes('#lyrics-container {\r\n  display: flex'), 'lyrics-container must NEVER have display: flex (breaks native auto-scroll)');
 assert(custCssContent.includes('z-index: 10 !important;'), 'lyrics-container must have z-index: 10 !important');
 assert(custCssContent.includes('z-index: 2 !important;'), 'fx-canvas must have z-index: 2 !important');
 assert(custCssContent.includes('.line {\n  position: relative;\n  z-index: 5;') || custCssContent.includes('.line {\r\n  position: relative;\r\n  z-index: 5;'), '.line must have z-index: 5');
-assert(!custCssContent.includes('.line.scroll-spring-active {\n  animation: line-spring-entry 0.45s cubic-bezier(0.18, 0.89, 0.32, 1.28) forwards;'), 'scroll-spring-active must NOT use forwards');
-pass('Phase 6 pure block flow (zero flex scroll lock), strict z-index layering, and clean scroll keyframes verified');
+pass('Phase 6 pure block flow (zero flex scroll lock) and strict z-index layering verified');
 
 
 // =============================================================================

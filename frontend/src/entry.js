@@ -10,6 +10,12 @@ import { ipc, HOST_IPC_ENTRYPOINTS, verifyInboundContracts } from './ipc.js';
 import { SettingsStore, UNIFIED_SCHEMA_VERSION } from './settings-store.js';
 import { UIMotion } from './ui-motion.js';
 import { customizationContract } from './customization-bridge.js';
+import {
+  createLyricSpringEngine,
+  resolveScrollPreset,
+  resolveSyllablePreset,
+  computeSyllableTarget,
+} from './lyric-spring-engine.js';
 
 if (typeof window !== 'undefined') {
   window.__paprikaModules = {
@@ -19,6 +25,10 @@ if (typeof window !== 'undefined') {
     SettingsStore,
     UNIFIED_SCHEMA_VERSION,
     customizationContract,
+    createLyricSpringEngine,
+    resolveScrollPreset,
+    resolveSyllablePreset,
+    computeSyllableTarget,
   };
   if (!window.UIMotion) {
     window.UIMotion = UIMotion;

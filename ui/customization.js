@@ -860,7 +860,7 @@
       });
       this.registerProperty('reactive', 'target_lyrics_active', {
         type: 'boolean',
-        default: true,
+        default: false,
         cssVar: '--cust-reactive-target-lyrics',
         label: 'Pulse Active Lyric',
         tags: ['targets']
@@ -2741,7 +2741,7 @@
     if (chkArt) chkArt.checked = engine.get('reactive.target_album_art') !== false;
 
     const chkLyrics = document.getElementById('cust-target-lyrics');
-    if (chkLyrics) chkLyrics.checked = engine.get('reactive.target_lyrics_active') !== false;
+    if (chkLyrics) chkLyrics.checked = Boolean(engine.get('reactive.target_lyrics_active'));
 
     const chkControls = document.getElementById('cust-target-controls');
     if (chkControls) chkControls.checked = Boolean(engine.get('reactive.target_controls'));

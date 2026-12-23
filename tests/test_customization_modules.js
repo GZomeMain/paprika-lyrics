@@ -106,7 +106,10 @@ assert.strictEqual(lines[4].dofTier, 'mid', 'Line 4 must be tier "mid"');
 assert(lines[2].element.classList.contains('is-active'), 'Line 2 must have "is-active" class');
 assert(!lines[1].element.classList.contains('is-active'), 'Line 1 must not have "is-active" class');
 assert(lines[2].element.style.transform.includes('scale('), 'Active line must have scale transform');
-assert(lines[2].element.style.transform.includes('--cust-beat-scale'), 'Active line transform must compose --cust-beat-scale');
+assert(!lines[2].element.style.transform.includes('rotateX'), 'Active line transform must NOT include rotateX wobble');
+assert(!lines[2].element.style.transform.includes('rotateY'), 'Active line transform must NOT include rotateY wobble');
+assert(!lines[2].element.style.transform.includes('--cust-beat-scale'), 'Active line transform must NOT fight beat-scale');
+assert.strictEqual(lines[2].element.style.fontWeight, '', 'Active line DoF must NOT mutate fontWeight (prevents layout reflow)');
 assert.strictEqual(lines[2].element.style.opacity, '1', 'Active line must have opacity 1');
 
 // Task 1: Schema cleanup (no duplicate camelCase keys) & camelCase lookup compat + unified CSS vars
@@ -303,44 +306,18 @@ try {
   };
   const reflowLines = [prevLineObj, activeReflowLineObj, nextLineObj];
 
-  // 1) Settle preserves display/transformOrigin and tracks _settleTimer
+  // 1) onSyllableActive / settleSyllable no longer allocate timers, flip display, or mutate transformOrigin
   typo.options.alignment = 'left';
   typo.onSyllableActive(syl1Dom, 1200, 1600, activeReflowLineObj);
-
   typo.settleSyllable(syl1Dom, activeReflowLineObj);
-  assert(syl1Dom._settleTimer !== null && syl1Dom._settleTimer !== undefined, '_settleTimer must be tracked on sylDom');
-  const firstSettleTimerId = syl1Dom._settleTimer;
-
-  // Flush settle timer and verify transformOrigin & display are NOT cleared mid-lifecycle
-  activeTimers.get(firstSettleTimerId).fn();
-  assert.strictEqual(syl1El.style.transformOrigin, 'left center', 'settleSyllable timer must NOT clear transformOrigin');
+  assert.strictEqual(syl1Dom._settleTimer, undefined, 'settleSyllable must NOT allocate _settleTimer');
+  assert.strictEqual(syl1Dom._popTimer, undefined, 'onSyllableActive must NOT allocate _popTimer');
+  assert.strictEqual(syl1El.style.transformOrigin, '', 'onSyllableActive must NOT mutate transformOrigin');
   assert.strictEqual(syl1El.style.display, '', 'onSyllableActive/settleSyllable must not flip inline display');
 
-  // 2) Rapid re-entry cancels previous _settleTimer so stale callback never clears transition
-  typo.onSyllableActive(syl1Dom, 1200, 1500, activeReflowLineObj);
-  typo.settleSyllable(syl1Dom, activeReflowLineObj);
-  const pendingSettleId = syl1Dom._settleTimer;
-  assert(pendingSettleId !== null);
-  typo.onSyllableActive(syl1Dom, 1200, 1550, activeReflowLineObj);
-  assert(clearedTimerIds.includes(pendingSettleId), 'Re-entering onSyllableActive must clear pending _settleTimer');
-  assert.strictEqual(syl1Dom._settleTimer, null, '_settleTimer reference must be cleared on re-entry');
-
-  // 3) _popTimer cancellation on rapid re-entry/settle
-  const popSylEl = createMockElem(['syllable', 'future']);
-  const popSylDom = { element: popSylEl, startTimeMs: 0, endTimeMs: 250, durationMs: 250, state: 'idle' };
-  typo.onSyllableActive(popSylDom, 250, 50);
-  const firstPopTimer = popSylDom._popTimer;
-  assert(firstPopTimer !== null && firstPopTimer !== undefined, '_popTimer must be tracked on sylDom');
-  typo.settleSyllable(popSylDom);
-  assert(clearedTimerIds.includes(firstPopTimer), 'settleSyllable must clear pending _popTimer');
-  assert.strictEqual(popSylDom._popTimer, null);
-
-  // 4) triggerScrollCascade cancels prior _scrollCascadeTimer on rapid line changes
-  typo.triggerScrollCascade(1, reflowLines);
-  const firstCascadeTimer = activeReflowLineEl._scrollCascadeTimer;
-  assert(firstCascadeTimer !== null && firstCascadeTimer !== undefined, '_scrollCascadeTimer must be tracked on line element');
-  typo.triggerScrollCascade(1, reflowLines);
-  assert(clearedTimerIds.includes(firstCascadeTimer), 'triggerScrollCascade must cancel existing _scrollCascadeTimer before re-applying');
+  // 2) triggerScrollCascade is removed so CSS keyframes never fight updateSpringScroll
+  assert.strictEqual(typeof typo.triggerScrollCascade, 'undefined', 'triggerScrollCascade must be removed');
+  assert.strictEqual(activeReflowLineEl._scrollCascadeTimer, undefined, 'No _scrollCascadeTimer may be created');
 } finally {
   global.setTimeout = origSetTimeout;
   global.clearTimeout = origClearTimeout;
@@ -400,18 +377,20 @@ reactive.triggerBeat(1.0, false);
 const regularVel = artTarget.scaleVel;
 assert(dropVel > regularVel, 'Drop downbeats must have higher transient velocity than regular beats');
 
-// Task 3: Transform/filter non-collision on lyrics-active via --cust-beat-scale / --cust-beat-tilt-x / --cust-beat-tilt-y
+// Task 3: lyrics-active defaults to disabled so AudioReactiveSyncModule never fights .line DoF transition
+assert.strictEqual(reactive.options.targetLyricsActive, false, 'targetLyricsActive must default to false');
 const activeLineObj = createMockLine(10);
 typo.applyDepthOfField([activeLineObj], [0]);
 const expectedDofTransform = activeLineObj.element.style.transform;
 const expectedDofFilter = activeLineObj.element.style.filter;
+reactive.options.targetLyricsActive = true;
 reactive.setActiveLyricElement(activeLineObj.element);
 reactive.triggerBeat(1.2, true);
 reactive.update(16.6);
 assert.strictEqual(activeLineObj.element.style.transform, expectedDofTransform, 'AudioReactiveSyncModule.update must NOT overwrite el.style.transform on lyrics-active');
 assert.strictEqual(activeLineObj.element.style.filter, expectedDofFilter, 'AudioReactiveSyncModule.update must NOT overwrite el.style.filter on lyrics-active');
 const beatScaleMid = parseFloat(activeLineObj.element.style.getPropertyValue('--cust-beat-scale'));
-assert(beatScaleMid > 1.0, `Expected --cust-beat-scale > 1.0 on beat pulse, got ${beatScaleMid}`);
+assert(beatScaleMid > 1.0, `Expected --cust-beat-scale > 1.0 on opt-in beat pulse, got ${beatScaleMid}`);
 assert.strictEqual(activeLineObj.element.style.getPropertyValue('--cust-beat-tilt-x'), '0deg');
 assert.strictEqual(activeLineObj.element.style.getPropertyValue('--cust-beat-tilt-y'), '0deg');
 

@@ -168,14 +168,17 @@ function fadeInView() {
 let currentScrollY = 0;
 let targetScrollY = 0;
 let scrollVelocity = 0;
-const SPRING_K = 145; // Stiffness
-const SPRING_D = 23;  // Damping
+const SPRING_K = 190; // Stiffness (springy default, zeta ~0.90)
+const SPRING_D = 24.8; // Damping
 const SPRING_M = 1.0; // Mass
+const lyricSpringEngine = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.createLyricSpringEngine === 'function')
+  ? window.__paprikaModules.createLyricSpringEngine()
+  : null;
 
 let activeLineIdx = -1;
 let activeScrollLineIdx = -1;
 let lastActiveSig = "";
-let lastPartingLine = -1; // line currently carrying has-growing (so it clears when active moves on)
 let lastWrittenScrollTop = -1;
 let lastWrittenScrollLeft = -1;
 let cachedIntroDotsEl = null;
@@ -1924,6 +1927,10 @@ function syncSettingsPanel() {
 let reducedMotion = false;
 
 function clearSwayTransforms() {
+  if (lyricSpringEngine) {
+    lyricSpringEngine.clearAll();
+    return;
+  }
   for (let i = 0; i < lyricDom.length; i++) {
     const lDom = lyricDom[i];
     if (!lDom) continue;
@@ -1931,11 +1938,8 @@ function clearSwayTransforms() {
       const wDom = lDom.words[w];
       for (let s = 0; s < wDom.syllables.length; s++) {
         const sDom = wDom.syllables[s];
-        if (sDom.baseEl) sDom.baseEl.style.transform = '';
-        if (sDom.highlightEl) sDom.highlightEl.style.transform = '';
-        for (let c = 0; c < sDom.baseChars.length; c++) {
-          if (sDom.baseChars[c]) sDom.baseChars[c].style.transform = '';
-          if (sDom.highlightChars[c]) sDom.highlightChars[c].style.transform = '';
+        if (sDom && sDom.element && sDom.element.style) {
+          sDom.element.style.transform = '';
         }
       }
     }
@@ -9790,41 +9794,39 @@ function updateSpringScroll(deltaMs) {
 
   let k = SPRING_K;
   let d = SPRING_D;
-  let inertiaScale = 0;
-  let inertiaMax = 0;
-  if (inertiaMode === 'springy') {
-    k = 175; d = 17.5; inertiaScale = 0.032; inertiaMax = 14.0;
+  if (typeof window !== 'undefined' && window.__paprikaModules &&
+      typeof window.__paprikaModules.resolveScrollPreset === 'function') {
+    const scrollPreset = window.__paprikaModules.resolveScrollPreset(inertiaMode);
+    k = scrollPreset.k;
+    d = scrollPreset.c;
   } else if (inertiaMode === 'smooth') {
-    k = 95; d = 19.5; inertiaScale = 0.024; inertiaMax = 10.0;
+    k = 120; d = 21.91;
   } else if (inertiaMode === 'subtle') {
-    k = 135; d = 24.5; inertiaScale = 0.008; inertiaMax = 4.0;
-  } else {
-    // 'off': crisp, direct scroll with zero overshoot
-    k = 240; d = 31.0; inertiaScale = 0; inertiaMax = 0;
+    k = 160; d = 25.30;
+  } else if (inertiaMode === 'off') {
+    k = 360; d = 37.95;
   }
 
-  const dt = Math.min(deltaMs / 1000, 0.045);
-  const displacement = currentScrollY - targetScrollY;
-  const springForce = -k * displacement;
-  const dampingForce = -d * scrollVelocity;
-  const acceleration = (springForce + dampingForce) / SPRING_M;
+  const clampedMs = Math.max(0.1, Math.min(deltaMs, 45));
+  const steps = clampedMs > 16.67 ? Math.ceil(clampedMs / 16.67) : 1;
+  const dt = (clampedMs / 1000) / steps;
+  for (let i = 0; i < steps; i++) {
+    const displacement = currentScrollY - targetScrollY;
+    const springForce = -k * displacement;
+    const dampingForce = -d * scrollVelocity;
+    const acceleration = (springForce + dampingForce) / SPRING_M;
+    scrollVelocity += acceleration * dt;
+    currentScrollY += scrollVelocity * dt;
+  }
 
-  scrollVelocity += acceleration * dt;
-  currentScrollY += scrollVelocity * dt;
-
-  const settled = Math.abs(displacement) < 0.25 && Math.abs(scrollVelocity) < 0.4;
+  const finalDisplacement = currentScrollY - targetScrollY;
+  const settled = Math.abs(finalDisplacement) < 0.25 && Math.abs(scrollVelocity) < 0.4;
   if (settled) {
     currentScrollY = targetScrollY;
     scrollVelocity = 0;
   }
 
-  // Velocity-damped inertia offset for organic flowing physical momentum
-  let inertiaOffset = 0;
-  if (inertiaScale > 0) {
-    inertiaOffset = clamp(scrollVelocity * inertiaScale, -inertiaMax, inertiaMax);
-  }
-
-  const nextScroll = Math.max(0, currentScrollY + inertiaOffset);
+  const nextScroll = Math.max(0, currentScrollY);
   if (isVerticalCol) {
     if (Math.abs(nextScroll - lastWrittenScrollLeft) > 0.05) {
       container.scrollLeft = nextScroll;
@@ -9875,9 +9877,6 @@ function scrollToActiveCluster(indices) {
   const primaryIdx = indices[0];
   if (primaryIdx !== activeScrollLineIdx) {
     activeScrollLineIdx = primaryIdx;
-    if (window.customizationModules && window.customizationModules.typography && typeof window.customizationModules.typography.triggerScrollCascade === 'function') {
-      window.customizationModules.typography.triggerScrollCascade(primaryIdx, lyricDom);
-    }
   }
 
   wakeRenderLoop();
@@ -10047,6 +10046,7 @@ function tick() {
     }
 
     springSettled = updateSpringScroll(delta);
+    const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
     const beatEnvSettled = updateBeatEnvelope(delta);
     const beatSpringSettled = updateBeatSprings(delta);
     if (window.customizationModules && window.customizationModules.reactive) {
@@ -10060,7 +10060,7 @@ function tick() {
       || window.customizationModules.reactive._allSettled;
     const custArtwork = window.customizationModules && window.customizationModules.artwork;
     const artworkSettled = !custArtwork || (!custArtwork._homing && custArtwork.angularVel === 0);
-    springSettled = springSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
+    springSettled = springSettled && syllableSpringsSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
   } catch (err) {
     // One thrown frame used to kill the whole animation loop: the rAF chain was
     // never re-scheduled and renderLoopActive stayed true, so every later
@@ -10149,7 +10149,7 @@ window.showLoading = function(title, artist) {
 
   activeLineIdx = -1;
   lastActiveSig = "";
-  lastPartingLine = -1;
+  if (lyricSpringEngine) lyricSpringEngine.clearAll();
   lastRenderEnd = 0;
   lastWrittenScrollTop = -1;
   lastWrittenScrollLeft = -1;
@@ -10446,33 +10446,14 @@ function hydrateLine(lDom) {
   if (!lDom || lDom.hydrated) return;
   lDom.hydrated = true;
 
-  // One motion per WORD, chosen from the word's index in the line. Rotating per
-  // syllable instead meant a split word moved in two pieces — 'some' lifting
-  // while 'thing' hopped — which read as a joint flexing rather than as one
-  // word. The syllables still get their own parity, so the variants that work
-  // in particles (char waves, alternating leans) keep their half-beat offset.
   for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
     const wDom = lDom.words[wIdx];
-    let wordVariant = null;
     for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-      const sDom = wDom.syllables[sIdx];
-      hydrateSyllable(sDom);
-      // Chosen once per syllable per type, so the motion is stable for the
-      // whole line instead of flickering between variants frame to frame.
-      if (!sDom.variant) {
-        if (!wordVariant) wordVariant = pickVariant(lDom, sDom, wIdx);
-        sDom.variant = wordVariant;
-        // Alternating across the line, not within the word: the parity variants
-        // (dodge, skip, swaylet, chorusTilt) are what stop neighbours of a run
-        // leaning the same way, and a line of one-syllable words would then
-        // alternate on every word instead of never.
-        sDom.parity = (wIdx + sIdx) % 2;
-      }
+      hydrateSyllable(wDom.syllables[sIdx]);
     }
   }
 
   buildLineMotion(lDom);
-  lDom.hasGrowing = lDom.words.some(w => w.syllables.some(s => s.variant && s.variant.grows));
 }
 
 // Chorus detection: a line whose words repeat elsewhere in the song is almost
@@ -10634,310 +10615,33 @@ function updateSectionDrive(ms) {
   sectionDrive = run ? 0.9 + Math.max(0, Math.min(1, run[2])) * 0.25 * scale : 1;
 }
 
-// Anticipation: the word about to be sung leans in as its timestamp approaches,
-// so a line is alive BETWEEN its words and not only on them. Under a pixel of
-// travel and one percent of scale at full strength, eased in quadratically, so
-// nothing is visible until the word is genuinely close. This is the one motion
-// that runs on an unsung syllable, and it stays on the transformed layers.
-const ANTICIPATION_MS = 480;
-// The lean's shape — a sub-pixel lift and one percent of scale — lives in one
-// place, so the waiting word and the handoff into the sung word cannot drift.
-const ANTICIPATION_LIFT_PX = 0.9;
-const ANTICIPATION_GROWTH = 0.012;
-
-function leanTransform(b, amp) {
-  if (!(b > 0)) return '';
-  return `translate3d(0, ${(-ANTICIPATION_LIFT_PX * b * amp).toFixed(2)}px, 0) ` +
-         `scale(${(1 + ANTICIPATION_GROWTH * b * amp).toFixed(3)})`;
-}
-
-const leanAmp = () => Math.min(1, motionScaleFactor() * sectionDrive);
-
-// How far in the word has leaned by now, 0..1: quadratic, and only inside the
-// last ANTICIPATION_MS before its timestamp.
-function anticipationBias(sylDom, ms) {
-  const start = sylDom.startTimeMs;
-  if (!(start > 0) || typeof ms !== 'number') return 0;
-  const lead = start - ms;
-  if (lead <= 0 || lead > ANTICIPATION_MS) return 0;
-  return (1 - lead / ANTICIPATION_MS) ** 2;
-}
-
-// The lean is handed over to the sung motion, not dropped at the door. A waiting
-// syllable has leaned in as far as it goes on the last frame before its
-// timestamp, but the singing branch starts at rest — so without the handoff the
-// first sung frame threw the lean away and EVERY word snapped about 1% smaller
-// and 1px down the instant the playhead reached it, then grew back out of it.
-//
-// So the sung motion carries the lean the word actually reached (measured, not
-// assumed — a word that never had time to lean, e.g. the first syllable of a
-// song or one arriving out of a seek, carries none) and releases it over the
-// window it eased in. The release is monotonic and finished inside the syllable,
-// so neither the sung frame nor the passed frame that clears the layers has
-// anything left to drop.
-function leanRelease(sylDom, ms, dur) {
-  if (!(sylDom.leanCarry > 0) || typeof ms !== 'number') return '';
-  const window = Math.min(ANTICIPATION_MS, dur * 0.9);
-  const released = 1 - Math.max(0, ms - sylDom.startTimeMs) / window;
-  return leanTransform(sylDom.leanCarry * Math.max(0, Math.min(1, released)), leanAmp());
-}
-
-// `f` returns the layer transform; `fc` (optional) returns a per-character one.
-// Context: e (envelope), p (progress 0..1), t (ms), d (duration), k (char), n (chars)
-// Flags: special = flashy, budget-limited per line; grows = changes glyph size
-// (those trigger the line-parting nudge so neighbours make room).
-//
-// House rules for a variant, so a wider pool still reads as ONE system:
-//   * amplitudes stay in the band the originals established — a lift of 1-2px,
-//     a scale of 1-4%, a rotation of well under a degree;
-//   * the motion starts and ends at rest (b = sin(p*PI), or an exponential that
-//     decays to nothing), so entering and leaving a syllable never snaps;
-//   * only transforms are written, never layout;
-//   * it is scaled by c.e, so a quick syllable stays crisp and a held one moves.
-const MOTION_VARIANTS = {
-  // --- Ordinary sung words ------------------------------------------------
-  normal: [
-    { id: 'lift',   f: c => ({ y: Math.sin(c.t / 270) * 0.9 * c.e - c.e * 1.1, r: Math.sin(c.t / 270) * 0.45 * c.e }) },
-    { id: 'hop',    f: c => { const b = Math.sin(Math.min(1, c.p * 1.7) * Math.PI); return { y: -b * 1.4 * c.e - c.e * 0.4, s: 1 + b * 0.018 * c.e }; }, special: true, grows: true },
-    { id: 'tilt',   f: c => ({ r: Math.sin(c.t / 300) * 0.7 * c.e, y: -c.e * 0.7, s: 1 + Math.sin(c.t / 300) * 0.008 * c.e }) },
-    { id: 'breathe',f: c => ({ s: 1 + Math.sin(c.p * Math.PI) * 0.035 * c.e, y: -c.e * 0.9 }), grows: true },
-    { id: 'drift',  f: c => ({ x: Math.sin(c.t / 340) * 1.2 * c.e, y: -c.e * 0.7 }) },
-    { id: 'bob',    f: c => ({ y: Math.sin(c.t / 230) * 1.0 * c.e - c.e * 0.9 }) },
-    { id: 'swell',  f: c => ({ s: 1 + (0.35 + 0.65 * c.p) * 0.028 * c.e, y: -c.e * 1.0 }), special: true, grows: true },
-    // Was a jump + rotate to a tilted resting angle — read as cartoony. Now a
-    // gentle glide: the drift eases out as the syllable progresses, rotation
-    // is a soft sine ripple instead of a swing to a new angle.
-    { id: 'lean',   f: c => ({ r: Math.sin(c.p * Math.PI) * 0.6 * c.e, y: -c.e * 0.9, x: (0.5 - c.p) * 0.8 * c.e }), special: true },
-    // --- Round two: more places for a word to go without moving further. ----
-    // A lean-in that settles back out on the same arc as the wipe, so the
-    // horizontal and the vertical halves of the motion agree.
-    { id: 'tide',   f: c => ({ x: Math.sin(c.p * Math.PI) * 0.9 * c.e, y: -Math.sin(c.p * Math.PI) * 0.8 * c.e }) },
-    // Settles INTO the word: most of the travel happens in the first third and
-    // the tail is still, which reads as weight rather than as a bounce.
-    { id: 'knee',   f: c => { const b = Math.exp(-c.p * 3.2); return { y: -(1 - b) * 1.1 * c.e, s: 1 - b * 0.01 * c.e }; } },
-    // Slow drift with a per-syllable phase offset, so two adjacent syllables of
-    // one word never ride the same sine — the drift is what moves, not the word.
-    { id: 'swaylo', f: c => ({ y: Math.sin(c.t / 310 + c.parity * 1.6) * 0.9 * c.e - c.e * 0.5, s: 1 + Math.sin(c.t / 310) * 0.006 * c.e }) },
-    // A size change the whole line makes room for, at the same growth as
-    // 'breathe' — deliberately not 'special', so both budget and pool walk can
-    // still reach it late in a long line.
-    { id: 'swellSoft', grows: true, f: c => ({ s: 1 + Math.sin(Math.min(1, c.p * 1.3) * Math.PI) * 0.03 * c.e, y: -Math.sin(c.p * Math.PI) * 0.7 * c.e }) }
-  ],
-
-  // --- Rapid-fire syllables (short) --------------------------------------
-  fast: [
-    { id: 'tick',  f: c => { const b = 1 - Math.min(1, c.p * 2.2); return { y: -b * 1.1 * c.e, s: 1 + b * 0.02 * c.e }; } },
-    { id: 'snap',  f: c => { const b = Math.exp(-c.p * 4.5); return { s: 1 + b * 0.024 * c.e, y: -b * 0.5 * c.e }; }, special: true, grows: true },
-    // Rotation removed (snap-turn read as cartoonish); kept a soft x-nudge.
-    { id: 'flick', f: c => { const b = Math.exp(-c.p * 4); return { x: -b * 1.0 * c.e }; }, special: true },
-    { id: 'blip',  f: c => ({ y: Math.sin(Math.min(1, c.p * 1.4) * Math.PI) * -0.9 * c.e, s: 1 + Math.sin(c.p * Math.PI) * 0.012 * c.e }), grows: true },
-    { id: 'skim',  f: c => ({ y: -c.e * 0.7 }) },
-    { id: 'jitter',f: c => ({ y: Math.sin(c.t / 90) * 0.8 * c.e - c.e * 0.5, s: 1 + Math.sin(c.t / 90) * 0.008 * c.e }) },
-    // --- Round two: short syllables get a tap, never a hop. ------------------
-    { id: 'pat',   f: c => { const b = Math.exp(-c.p * 3.6); return { y: -b * 0.9 * c.e, s: 1 + b * 0.014 * c.e }; } },
-    // Alternating sideways skip: neighbours of a run lean opposite ways, which
-    // reads as a pattern instead of noise.
-    { id: 'skip',  f: c => { const b = Math.sin(Math.min(1, c.p * 2) * Math.PI); return { y: -b * 1.0 * c.e, x: (c.parity ? 1 : -1) * b * 0.5 * c.e }; } },
-    { id: 'glide2',f: c => ({ x: Math.sin(c.t / 150) * 0.7 * c.e, y: -c.e * 0.5 }) }
-  ],
-
-  // --- Held notes ---------------------------------------------------------
-  hold: [
-    { id: 'wave',  chars: true, special: true, grows: true,
-      f: c => ({ y: -c.e * 1.5, s: 1 + c.e * 0.012 }),
-      fc: c => ({ y: -c.e * 1.1 + Math.sin(c.p * Math.PI * 2 * 1.6 - c.k * 0.7) * c.e * 1.2 }) },
-    { id: 'ripple',chars: true, special: true, grows: true,
-      f: c => ({ y: -c.e * 1.0 }),
-      fc: c => { const wave = Math.sin((c.p * 2 - 0.5) * Math.PI - c.k * 0.9); return { s: 1 + wave * 0.022 * c.e, y: -wave * 0.6 * c.e }; } },
-    { id: 'bloom', special: true, grows: true, f: c => ({ s: 1 + Math.sin(c.p * Math.PI) * 0.04 * c.e, y: -c.e * 1.3 }) },
-    { id: 'ladder',chars: true, special: true,
-      f: c => ({}),
-      fc: c => { const local = Math.max(0, Math.min(1, (c.p - c.k / Math.max(1, c.n) * 0.55) * 3)); return { y: -local * 1.8 * c.e, s: 1 + local * 0.018 * c.e }; } },
-    { id: 'swing', f: c => ({ r: Math.sin(c.p * Math.PI * 2 * 0.85) * 0.8 * c.e, y: -c.e * 1.2, x: Math.sin(c.p * Math.PI * 2 * 0.85) * 0.7 * c.e }) },
-    { id: 'xwave', chars: true, special: true,
-      f: c => ({}),
-      fc: c => ({ x: Math.sin(c.p * Math.PI * 2 * 1.3 - c.k * 0.8) * 1.3 * c.e }) },
-    { id: 'float', f: c => ({ y: -c.e * 1.5 + Math.sin(c.p * Math.PI * 2) * 0.8 * c.e }) },
-    // --- Round two: what a long note does while it is being held. ------------
-    // A shimmer travelling across the characters: the word holds one shape while
-    // the light moves through it, which is a size change small enough that the
-    // line does not have to part for it (no `grows`).
-    { id: 'shimmer', chars: true,
-      f: c => ({ y: -Math.sin(c.p * Math.PI) * 1.2 * c.e }),
-      fc: c => ({ s: 1 + Math.sin(c.p * Math.PI * 2 * 1.2 - c.k * 0.55) * 0.014 * c.e }) },
-    // One long build to the top and a shorter settle: the shape of a note being
-    // pushed rather than a note arriving.
-    { id: 'surge', grows: true, f: c => { const b = Math.sin(Math.min(1, c.p * 1.35) * Math.PI); return { y: -b * 1.9 * c.e, s: 1 + b * 0.016 * c.e }; } },
-    // Cradle: the characters take turns rising, the way a hand rocks a word.
-    { id: 'cradle', chars: true,
-      f: c => ({ y: -Math.sin(c.p * Math.PI) * 1.3 * c.e }),
-      fc: c => ({ y: -Math.abs(Math.sin(c.p * Math.PI - c.k * 0.7)) * 0.9 * c.e }) }
-  ],
-
-  // --- Backing vocals / harmonies (all low-profile by design) -------------
-  backing: [
-    { id: 'ghost', f: c => ({ y: Math.sin(c.t / 420) * 0.7 * c.e - c.e * 0.6, s: 1 + Math.sin(c.t / 420) * 0.006 * c.e }) },
-    { id: 'echo',  f: c => ({ x: Math.sin(c.t / 560) * 1.0 * c.e, y: -c.e * 0.5 }) },
-    { id: 'hum',   f: c => ({ s: 1 + Math.sin(c.p * Math.PI) * 0.032 * c.e }) },
-    { id: 'veil',  f: c => ({ y: -c.e * 0.6, s: 1 - c.e * 0.012 }) },
-    // --- Round two: harmonies stay quieter than the lead in every variant. ---
-    // Sinks a hair instead of rising: a second voice sitting just under the
-    // first rather than competing with it.
-    { id: 'hush',  f: c => ({ y: -c.e * 0.45, s: 1 - Math.sin(c.p * Math.PI) * 0.018 * c.e }) },
-    { id: 'runnel',f: c => ({ x: Math.sin(c.p * Math.PI) * 1.1 * c.e, y: -c.e * 0.4, s: 1 + c.e * 0.008 }) }
-  ],
-
-  // --- Chorus hooks (the special ones) -----------------------------------
-  chorus: [
-    { id: 'chorusLeap', special: true, grows: true, f: c => { const b = Math.sin(Math.min(1, c.p * 1.5) * Math.PI); return { y: -b * 2.0 * c.e, s: 1 + b * 0.03 * c.e, r: Math.sin(c.p * Math.PI) * 0.5 * c.e }; } },
-    { id: 'chorusBeat', special: true, grows: true, f: c => { const beat = Math.sin(c.t / 240); return { s: 1 + beat * 0.016 * c.e, y: -Math.abs(beat) * 1.1 * c.e }; } },
-    { id: 'chorusSweep', chars: true, special: true,
-      f: c => ({ y: -c.e * 1.5 }),
-      fc: c => { const local = Math.max(0, Math.min(1, (c.p - c.k / Math.max(1, c.n) * 0.6) * 2.6)); return { y: -local * 2.6 * c.e, s: 1 + local * 0.03 * c.e }; } },
-    { id: 'chorusRipple', chars: true, special: true, grows: true,
-      f: c => ({ s: 1 + c.e * 0.012 }),
-      fc: c => { const wave = Math.sin((c.p * 2.2 - 0.6) * Math.PI - c.k * 0.85); return { s: 1 + wave * 0.035 * c.e, y: -wave * 0.9 * c.e }; } },
-    // Chorus tilt: static lean reduced (±2.1deg was a hard angle), now a
-    // slight lean that eases through the syllable.
-    { id: 'chorusTilt', special: true, f: c => ({ r: (c.parity ? 0.6 : -0.6) * c.e * (0.6 + 0.4 * Math.sin(c.p * Math.PI)), y: -c.e * 1.6, s: 1 + c.e * 0.018 }) },
-    { id: 'chorusSwell', special: true, grows: true, f: c => ({ s: 1 + (0.3 + 0.7 * c.p) * 0.042 * c.e, y: -c.e * 1.5, x: Math.sin(c.p * Math.PI) * 0.9 * c.e }) },
-    // --- Round two: hooks land harder, in the same band. ---------------------
-    // An arc: rise through the word and come back down before the next one, so
-    // a hook word reads as a shape rather than as a sustained elevation.
-    { id: 'chorusArc', special: true, grows: true, f: c => { const b = Math.sin(c.p * Math.PI); return { y: -b * 1.8 * c.e, s: 1 + b * 0.022 * c.e, x: (c.parity ? 1 : -1) * b * 0.4 * c.e }; } },
-    // The characters ring in sequence, like a word being struck left to right.
-    { id: 'chorusRing', chars: true, special: true,
-      f: c => ({ y: -c.e * 1.4 }),
-      fc: c => { const local = Math.max(0, Math.min(1, c.p * 1.6 - c.k * 0.25)); return { y: -Math.sin(local * Math.PI) * 1.4 * c.e, s: 1 + c.e * 0.01 }; } }
-  ],
-
-  // --- Chorus + long held note -------------------------------------------
-  // 'chorusRise' (per-character staircase that also rotated alternating
-  // characters) and 'chorusSpin' (±2.6deg spin) were removed outright: on a
-  // held note they read as cartoon letter gymnastics rather than emphasis.
-  // What remains lifts the whole word as one body, letting the character
-  // offsets ride a gentle wave instead of jumping.
-  chorusHold: [
-    { id: 'chorusChant', chars: true, special: true,
-      f: c => ({ y: -c.e * 1.5 }),
-      fc: c => ({ y: -c.e * 1.1, s: 1 + c.e * 0.012 }) },
-    { id: 'chorusWaveBig', chars: true, special: true, grows: true,
-      f: c => ({ y: -c.e * 1.5 }),
-      fc: c => ({ y: -c.e * 1.5 + Math.sin(c.p * Math.PI * 2 * 2.0 - c.k * 0.9) * c.e * 1.9 }) },
-    // --- Round two: the pool had only two motions, so a chorus of held hooks
-    // (which repeats) repeated itself. Both new ones hold the word as one body
-    // and let the characters carry the variation.
-    { id: 'chorusChime', chars: true, special: true,
-      f: c => ({ y: -c.e * 1.5 }),
-      fc: c => ({ s: 1 + Math.sin(c.p * Math.PI * 2 * 1.5 - c.k * 0.75) * 0.02 * c.e, y: -c.e * 0.4 }) },
-    { id: 'chorusSway', special: true, f: c => ({ x: Math.sin(c.p * Math.PI * 2) * 0.9 * c.e, y: -c.e * 1.4, s: 1 + Math.sin(c.p * Math.PI) * 0.012 * c.e }) }
-  ],
-
-  // --- Short ad-libs (a word or two) -------------------------------------
-  // The small italic asides used to share only three motions; the pool is now
-  // wide enough that a backing-track run of ad-libs never repeats back to
-  // back. All stay low-profile (they're asides, not hooks) with one gentle
-  // spotlight. Several lean on per-character offsets via c.parity instead of
-  // full char-splitting, so they stay cheap on these often-frequent lines.
-  adlib: [
-    { id: 'whisper', f: c => ({ y: -c.e * 0.7, s: 1 + c.e * 0.02 }) },
-    { id: 'drop',    f: c => ({ s: 1 - c.e * 0.035, y: c.e * 0.6 }) },
-    { id: 'slip',    special: true, f: c => ({ x: (0.5 - c.p) * 1.5 * c.e }) },
-    { id: 'sigh',    f: c => ({ y: (0.4 + c.p * 0.9) * c.e - c.e * 0.3, s: 1 - c.p * 0.02 * c.e }) },
-    { id: 'coo',     f: c => ({ y: -Math.sin(c.p * Math.PI) * 1.6 * c.e, s: 1 + Math.sin(c.p * Math.PI) * 0.018 * c.e }) },
-    { id: 'dodge',   f: c => ({ x: (c.parity ? 1 : -1) * Math.sin(c.p * Math.PI) * 1.2 * c.e }) },
-    { id: 'peek',    f: c => ({ y: -(1 - Math.min(1, c.p * 2)) * 1.4 * c.e, s: 1 + (1 - Math.min(1, c.p * 2)) * 0.015 * c.e }) },
-    { id: 'murmur',  f: c => ({ y: Math.sin(c.t / 180) * 0.7 * c.e - c.e * 0.5, x: Math.cos(c.t / 260) * 0.6 * c.e }) },
-    { id: 'swaylet', f: c => ({ r: (c.parity ? 1 : -1) * Math.sin(c.p * Math.PI) * 0.5 * c.e, y: -c.e * 0.6 }) },
-    { id: 'flicker', f: c => ({ s: 1 + Math.sin(Math.min(1, c.p * 2.4) * Math.PI) * 0.022 * c.e, y: -c.e * 0.6 }), special: true },
-    // --- Round two: the pool that needs the most variety. Ad-libs arrive in
-    // runs (a backing track fires one every line or two), so a repeat is what
-    // gives the whole section the same shake.
-    { id: 'wisp',   f: c => ({ y: -c.e * 0.5, s: 1 + c.e * 0.012, x: Math.sin(c.p * Math.PI) * 0.7 * c.e }) },
-    { id: 'nudge',  f: c => ({ x: (c.parity ? -1 : 1) * Math.sin(Math.min(1, c.p * 1.6) * Math.PI) * 0.9 * c.e }) },
-    { id: 'settle', f: c => { const b = Math.exp(-c.p * 2.6); return { s: 1 - b * 0.018 * c.e, y: -Math.sin(c.p * Math.PI) * 0.5 * c.e }; } }
-  ]
-};
-
-// Which pool applies to a syllable, based on its own timing and its line.
-function variantPoolFor(sylDom, lDom) {
-  const dur = sylDom.durationMs || 250;
-  const chorus = !!(lDom && lDom.isChorus);
-  if (lDom && lDom.isBackground) return MOTION_VARIANTS.backing;
-  if (chorus && dur >= 1000) return MOTION_VARIANTS.chorusHold;
-  if (chorus) return MOTION_VARIANTS.chorus;
-  if (dur >= 1000) return MOTION_VARIANTS.hold;
-  if (dur <= 200) return MOTION_VARIANTS.fast;
-  if (lDom && lDom.isAdlib) return MOTION_VARIANTS.adlib;
-  return MOTION_VARIANTS.normal;
-}
-
-// Stable per-syllable pick with a per-line budget on flashy variants. Each
-// line gets roughly one spotlight (scales with line length), so "special"
-// motions stay special instead of hammering every word; everything else gets a
-// low-profile member of the same pool. Budget accounting is deterministic per
-// line, so a line animates identically on every playthrough.
-const QUIET_FALLBACKS = {
-  normal: 'lift', fast: 'tick', hold: 'float',
-  chorus: 'chorusBeat', chorusHold: 'chorusChant', adlib: 'coo', backing: 'ghost'
-};
-
-function pickVariant(lDom, sylDom, sIdx) {
-  const pool = variantPoolFor(sylDom, lDom);
-  if (!pool || pool.length === 0) return null;
-  const poolName = pool === MOTION_VARIANTS.normal ? 'normal'
-    : pool === MOTION_VARIANTS.fast ? 'fast'
-    : pool === MOTION_VARIANTS.hold ? 'hold'
-    : pool === MOTION_VARIANTS.backing ? 'backing'
-    : pool === MOTION_VARIANTS.chorus ? 'chorus'
-    : pool === MOTION_VARIANTS.chorusHold ? 'chorusHold'
-    : 'adlib';
-
-  const lineIdx = lDom.index || 0;
-  // Rotating walk so neighbours never share a variant.
-  let idx = (sIdx + lineIdx * 3) % pool.length;
-  let v = pool[idx];
-
-  // Budget: one spotlight per ~6 syllables, minimum 1, never more than 2 —
-  // computed from THIS line's syllable count (the dynamic limit).
-  // Dynamic limit: a line earns roughly one spotlight per ~7 syllables, so
-  // longer lines can carry up to 3 flashy moments while short ones stay
-  // restrained — the specials read as special instead of wallpaper.
-  const lineSylCount = lDom.words.reduce((a, w) => a + w.syllables.length, 0);
-  const budget = Math.min(3, Math.max(1, Math.round(lineSylCount / 7)));
-  const specialsBefore = lDom.specialsUsed || 0;
-
-  if (v.special && specialsBefore >= budget && !lDom.isChorus) {
-    // Spotlight budget spent: rotate through the pool's quiet (non-special)
-    // members instead of repeating one fallback, so restrained words still
-    // vary across the line. Choruses are exempt — the whole point of a hook
-    // is that every word lands.
-    const quietPool = pool.filter(x => !x.special);
-    if (quietPool.length > 0) {
-      const startIdx = Math.max(0, quietPool.findIndex(x => x.id === QUIET_FALLBACKS[poolName]));
-      v = quietPool[(startIdx + (lDom.quietCursor || 0)) % quietPool.length];
-      lDom.quietCursor = (lDom.quietCursor || 0) + 1;
-    }
-  } else if (v.special && specialsBefore < budget) {
-    lDom.specialsUsed = specialsBefore + 1;
-  }
-
-  return v;
-}
-
 // =========================================================
-// Traveling Sine Wave Vibrato Engine
+// Unified Critically-Damped Syllable State Driver
+// Reads user customization flags directly and hands targets to
+// lyricSpringEngine (which owns .syllable style.transform exclusively).
 // =========================================================
-const _sylMotionCtx = {
-  e: 0,
-  e0: 0,
-  p: 0.5,
-  t: 0,
-  d: 250,
-  k: 0,
-  n: 1,
-  parity: 0
-};
+function getSyllableSpringOpts(sylDom, progress) {
+  const cust = (typeof window !== 'undefined' && window.customization && typeof window.customization.get === 'function')
+    ? window.customization
+    : null;
+  const mainAnimationStyle = cust ? (cust.get('lyrics.main_animation_style') || 'apple_flow') : 'apple_flow';
+  const rawIntensity = cust ? cust.get('lyrics.word_motion_intensity') : 1.0;
+  const wordMotionIntensity = (rawIntensity !== undefined && rawIntensity !== null) ? Number(rawIntensity) : 1.0;
+  const rawSettle = cust ? cust.get('lyrics.syllable_settle_ms') : 520;
+  const syllableSettleMs = (rawSettle !== undefined && rawSettle !== null) ? Number(rawSettle) : 520;
+  const syllablePopEnabled = cust ? (cust.get('lyrics.syllable_pop_enabled') !== false) : true;
+  const syllableStretchEnabled = cust ? (cust.get('lyrics.syllable_stretch_enabled') !== false) : true;
+  return {
+    durationMs: (sylDom && sylDom.durationMs) || 250,
+    progress: progress !== null ? progress : 0.5,
+    mainAnimationStyle,
+    wordMotionIntensity,
+    syllableSettleMs,
+    syllablePopEnabled,
+    syllableStretchEnabled,
+    reducedMotion,
+  };
+}
 
 function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null) {
   if (sylDom.state !== state) {
@@ -10945,33 +10649,6 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     sylDom.element.classList.add(state);
     sylDom.element.classList.toggle('has-letters', Boolean(sylDom.hasLetters));
     sylDom.state = state;
-    if (state !== 'singing') {
-      if (window.customizationModules && window.customizationModules.typography && typeof window.customizationModules.typography.settleSyllable === 'function') {
-        window.customizationModules.typography.settleSyllable(sylDom, lDom);
-      }
-      // Per-frame sway lives on the text layers; clear it on state change.
-      sylDom.anticipation = '';
-      // Only a waiting frame may set the lean, so a state that is not waiting
-      // holds none — otherwise a later entry into the sung state (a timestamp
-      // correction, a jump back into a line) could re-invent a lean the word
-      // does not have and snap with it.
-      sylDom.leanBias = 0;
-      sylDom.leanCarry = 0;
-      if (sylDom.baseEl) sylDom.baseEl.style.transform = '';
-      if (sylDom.highlightEl) sylDom.highlightEl.style.transform = '';
-      if (sylDom.baseChars && sylDom.baseChars.length > 0) {
-        for (let c = 0; c < sylDom.numChars; c++) {
-          if (sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = '';
-          if (sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = '';
-        }
-      }
-    } else {
-      // Entering the sung motion: keep the lean the waiting frames reached and
-      // let the sung frames release it (see leanRelease). Spent either way —
-      // this is a handoff between two states, not a value that lives on.
-      sylDom.leanCarry = sylDom.leanBias || 0;
-      sylDom.leanBias = 0;
-    }
   }
 
   if (fillPct !== null) {
@@ -10987,10 +10664,16 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     }
   }
 
-  if (state === 'singing') {
-    if (window.customizationModules && window.customizationModules.typography) {
-      window.customizationModules.typography.onSyllableActive(sylDom, sylDom.durationMs, ms, lDom);
-    }
+  // Optional throttled acoustic ripple on sustained notes when particleType === 'ripples'.
+  if (state === 'singing' && sylDom.durationMs >= 400 && !sylDom._rippleEmitted &&
+      typeof window !== 'undefined' &&
+      window.customizationModules && window.customizationModules.visuals &&
+      window.customizationModules.visuals.options.particleType === 'ripples' &&
+      typeof window.customizationModules.visuals.emitSustainedNoteRipple === 'function') {
+    sylDom._rippleEmitted = true;
+    window.customizationModules.visuals.emitSustainedNoteRipple(null, null, sylDom.durationMs);
+  } else if (state !== 'singing' && sylDom._rippleEmitted) {
+    sylDom._rippleEmitted = false;
   }
 
   // Per-letter timing: drive each glyph's own mask instead of the syllable-wide fill.
@@ -11017,79 +10700,9 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     }
   }
 
-  // The lead-in to the word. Written every frame rather than on the state
-  // change, because a waiting syllable's state does not change while it waits;
-  // the cached string keeps a still syllable from touching the DOM at all.
-  if (state === 'future' && !reducedMotion) {
-    const bias = anticipationBias(sylDom, ms);
-    sylDom.leanBias = bias; // what the sung frame takes over from
-    const lead = leanTransform(bias, leanAmp());
-    if (lead !== sylDom.anticipation) {
-      sylDom.anticipation = lead;
-      if (sylDom.baseEl) sylDom.baseEl.style.transform = lead;
-      if (sylDom.highlightEl) sylDom.highlightEl.style.transform = lead;
-    }
-  }
-
-  if (state === 'singing' && !reducedMotion) {
-    // Squared-sine (Hann) envelope gives zero velocity at both onset and release,
-    // so the motion settles gently into rest instead of arriving mid-slope.
-    const halfSine = progress !== null ? Math.sin(progress * Math.PI) : 1.0;
-    const envelope = halfSine * halfSine;
-    const dur = sylDom.durationMs || (sylDom.isExtended ? 900 : 250);
-    const t = (typeof ms === 'number') ? ms : performance.now();
-    const p = progress !== null ? progress : 0.5;
-
-    // Reuse hoisted _sylMotionCtx to eliminate per-frame object allocations.
-    const ctx = _sylMotionCtx;
-    ctx.e = envelope * Math.min(1, dur / 520);
-    ctx.e0 = envelope;
-    ctx.p = p;
-    ctx.t = t;
-    ctx.d = dur;
-    ctx.k = 0;
-    ctx.n = sylDom.numChars || 1;
-    ctx.parity = sylDom.parity || 0;
-
-    // The style dial scales every variant uniformly, and the section drive
-    // nudges it with the song's envelope, so the pools never have to know about
-    // either. Clamps keep "wild" energetic instead of seasick.
-    const amp = motionScaleFactor() * sectionDrive;
-    const scaleOf = (s) => Math.max(0.82, Math.min(1.38, 1 + (s - 1) * amp)).toFixed(3);
-    const xy = (v, limit) => Math.max(-limit, Math.min(limit, v * amp)).toFixed(2);
-    const rotOf = (r) => Math.max(-9, Math.min(9, r * amp)).toFixed(3);
-
-    const buildTransform = (o) => {
-      const parts = [];
-      if (o.x || o.y) parts.push(`translate3d(${xy(o.x || 0, 12)}px, ${xy(o.y || 0, 14)}px, 0)`);
-      if (o.r) parts.push(`rotate(${rotOf(o.r)}deg)`);
-      if (o.s) parts.push(`scale(${scaleOf(o.s)})`);
-      return parts.length ? parts.join(' ') : '';
-    };
-
-    const variant = sylDom.variant;
-    if (variant) {
-      // Composed OUTSIDE the variant, so the lean keeps lifting the word
-      // straight up in the page's frame however the variant is rotating it.
-      const lean = leanRelease(sylDom, ms, dur);
-      const motion = buildTransform(variant.f(ctx));
-      const layerTransform = lean && motion ? lean + ' ' + motion : (lean || motion);
-
-      // Applied to both text layers so base and highlight stay in lockstep.
-      if (sylDom.baseEl) sylDom.baseEl.style.transform = layerTransform;
-      if (sylDom.highlightEl) sylDom.highlightEl.style.transform = layerTransform;
-
-      // Character-level variants (long holds, chorus ripples) ride on top.
-      if (variant.fc && sylDom.numChars > 1) {
-        for (let c = 0; c < sylDom.numChars; c++) {
-          ctx.k = c;
-          const transformStr = buildTransform(variant.fc(ctx));
-          if (sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = transformStr;
-          if (sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = transformStr;
-        }
-        ctx.k = 0;
-      }
-    }
+  // Feed the unified critically-damped spring engine (zero transform writes when reducedMotion).
+  if (lyricSpringEngine) {
+    lyricSpringEngine.setTarget(sylDom, state, getSyllableSpringOpts(sylDom, progress));
   }
 }
 
@@ -11337,7 +10950,9 @@ function resetLineToFuture(lDom) {
   for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
     const wDom = lDom.words[wIdx];
     for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-      setSyllableState(wDom.syllables[sIdx], 'future', 0, null, null, lDom);
+      const sDom = wDom.syllables[sIdx];
+      if (lyricSpringEngine) lyricSpringEngine.clearOne(sDom);
+      setSyllableState(sDom, 'future', 0, null, null, lDom);
     }
   }
 }
@@ -11521,7 +11136,7 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
   }
   renderCreditsInSettings();
   wakeRenderLoop();
-  lastPartingLine = -1;
+  if (lyricSpringEngine) lyricSpringEngine.clearAll();
   lastWrittenScrollTop = -1;
   lastWrittenScrollLeft = -1;
   cachedIntroDotsEl = null;
@@ -12328,41 +11943,6 @@ function renderProgress(ms) {
       scrollToActiveCluster(leadActiveIndices.length > 0 ? leadActiveIndices : currentActiveIndices);
       updateLineDepthOfField(currentActiveIndices);
     }
-    if (activeChanged || lastPartingLine !== activeLineIdx) {
-      // Clear previous parting line & its neighbours when moving to a new active line
-      if (lastPartingLine !== -1 && lastPartingLine !== activeLineIdx) {
-        const old = lyricDom[lastPartingLine];
-        const oldPrev = lyricDom[lastPartingLine - 1];
-        const oldNext = lyricDom[lastPartingLine + 1];
-        if (old && old.element) old.element.classList.remove('has-growing');
-        if (oldPrev && oldPrev.element) oldPrev.element.classList.remove('part-up');
-        if (oldNext && oldNext.element) oldNext.element.classList.remove('part-down');
-      }
-      // Guarded: a stale activeLineIdx (a rebuilt list, a resize) used to throw
-      // here and take the whole render loop down with it.
-      const activeLineDom = lyricDom[activeLineIdx];
-      if (activeLineDom) {
-        hydrateLine(activeLineDom);
-        const wantPart = activeLineDom.hasGrowing !== undefined
-          ? Boolean(activeLineDom.hasGrowing)
-          : activeLineDom.words.some(w => w.syllables.some(s => s.variant && s.variant.grows));
-        const prev = lyricDom[activeLineIdx - 1];
-        const next = lyricDom[activeLineIdx + 1];
-        if (activeLineDom.element) activeLineDom.element.classList.toggle('has-growing', wantPart);
-        if (prev && prev.element) prev.element.classList.toggle('part-up', wantPart);
-        if (next && next.element) next.element.classList.toggle('part-down', wantPart);
-      }
-      lastPartingLine = activeLineIdx;
-    }
-  } else if (lastPartingLine !== -1) {
-    // No active line: clear stray parting classes once instead of rescanning every frame.
-    const startClear = Math.max(0, lastPartingLine - 1);
-    const endClear = Math.min(lyricDom.length - 1, lastPartingLine + 1);
-    for (let i = startClear; i <= endClear; i++) {
-      const el = lyricDom[i] && lyricDom[i].element;
-      if (el) el.classList.remove('part-up', 'part-down', 'has-growing');
-    }
-    lastPartingLine = -1;
   }
 
   const renderStart = Math.max(0, (activeLineIdx >= 0 ? activeLineIdx - 2 : 0));
