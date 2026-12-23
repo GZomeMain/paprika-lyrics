@@ -12,9 +12,12 @@ import { UIMotion } from './ui-motion.js';
 import { customizationContract } from './customization-bridge.js';
 import {
   createLyricSpringEngine,
+  createLineCascadeEngine,
+  computeCharWaveBump,
   resolveScrollPreset,
   resolveSyllablePreset,
   computeSyllableTarget,
+  LINE_CASCADE_PRESETS,
 } from './lyric-spring-engine.js';
 
 if (typeof window !== 'undefined') {
@@ -26,9 +29,12 @@ if (typeof window !== 'undefined') {
     UNIFIED_SCHEMA_VERSION,
     customizationContract,
     createLyricSpringEngine,
+    createLineCascadeEngine,
+    computeCharWaveBump,
     resolveScrollPreset,
     resolveSyllablePreset,
     computeSyllableTarget,
+    LINE_CASCADE_PRESETS,
   };
   if (!window.UIMotion) {
     window.UIMotion = UIMotion;

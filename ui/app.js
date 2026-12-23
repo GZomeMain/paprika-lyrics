@@ -295,10 +295,45 @@
 
   // frontend/src/lyric-spring-engine.js
   var SYLLABLE_SPRING_PRESETS = {
-    apple_flow: { k: 260, c: 30.6, yMin: -1.5, yMax: -2.6, sPeakMax: 1.035 },
-    silk_glide: { k: 180, c: 26.83, yMin: -1.5, yMax: -2.2, sPeakMax: 1.025 },
-    kinetic_bounce: { k: 340, c: 32.45, yMin: -1.8, yMax: -3, sPeakMax: 1.05 },
-    minimal_fade: { k: 0, c: 0, yMin: 0, yMax: 0, sPeakMax: 1 }
+    apple_flow: {
+      k: 280,
+      c: 29.45,
+      // zeta ~= 0.88
+      yMinRatio: -0.1,
+      yMaxRatio: -0.15,
+      onsetImpulseRatio: 1.2,
+      sNormal: 1.04,
+      sPeakMax: 1.09
+    },
+    silk_glide: {
+      k: 190,
+      c: 27.57,
+      // zeta = 1.00
+      yMinRatio: -0.08,
+      yMaxRatio: -0.12,
+      onsetImpulseRatio: 0.5,
+      sNormal: 1.025,
+      sPeakMax: 1.065
+    },
+    kinetic_bounce: {
+      k: 320,
+      c: 25.76,
+      // zeta ~= 0.72 (single crisp elastic settle)
+      yMinRatio: -0.12,
+      yMaxRatio: -0.18,
+      onsetImpulseRatio: 2,
+      sNormal: 1.06,
+      sPeakMax: 1.12
+    },
+    minimal_fade: {
+      k: 0,
+      c: 0,
+      yMinRatio: 0,
+      yMaxRatio: 0,
+      onsetImpulseRatio: 0,
+      sNormal: 1,
+      sPeakMax: 1
+    }
   };
   var SCROLL_SPRING_PRESETS = {
     springy: { k: 190, c: 24.8 },
@@ -306,17 +341,37 @@
     subtle: { k: 160, c: 25.3 },
     off: { k: 360, c: 37.95 }
   };
+  var LINE_CASCADE_PRESETS = {
+    springy: { k: 200, c: 26.02, staggerMs: 48, baseVel: 820 },
+    // zeta ~= 0.92, peak ~= 18px
+    smooth: { k: 135, c: 23.24, staggerMs: 38, baseVel: 460 },
+    // zeta = 1.00, peak ~= 12px
+    subtle: { k: 175, c: 26.46, staggerMs: 24, baseVel: 315 },
+    // zeta = 1.00, peak ~= 7px
+    off: { k: 0, c: 0, staggerMs: 0, baseVel: 0 }
+  };
   var SPRING_MASS = 1;
   var MAX_DT_MS = 45;
-  var SUBSTEP_THRESHOLD_MS = 16.67;
   var Y_SETTLE_EPS = 0.02;
   var VY_SETTLE_EPS = 0.1;
   var S_SETTLE_EPS = 5e-4;
   var VS_SETTLE_EPS = 5e-3;
-  var SUSTAIN_MIN_DURATION_MS = 500;
+  var LINE_Y_SETTLE_EPS = 0.08;
+  var LINE_VY_SETTLE_EPS = 0.5;
+  var DEFAULT_FONT_SIZE_PX = 36;
+  var SUSTAIN_MIN_DURATION_MS = 550;
+  var CHAR_WAVE_SIGMA = 0.22;
   var BASELINE_SETTLE_MS = 520;
+  var CHORUS_SWELL_BOOST = 1.15;
   function clamp(val, min, max) {
     return val < min ? min : val > max ? max : val;
+  }
+  function smoothstep(edge0, edge1, x) {
+    const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+  function safeFontSize(fontSizePx) {
+    return typeof fontSizePx === "number" && Number.isFinite(fontSizePx) && fontSizePx > 0 ? fontSizePx : DEFAULT_FONT_SIZE_PX;
   }
   function resolveScrollPreset(mode = "springy") {
     const key = mode && Object.prototype.hasOwnProperty.call(SCROLL_SPRING_PRESETS, mode) ? mode : "springy";
@@ -327,7 +382,17 @@
     const key = style && Object.prototype.hasOwnProperty.call(SYLLABLE_SPRING_PRESETS, style) ? style : "apple_flow";
     const base = SYLLABLE_SPRING_PRESETS[key];
     if (key === "minimal_fade") {
-      return { style: key, k: 0, c: 0, m: SPRING_MASS, yMin: 0, yMax: 0, sPeakMax: 1 };
+      return {
+        style: key,
+        k: 0,
+        c: 0,
+        m: SPRING_MASS,
+        yMinRatio: 0,
+        yMaxRatio: 0,
+        onsetImpulseRatio: 0,
+        sNormal: 1,
+        sPeakMax: 1
+      };
     }
     const safeSettle = typeof settleMs === "number" && Number.isFinite(settleMs) && settleMs > 0 ? settleMs : BASELINE_SETTLE_MS;
     const f = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
@@ -336,8 +401,10 @@
       k: base.k * f * f,
       c: base.c * f,
       m: SPRING_MASS,
-      yMin: base.yMin,
-      yMax: base.yMax,
+      yMinRatio: base.yMinRatio,
+      yMaxRatio: base.yMaxRatio,
+      onsetImpulseRatio: base.onsetImpulseRatio,
+      sNormal: base.sNormal,
       sPeakMax: base.sPeakMax
     };
   }
@@ -355,29 +422,41 @@
       return { yTarget: 0, sTarget: 1 };
     }
     const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
+    const fontSize = safeFontSize(opts.fontSizePx);
     const dur = typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) ? opts.durationMs : 250;
     const durFactor = clamp((dur - 120) / 880, 0, 1);
     const popEnabled = opts.syllablePopEnabled !== false;
-    const yTarget = popEnabled ? (preset.yMin + (preset.yMax - preset.yMin) * durFactor) * intensity : 0;
+    const yRatio = preset.yMinRatio + (preset.yMaxRatio - preset.yMinRatio) * durFactor;
+    const yTarget = popEnabled ? yRatio * fontSize * intensity : 0;
     let sTarget = 1;
+    const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity : 1;
     const stretchEnabled = opts.syllableStretchEnabled !== false;
     if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
       const p = clamp(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
-      const attackEnd = 0.35;
-      const releaseStart = 0.72;
       let env = 1;
-      if (p < attackEnd) {
-        const t = p / attackEnd;
-        env = t * t * (3 - 2 * t);
-      } else if (p > releaseStart) {
-        const t = (p - releaseStart) / (1 - releaseStart);
-        env = 1 - t * t * (3 - 2 * t);
+      if (p < 0.35) {
+        env = smoothstep(0, 0.35, p);
+      } else if (p > 0.72) {
+        env = 1 - smoothstep(0.72, 1, p);
       }
-      const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 1100, 0.25, 1);
-      const maxBonus = (preset.sPeakMax - 1) * sustainFactor * intensity;
-      sTarget = 1 + maxBonus * env;
+      const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 950, 0.35, 1);
+      const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1;
+      const peakBonus = (preset.sPeakMax - 1) * sustainFactor * chorusBoost * intensity;
+      const sustainScale = 1 + peakBonus * env;
+      sTarget = Math.max(normalScale, sustainScale);
+    } else {
+      sTarget = normalScale;
     }
     return { yTarget, sTarget };
+  }
+  function computeCharWaveBump(charIdx, numChars, progress) {
+    if (numChars <= 1) return 0;
+    const p = clamp(progress, 0, 1);
+    const env = smoothstep(0, 0.15, p) * (1 - smoothstep(0.85, 1, p));
+    if (env <= 0) return 0;
+    const norm = charIdx / (numChars - 1);
+    const dist = norm - p;
+    return Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA)) * env;
   }
   function formatTransform(y, s) {
     return `translate3d(0, ${y.toFixed(3)}px, 0) scale(${s.toFixed(4)})`;
@@ -393,18 +472,35 @@
           s: 1,
           vs: 0,
           sTarget: 1,
-          k: 260,
-          c: 30.6,
-          lastTf: ""
+          k: 280,
+          c: 29.45,
+          fontSizePx: DEFAULT_FONT_SIZE_PX,
+          prevState: "future",
+          lastTf: "",
+          lastEnergy: ""
         };
       }
       return sylDom._spring;
+    }
+    function clearElementStyles(el, st) {
+      if (!el || !el.style) return;
+      if (st.lastTf !== "") {
+        st.lastTf = "";
+        el.style.transform = "";
+      }
+      if (st.lastEnergy !== "") {
+        st.lastEnergy = "";
+        if (typeof el.style.removeProperty === "function") {
+          el.style.removeProperty("--syl-energy");
+        }
+      }
     }
     function setTarget(sylDom, state, opts = {}) {
       if (!sylDom || !sylDom.element) return;
       const style = opts.mainAnimationStyle || "apple_flow";
       const rawIntensity = typeof opts.wordMotionIntensity === "number" ? opts.wordMotionIntensity : 1;
       const intensity = Number.isFinite(rawIntensity) ? clamp(rawIntensity, 0, 2) : 1;
+      const fontSize = safeFontSize(opts.fontSizePx);
       if (opts.reducedMotion || style === "minimal_fade" || intensity <= 0) {
         if (sylDom._spring) {
           const st2 = sylDom._spring;
@@ -414,10 +510,8 @@
           st2.s = 1;
           st2.vs = 0;
           st2.sTarget = 1;
-          if (st2.lastTf !== "") {
-            st2.lastTf = "";
-            if (sylDom.element.style) sylDom.element.style.transform = "";
-          }
+          st2.prevState = state;
+          clearElementStyles(sylDom.element, st2);
           active.delete(sylDom);
         }
         return;
@@ -425,14 +519,21 @@
       const { yTarget, sTarget } = computeSyllableTarget(state, opts);
       const hasExisting = Boolean(sylDom._spring && active.has(sylDom));
       if (!hasExisting && yTarget === 0 && sTarget === 1) {
+        if (sylDom._spring) sylDom._spring.prevState = state;
         return;
       }
       const st = ensureState(sylDom);
       const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
+      const prevState = st.prevState;
       st.k = preset.k;
       st.c = preset.c;
+      st.fontSizePx = fontSize;
       st.yTarget = yTarget;
       st.sTarget = sTarget;
+      if (prevState !== "singing" && state === "singing" && opts.syllablePopEnabled !== false) {
+        st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
+      }
+      st.prevState = state;
       active.add(sylDom);
     }
     function step(deltaMs) {
@@ -442,7 +543,7 @@
         0.1,
         MAX_DT_MS
       );
-      const steps = clampedMs > SUBSTEP_THRESHOLD_MS ? Math.ceil(clampedMs / SUBSTEP_THRESHOLD_MS) : 1;
+      const steps = clampedMs > 8.33 ? Math.ceil(clampedMs / 8.33) : 1;
       const h = clampedMs / 1e3 / steps;
       for (const sylDom of active) {
         const st = sylDom._spring;
@@ -458,10 +559,7 @@
           st.vy = 0;
           st.s = 1;
           st.vs = 0;
-          if (st.lastTf !== "") {
-            st.lastTf = "";
-            el.style.transform = "";
-          }
+          clearElementStyles(el, st);
           active.delete(sylDom);
           continue;
         }
@@ -484,10 +582,7 @@
           st.vs = 0;
         }
         if (ySettled && sSettled && st.yTarget === 0 && st.sTarget === 1) {
-          if (st.lastTf !== "") {
-            st.lastTf = "";
-            el.style.transform = "";
-          }
+          clearElementStyles(el, st);
           active.delete(sylDom);
           continue;
         }
@@ -495,6 +590,13 @@
         if (tf !== st.lastTf) {
           st.lastTf = tf;
           el.style.transform = tf;
+        }
+        const liftNorm = Math.abs(st.y) / Math.max(1, 0.14 * st.fontSizePx);
+        const scaleNorm = Math.max(0, st.s - 1) / 0.09;
+        const energyStr = clamp(Math.max(liftNorm, scaleNorm), 0, 1).toFixed(2);
+        if (energyStr !== st.lastEnergy && typeof el.style.setProperty === "function") {
+          st.lastEnergy = energyStr;
+          el.style.setProperty("--syl-energy", energyStr);
         }
       }
       return active.size === 0;
@@ -509,10 +611,8 @@
           st.s = 1;
           st.vs = 0;
           st.sTarget = 1;
-          st.lastTf = "";
-        }
-        if (sylDom && sylDom.element && sylDom.element.style) {
-          sylDom.element.style.transform = "";
+          st.prevState = "future";
+          clearElementStyles(sylDom && sylDom.element, st);
         }
       }
       active.clear();
@@ -527,26 +627,132 @@
         st.s = 1;
         st.vs = 0;
         st.sTarget = 1;
-        if (st.lastTf !== "") {
-          st.lastTf = "";
-          if (sylDom.element && sylDom.element.style) sylDom.element.style.transform = "";
-        }
+        st.prevState = "future";
+        clearElementStyles(sylDom.element, st);
       }
       active.delete(sylDom);
-    }
-    function getActiveCount() {
-      return active.size;
-    }
-    function isSettled() {
-      return active.size === 0;
     }
     return {
       setTarget,
       step,
       clearAll,
       clearOne,
-      getActiveCount,
-      isSettled
+      getActiveCount: () => active.size,
+      isSettled: () => active.size === 0
+    };
+  }
+  function createLineCascadeEngine() {
+    const active = /* @__PURE__ */ new Set();
+    function ensureState(lDom) {
+      if (!lDom._cascade) {
+        lDom._cascade = {
+          y: 0,
+          vy: 0,
+          k: 200,
+          c: 26.02,
+          delayMs: 0,
+          pendingVel: 0,
+          lastTranslate: ""
+        };
+      }
+      return lDom._cascade;
+    }
+    function trigger(lyricDom2, prevIdx, activeIdx, opts = {}) {
+      if (!lyricDom2 || lyricDom2.length === 0 || typeof activeIdx !== "number" || activeIdx < 0) return;
+      const mode = opts.mode || "springy";
+      if (opts.reducedMotion || mode === "off") return;
+      const preset = Object.prototype.hasOwnProperty.call(LINE_CASCADE_PRESETS, mode) ? LINE_CASCADE_PRESETS[mode] : LINE_CASCADE_PRESETS.springy;
+      if (preset.k <= 0 || preset.baseVel <= 0) return;
+      const sign = typeof prevIdx === "number" && prevIdx >= 0 && activeIdx < prevIdx ? -1 : 1;
+      const startIdx = Math.max(0, activeIdx - 2);
+      const endIdx = Math.min(lyricDom2.length - 1, activeIdx + 6);
+      for (let i = startIdx; i <= endIdx; i++) {
+        const lDom = lyricDom2[i];
+        if (!lDom || !lDom.element) continue;
+        const st = ensureState(lDom);
+        const dist = Math.abs(i - activeIdx);
+        const falloff = clamp(1 - dist * 0.11, 0.25, 1);
+        const delayMs = Math.max(0, i - activeIdx + 1) * preset.staggerMs;
+        st.k = preset.k;
+        st.c = preset.c;
+        st.delayMs = delayMs;
+        st.pendingVel = sign * preset.baseVel * falloff;
+        active.add(lDom);
+      }
+    }
+    function step(deltaMs) {
+      if (active.size === 0) return true;
+      const clampedMs = clamp(
+        typeof deltaMs === "number" && Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 16.6,
+        0.1,
+        MAX_DT_MS
+      );
+      const steps = clampedMs > 8.33 ? Math.ceil(clampedMs / 8.33) : 1;
+      const h = clampedMs / 1e3 / steps;
+      for (const lDom of active) {
+        const st = lDom._cascade;
+        const el = lDom.element;
+        if (!st || !el || !el.style) {
+          active.delete(lDom);
+          continue;
+        }
+        if (st.delayMs > 0) {
+          st.delayMs -= clampedMs;
+          if (st.delayMs <= 0) {
+            st.delayMs = 0;
+            st.vy += st.pendingVel;
+            st.pendingVel = 0;
+          }
+        } else if (st.pendingVel !== 0) {
+          st.vy += st.pendingVel;
+          st.pendingVel = 0;
+        }
+        for (let i = 0; i < steps; i++) {
+          const a = -st.k * st.y - st.c * st.vy;
+          st.vy += a * h;
+          st.y += st.vy * h;
+        }
+        const settled = st.delayMs <= 0 && st.pendingVel === 0 && Math.abs(st.y) < LINE_Y_SETTLE_EPS && Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
+        if (settled) {
+          st.y = 0;
+          st.vy = 0;
+          if (st.lastTranslate !== "") {
+            st.lastTranslate = "";
+            el.style.translate = "";
+          }
+          active.delete(lDom);
+          continue;
+        }
+        const next = `0 ${st.y.toFixed(2)}px`;
+        if (next !== st.lastTranslate) {
+          st.lastTranslate = next;
+          el.style.translate = next;
+        }
+      }
+      return active.size === 0;
+    }
+    function clearAll() {
+      for (const lDom of active) {
+        const st = lDom._cascade;
+        if (st) {
+          st.y = 0;
+          st.vy = 0;
+          st.delayMs = 0;
+          st.pendingVel = 0;
+          st.lastTranslate = "";
+        }
+        if (lDom && lDom.element && lDom.element.style) {
+          lDom.element.style.translate = "";
+        }
+      }
+      active.clear();
+    }
+    return {
+      trigger,
+      step,
+      clearAll,
+      getActiveCount: () => active.size,
+      isSettled: () => active.size === 0
     };
   }
 
@@ -652,6 +858,8 @@
   var SPRING_D = 24.8;
   var SPRING_M = 1;
   var lyricSpringEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLyricSpringEngine === "function" ? window.__paprikaModules.createLyricSpringEngine() : null;
+  var lineCascadeEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLineCascadeEngine === "function" ? window.__paprikaModules.createLineCascadeEngine() : null;
+  var computeCharWaveBumpFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeCharWaveBump === "function" ? window.__paprikaModules.computeCharWaveBump : null;
   var activeLineIdx = -1;
   var activeScrollLineIdx = -1;
   var lastActiveSig = "";
@@ -1971,19 +2179,26 @@
     }
   }
   var reducedMotion = false;
-  function clearSwayTransforms() {
-    if (lyricSpringEngine) {
-      lyricSpringEngine.clearAll();
-      return;
+  function clearCharWaveTransforms(sDom) {
+    if (!sDom || !sDom._hasCharWave) return;
+    sDom._hasCharWave = false;
+    for (let c = 0; c < (sDom.numChars || 0); c++) {
+      if (sDom.baseChars && sDom.baseChars[c]) sDom.baseChars[c].style.transform = "";
+      if (sDom.highlightChars && sDom.highlightChars[c]) sDom.highlightChars[c].style.transform = "";
     }
+  }
+  function clearSwayTransforms() {
+    if (lyricSpringEngine) lyricSpringEngine.clearAll();
+    if (lineCascadeEngine) lineCascadeEngine.clearAll();
     for (let i = 0; i < lyricDom.length; i++) {
       const lDom = lyricDom[i];
-      if (!lDom) continue;
+      if (!lDom || !lDom.words) continue;
       for (let w = 0; w < lDom.words.length; w++) {
         const wDom = lDom.words[w];
         for (let s = 0; s < wDom.syllables.length; s++) {
           const sDom = wDom.syllables[s];
-          if (sDom && sDom.element && sDom.element.style) {
+          clearCharWaveTransforms(sDom);
+          if (!lyricSpringEngine && sDom && sDom.element && sDom.element.style) {
             sDom.element.style.transform = "";
           }
         }
@@ -8695,7 +8910,15 @@
     }
     const primaryIdx = indices[0];
     if (primaryIdx !== activeScrollLineIdx) {
+      const prevIdx = activeScrollLineIdx;
       activeScrollLineIdx = primaryIdx;
+      if (lineCascadeEngine) {
+        const inertiaMode = window.customization && typeof window.customization.get === "function" ? window.customization.get("lyrics.scroll_inertia_mode") || "springy" : "springy";
+        lineCascadeEngine.trigger(lyricDom, prevIdx, primaryIdx, {
+          mode: inertiaMode,
+          reducedMotion
+        });
+      }
     }
     wakeRenderLoop();
   }
@@ -8814,6 +9037,7 @@
       }
       springSettled = updateSpringScroll(delta);
       const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
+      const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta) : true;
       const beatEnvSettled = updateBeatEnvelope(delta);
       const beatSpringSettled = updateBeatSprings(delta);
       if (window.customizationModules && window.customizationModules.reactive) {
@@ -8826,7 +9050,7 @@
       const reactiveSettled = !(window.customizationModules && window.customizationModules.reactive) || window.customizationModules.reactive._allSettled;
       const custArtwork = window.customizationModules && window.customizationModules.artwork;
       const artworkSettled = !custArtwork || !custArtwork._homing && custArtwork.angularVel === 0;
-      springSettled = springSettled && syllableSpringsSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
+      springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
     } catch (err) {
       reportRenderLoopError(err);
     }
@@ -8887,8 +9111,10 @@
     lastArtFillSecond = -1;
     updateTimer(0);
     activeLineIdx = -1;
+    activeScrollLineIdx = -1;
     lastActiveSig = "";
     if (lyricSpringEngine) lyricSpringEngine.clearAll();
+    if (lineCascadeEngine) lineCascadeEngine.clearAll();
     lastRenderEnd = 0;
     lastWrittenScrollTop = -1;
     lastWrittenScrollLeft = -1;
@@ -9220,7 +9446,20 @@
     const scale = BEAT_LEVEL_SCALES[beatLevel] || 0.75;
     sectionDrive = run ? 0.9 + Math.max(0, Math.min(1, run[2])) * 0.25 * scale : 1;
   }
-  function getSyllableSpringOpts(sylDom, progress) {
+  function getActiveLyricFontSizePx() {
+    const cust = typeof window !== "undefined" && window.customization && typeof window.customization.get === "function" ? window.customization : null;
+    const scale = cust ? Number(cust.get("lyrics.font_size_scale")) || 1 : 1;
+    let baseZoom = 30;
+    if (typeof document !== "undefined" && document.documentElement && typeof getComputedStyle === "function") {
+      const raw = getComputedStyle(document.documentElement).getPropertyValue("--lyric-zoom");
+      const parsed = parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0) baseZoom = parsed;
+    }
+    const fsMult = isFullscreen ? 1.7 : 1;
+    const px = baseZoom * scale * fsMult;
+    return Number.isFinite(px) && px > 0 ? px : 36;
+  }
+  function getSyllableSpringOpts(sylDom, progress, lDom) {
     const cust = typeof window !== "undefined" && window.customization && typeof window.customization.get === "function" ? window.customization : null;
     const mainAnimationStyle = cust ? cust.get("lyrics.main_animation_style") || "apple_flow" : "apple_flow";
     const rawIntensity = cust ? cust.get("lyrics.word_motion_intensity") : 1;
@@ -9229,9 +9468,12 @@
     const syllableSettleMs = rawSettle !== void 0 && rawSettle !== null ? Number(rawSettle) : 520;
     const syllablePopEnabled = cust ? cust.get("lyrics.syllable_pop_enabled") !== false : true;
     const syllableStretchEnabled = cust ? cust.get("lyrics.syllable_stretch_enabled") !== false : true;
+    const fontSizePx = getActiveLyricFontSizePx();
     return {
       durationMs: sylDom && sylDom.durationMs || 250,
       progress: progress !== null ? progress : 0.5,
+      fontSizePx,
+      isChorus: Boolean(lDom && lDom.isChorus),
       mainAnimationStyle,
       wordMotionIntensity,
       syllableSettleMs,
@@ -9283,8 +9525,22 @@
         }
       }
     }
+    const springOpts = getSyllableSpringOpts(sylDom, progress, lDom);
     if (lyricSpringEngine) {
-      lyricSpringEngine.setTarget(sylDom, state, getSyllableSpringOpts(sylDom, progress));
+      lyricSpringEngine.setTarget(sylDom, state, springOpts);
+    }
+    if (state === "singing" && !reducedMotion && computeCharWaveBumpFn && sylDom.durationMs >= 650 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.wordMotionIntensity > 0) {
+      sylDom._hasCharWave = true;
+      const p = springOpts.progress;
+      const intensity = Math.max(0, Math.min(2, springOpts.wordMotionIntensity));
+      for (let c = 0; c < sylDom.numChars; c++) {
+        const bump = computeCharWaveBumpFn(c, sylDom.numChars, p) * intensity;
+        const tf = bump > 2e-3 ? `translate3d(0, ${(-0.11 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.055 * bump).toFixed(4)})` : "";
+        if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
+        if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
+      }
+    } else if (sylDom._hasCharWave) {
+      clearCharWaveTransforms(sylDom);
     }
   }
   var GAP_MIN_MS = 3200;
@@ -9437,6 +9693,7 @@
       const wDom = lDom.words[wIdx];
       for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
         const sDom = wDom.syllables[sIdx];
+        clearCharWaveTransforms(sDom);
         if (lyricSpringEngine) lyricSpringEngine.clearOne(sDom);
         setSyllableState(sDom, "future", 0, null, null, lDom);
       }
@@ -9559,7 +9816,9 @@
     }
     renderCreditsInSettings();
     wakeRenderLoop();
+    activeScrollLineIdx = -1;
     if (lyricSpringEngine) lyricSpringEngine.clearAll();
+    if (lineCascadeEngine) lineCascadeEngine.clearAll();
     lastWrittenScrollTop = -1;
     lastWrittenScrollLeft = -1;
     cachedIntroDotsEl = null;
@@ -11688,9 +11947,12 @@
       UNIFIED_SCHEMA_VERSION,
       customizationContract,
       createLyricSpringEngine,
+      createLineCascadeEngine,
+      computeCharWaveBump,
       resolveScrollPreset,
       resolveSyllablePreset,
-      computeSyllableTarget
+      computeSyllableTarget,
+      LINE_CASCADE_PRESETS
     };
     if (!window.UIMotion) {
       window.UIMotion = UIMotion;

@@ -175,6 +175,14 @@ const lyricSpringEngine = (typeof window !== 'undefined' && window.__paprikaModu
   typeof window.__paprikaModules.createLyricSpringEngine === 'function')
   ? window.__paprikaModules.createLyricSpringEngine()
   : null;
+const lineCascadeEngine = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.createLineCascadeEngine === 'function')
+  ? window.__paprikaModules.createLineCascadeEngine()
+  : null;
+const computeCharWaveBumpFn = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.computeCharWaveBump === 'function')
+  ? window.__paprikaModules.computeCharWaveBump
+  : null;
 
 let activeLineIdx = -1;
 let activeScrollLineIdx = -1;
@@ -1926,19 +1934,27 @@ function syncSettingsPanel() {
 // =========================================================
 let reducedMotion = false;
 
-function clearSwayTransforms() {
-  if (lyricSpringEngine) {
-    lyricSpringEngine.clearAll();
-    return;
+function clearCharWaveTransforms(sDom) {
+  if (!sDom || !sDom._hasCharWave) return;
+  sDom._hasCharWave = false;
+  for (let c = 0; c < (sDom.numChars || 0); c++) {
+    if (sDom.baseChars && sDom.baseChars[c]) sDom.baseChars[c].style.transform = '';
+    if (sDom.highlightChars && sDom.highlightChars[c]) sDom.highlightChars[c].style.transform = '';
   }
+}
+
+function clearSwayTransforms() {
+  if (lyricSpringEngine) lyricSpringEngine.clearAll();
+  if (lineCascadeEngine) lineCascadeEngine.clearAll();
   for (let i = 0; i < lyricDom.length; i++) {
     const lDom = lyricDom[i];
-    if (!lDom) continue;
+    if (!lDom || !lDom.words) continue;
     for (let w = 0; w < lDom.words.length; w++) {
       const wDom = lDom.words[w];
       for (let s = 0; s < wDom.syllables.length; s++) {
         const sDom = wDom.syllables[s];
-        if (sDom && sDom.element && sDom.element.style) {
+        clearCharWaveTransforms(sDom);
+        if (!lyricSpringEngine && sDom && sDom.element && sDom.element.style) {
           sDom.element.style.transform = '';
         }
       }
@@ -9876,7 +9892,17 @@ function scrollToActiveCluster(indices) {
 
   const primaryIdx = indices[0];
   if (primaryIdx !== activeScrollLineIdx) {
+    const prevIdx = activeScrollLineIdx;
     activeScrollLineIdx = primaryIdx;
+    if (lineCascadeEngine) {
+      const inertiaMode = (window.customization && typeof window.customization.get === 'function')
+        ? (window.customization.get('lyrics.scroll_inertia_mode') || 'springy')
+        : 'springy';
+      lineCascadeEngine.trigger(lyricDom, prevIdx, primaryIdx, {
+        mode: inertiaMode,
+        reducedMotion,
+      });
+    }
   }
 
   wakeRenderLoop();
@@ -10047,6 +10073,7 @@ function tick() {
 
     springSettled = updateSpringScroll(delta);
     const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
+    const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta) : true;
     const beatEnvSettled = updateBeatEnvelope(delta);
     const beatSpringSettled = updateBeatSprings(delta);
     if (window.customizationModules && window.customizationModules.reactive) {
@@ -10060,7 +10087,7 @@ function tick() {
       || window.customizationModules.reactive._allSettled;
     const custArtwork = window.customizationModules && window.customizationModules.artwork;
     const artworkSettled = !custArtwork || (!custArtwork._homing && custArtwork.angularVel === 0);
-    springSettled = springSettled && syllableSpringsSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
+    springSettled = springSettled && syllableSpringsSettled && lineCascadeSettled && beatSpringSettled && beatEnvSettled && reactiveSettled && artworkSettled;
   } catch (err) {
     // One thrown frame used to kill the whole animation loop: the rAF chain was
     // never re-scheduled and renderLoopActive stayed true, so every later
@@ -10148,8 +10175,10 @@ window.showLoading = function(title, artist) {
   updateTimer(0);
 
   activeLineIdx = -1;
+  activeScrollLineIdx = -1;
   lastActiveSig = "";
   if (lyricSpringEngine) lyricSpringEngine.clearAll();
+  if (lineCascadeEngine) lineCascadeEngine.clearAll();
   lastRenderEnd = 0;
   lastWrittenScrollTop = -1;
   lastWrittenScrollLeft = -1;
@@ -10620,7 +10649,23 @@ function updateSectionDrive(ms) {
 // Reads user customization flags directly and hands targets to
 // lyricSpringEngine (which owns .syllable style.transform exclusively).
 // =========================================================
-function getSyllableSpringOpts(sylDom, progress) {
+function getActiveLyricFontSizePx() {
+  const cust = (typeof window !== 'undefined' && window.customization && typeof window.customization.get === 'function')
+    ? window.customization
+    : null;
+  const scale = cust ? (Number(cust.get('lyrics.font_size_scale')) || 1.0) : 1.0;
+  let baseZoom = 30;
+  if (typeof document !== 'undefined' && document.documentElement && typeof getComputedStyle === 'function') {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue('--lyric-zoom');
+    const parsed = parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) baseZoom = parsed;
+  }
+  const fsMult = isFullscreen ? 1.7 : 1.0;
+  const px = baseZoom * scale * fsMult;
+  return (Number.isFinite(px) && px > 0) ? px : 36;
+}
+
+function getSyllableSpringOpts(sylDom, progress, lDom) {
   const cust = (typeof window !== 'undefined' && window.customization && typeof window.customization.get === 'function')
     ? window.customization
     : null;
@@ -10631,9 +10676,12 @@ function getSyllableSpringOpts(sylDom, progress) {
   const syllableSettleMs = (rawSettle !== undefined && rawSettle !== null) ? Number(rawSettle) : 520;
   const syllablePopEnabled = cust ? (cust.get('lyrics.syllable_pop_enabled') !== false) : true;
   const syllableStretchEnabled = cust ? (cust.get('lyrics.syllable_stretch_enabled') !== false) : true;
+  const fontSizePx = getActiveLyricFontSizePx();
   return {
     durationMs: (sylDom && sylDom.durationMs) || 250,
     progress: progress !== null ? progress : 0.5,
+    fontSizePx,
+    isChorus: Boolean(lDom && lDom.isChorus),
     mainAnimationStyle,
     wordMotionIntensity,
     syllableSettleMs,
@@ -10700,9 +10748,30 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     }
   }
 
-  // Feed the unified critically-damped spring engine (zero transform writes when reducedMotion).
+  // Feed the unified expressive spring engine (zero transform writes when reducedMotion).
+  const springOpts = getSyllableSpringOpts(sylDom, progress, lDom);
   if (lyricSpringEngine) {
-    lyricSpringEngine.setTarget(sylDom, state, getSyllableSpringOpts(sylDom, progress));
+    lyricSpringEngine.setTarget(sylDom, state, springOpts);
+  }
+
+  // Single-pass traveling Gaussian swell on held notes (>= 650ms, zero multi-cycle sine wobble).
+  if (state === 'singing' && !reducedMotion && computeCharWaveBumpFn &&
+      sylDom.durationMs >= 650 && sylDom.numChars > 1 &&
+      springOpts.mainAnimationStyle !== 'minimal_fade' &&
+      springOpts.wordMotionIntensity > 0) {
+    sylDom._hasCharWave = true;
+    const p = springOpts.progress;
+    const intensity = Math.max(0, Math.min(2.0, springOpts.wordMotionIntensity));
+    for (let c = 0; c < sylDom.numChars; c++) {
+      const bump = computeCharWaveBumpFn(c, sylDom.numChars, p) * intensity;
+      const tf = bump > 0.002
+        ? `translate3d(0, ${(-0.11 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.055 * bump).toFixed(4)})`
+        : '';
+      if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
+      if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
+    }
+  } else if (sylDom._hasCharWave) {
+    clearCharWaveTransforms(sylDom);
   }
 }
 
@@ -10951,6 +11020,7 @@ function resetLineToFuture(lDom) {
     const wDom = lDom.words[wIdx];
     for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
       const sDom = wDom.syllables[sIdx];
+      clearCharWaveTransforms(sDom);
       if (lyricSpringEngine) lyricSpringEngine.clearOne(sDom);
       setSyllableState(sDom, 'future', 0, null, null, lDom);
     }
@@ -11136,7 +11206,9 @@ window.loadLyrics = function(data, title, artist, sourceName, initialElapsedMs, 
   }
   renderCreditsInSettings();
   wakeRenderLoop();
+  activeScrollLineIdx = -1;
   if (lyricSpringEngine) lyricSpringEngine.clearAll();
+  if (lineCascadeEngine) lineCascadeEngine.clearAll();
   lastWrittenScrollTop = -1;
   lastWrittenScrollLeft = -1;
   cachedIntroDotsEl = null;
