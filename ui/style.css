@@ -162,11 +162,11 @@ html, body {
   pointer-events: none;
   background:
     linear-gradient(180deg,
-      rgba(6, 6, 10, 0.54) 0%,
-      rgba(6, 6, 10, 0.10) 34%,
-      rgba(6, 6, 10, 0.20) 64%,
-      rgba(6, 6, 10, 0.60) 100%),
-    radial-gradient(125% 95% at 50% 42%, transparent 32%, rgba(6, 6, 10, 0.44) 100%);
+      rgba(6, 6, 10, 0.60) 0%,
+      rgba(6, 6, 10, 0.24) 34%,
+      rgba(6, 6, 10, 0.34) 64%,
+      rgba(6, 6, 10, 0.68) 100%),
+    radial-gradient(125% 95% at 50% 42%, transparent 28%, rgba(6, 6, 10, 0.54) 100%);
 }
 
 /* Dynamic Album Cover Backdrop — the artwork itself, blurred hard and drifting.
@@ -1341,12 +1341,12 @@ body.mini .fx-canvas,
      shared size rather than replacing it, so a zoom, a fullscreen multiplier or a
      font change keeps composing and the line only ever holds the ratio. */
   font-size: calc(var(--lyric-font-size, 30px) * var(--line-fit, 1));
-  letter-spacing: 0.01em;
-  line-height: 1.44;
+  letter-spacing: -0.015em;
+  line-height: 1.32;
   margin-bottom: 28px;
   cursor: pointer;
   color: #ffffff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.45);
+  text-shadow: none;
   transform-origin: left center;
   will-change: auto;
   transition:
@@ -1564,20 +1564,24 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
     ("Drink", "you"), while the trailing edge feathers 4px/12px. Starting opaque
     lets the left glow spread exactly like the top, bottom and trailing spread.
   */
+  /* Wide 12px/28px velvety feather with exact zero-leak endpoints:
+     at --fill: 0 transparent begins at 24px (text start -> 100% hidden);
+     at --fill: 1 opaque reaches calc(100% - 24px) (text end -> 100% revealed). */
+  --_sweep-edge: calc(24px + (100% - 20px) * var(--fill, 0) - 28px);
   -webkit-mask-image: linear-gradient(
     to right,
     #000 0px,
-    #000 calc(24px + (100% - 48px) * var(--fill, 0)),
-    rgba(0, 0, 0, 0.40) calc(24px + (100% - 48px) * var(--fill, 0) + 4px),
-    transparent calc(24px + (100% - 48px) * var(--fill, 0) + 12px),
+    #000 var(--_sweep-edge),
+    rgba(0, 0, 0, 0.45) calc(var(--_sweep-edge) + 12px),
+    transparent calc(var(--_sweep-edge) + 28px),
     transparent 100%
   );
   mask-image: linear-gradient(
     to right,
     #000 0px,
-    #000 calc(24px + (100% - 48px) * var(--fill, 0)),
-    rgba(0, 0, 0, 0.40) calc(24px + (100% - 48px) * var(--fill, 0) + 4px),
-    transparent calc(24px + (100% - 48px) * var(--fill, 0) + 12px),
+    #000 var(--_sweep-edge),
+    rgba(0, 0, 0, 0.45) calc(var(--_sweep-edge) + 12px),
+    transparent calc(var(--_sweep-edge) + 28px),
     transparent 100%
   );
 
@@ -1614,30 +1618,23 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
    only color and glow bloom so nothing competes with the spring solver.
    ========================================================= */
 
-/* Unsung text on the live line stays readable instead of near-invisible. */
+/* Unread base text on the live line: crisp dimmed translucent grey, zero glow. */
+.line.is-active .syllable .syllable-base,
 .line.is-active .syllable.future .syllable-base {
-  color: rgba(255, 255, 255, 0.42);
-}
-
-/* Chorus hooks: warm halo bloom while the line is live (zero bobbing). */
-.line.is-chorus.is-active .syllable.passed .syllable-highlight {
-  text-shadow:
-    0 0 4px rgba(255, 255, 255, 0.72),
-    0 0 14px rgba(255, 255, 255, 0.52),
-    0 0 28px rgba(255, 255, 255, 0.26);
+  color: rgba(255, 255, 255, 0.30);
+  text-shadow: none;
 }
 
 /* Continuous bloom across singing & passed syllables on the live line,
-   driven smoothly by the spring's --syl-energy (0..1) so there is zero
-   abrupt drop when a syllable transitions from singing to passed. */
+   driven smoothly by the spring's --syl-energy (0..1) and --cust-lyric-glow-strength. */
 .line.is-active .syllable.singing .syllable-highlight,
 .line.is-active .syllable.passed .syllable-highlight {
   --_glow-e: var(--syl-energy, 0);
-  --_glow-s: min(1.25, max(0, calc(var(--cust-lyric-glow-strength, 0.4) * 2.5)));
+  --_glow-s: min(1.3, max(0, calc(var(--cust-lyric-glow-strength, 0.4) * 2.5)));
   text-shadow:
-    0 0 calc((2px + 4px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.42 + 0.54 * var(--_glow-e))),
-    0 0 calc((6px + 12px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.22 + 0.56 * var(--_glow-e))),
-    0 0 calc((14px + 20px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.08 + 0.30 * var(--_glow-e)));
+    0 0 calc((2px + 4px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.45 + 0.50 * var(--_glow-e))),
+    0 0 calc((6px + 10px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.24 + 0.54 * var(--_glow-e))),
+    0 0 calc((14px + 18px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.10 + 0.32 * var(--_glow-e)));
 }
 
 /* =========================================================
@@ -1660,7 +1657,8 @@ body.line-sync .line.is-active .syllable .syllable-highlight {
     0 0 calc(26px * var(--_passed-glow)) rgb(255 255 255 / calc(0.22 * var(--_passed-glow)));
 }
 body.line-sync .line.is-active .syllable .syllable-base {
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.30);
+  text-shadow: none;
 }
 
 /* Passed syllable: the intense glow gracefully decays into this soft settle

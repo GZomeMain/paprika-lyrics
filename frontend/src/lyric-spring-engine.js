@@ -63,13 +63,13 @@ export const SCROLL_SPRING_PRESETS = {
   off: { k: 280, c: 33.47 },     // zeta = 1.00
 };
 
-// Cushioned staggered per-line cascade presets (zero frame-0 teleport).
-// baseVel tuned so peak displacement from rest reaches ~12px (springy), ~8px (smooth), ~5px (subtle).
+// Per-line staggered scroll-position spring presets (AMLL-style, zero backward jerk).
+// Matches SCROLL_SPRING_PRESETS so each line glides on the same critically-damped curve.
 export const LINE_CASCADE_PRESETS = {
-  springy: { k: 110, c: 20.5, staggerMs: 55, baseVel: 395 }, // zeta ~= 0.98
-  smooth: { k: 110, c: 20.5, staggerMs: 55, baseVel: 265 },
-  subtle: { k: 110, c: 20.5, staggerMs: 40, baseVel: 165 },
-  off: { k: 0, c: 0, staggerMs: 0, baseVel: 0 },
+  springy: { k: 105, c: 19.45, staggerMs: 48 }, // zeta ~= 0.95
+  smooth: { k: 78, c: 17.66, staggerMs: 38 },   // zeta = 1.00
+  subtle: { k: 115, c: 21.45, staggerMs: 24 },  // zeta = 1.00
+  off: { k: 0, c: 0, staggerMs: 0 },
 };
 
 export const SPRING_MASS = 1.0;
@@ -87,12 +87,35 @@ export const LINE_Y_SETTLE_EPS = 0.08;
 export const LINE_VY_SETTLE_EPS = 0.5;
 
 export const DEFAULT_FONT_SIZE_PX = 36;
-export const SUSTAIN_MIN_DURATION_MS = 550;
-export const CHAR_WAVE_MIN_DURATION_MS = 650;
+export const SUSTAIN_MIN_DURATION_MS = 350;
+export const SUSTAIN_MAX_DURATION_MS = 950;
+export const FAST_MIN_DURATION_MS = 140;
+export const FAST_MAX_DURATION_MS = 320;
 export const CHAR_WAVE_SIGMA = 0.22;
 export const BASELINE_SETTLE_MS = 520;
 export const CHORUS_SWELL_BOOST = 1.15;
 export const PASSED_ACTIVE_ENERGY = 0.42;
+
+/**
+ * Continuous smoothstep sustain weight (0 for <=350ms, ramps smoothly to 1 at 950ms).
+ * Replaces hard binary duration cliffs for held-note scale & char wave.
+ * @param {number} [durationMs=250]
+ * @returns {number}
+ */
+export function computeSustainWeight(durationMs = 250) {
+  const dur = (typeof durationMs === 'number' && Number.isFinite(durationMs)) ? durationMs : 250;
+  return smoothstep(SUSTAIN_MIN_DURATION_MS, SUSTAIN_MAX_DURATION_MS, dur);
+}
+
+/**
+ * Continuous smoothstep fast weight (1 for <=140ms, ramps smoothly to 0 at 320ms).
+ * @param {number} [durationMs=250]
+ * @returns {number}
+ */
+export function computeFastWeight(durationMs = 250) {
+  const dur = (typeof durationMs === 'number' && Number.isFinite(durationMs)) ? durationMs : 250;
+  return 1 - smoothstep(FAST_MIN_DURATION_MS, FAST_MAX_DURATION_MS, dur);
+}
 
 /**
  * @param {number} val
@@ -139,12 +162,14 @@ export function resolveScrollPreset(mode = 'springy') {
 }
 
 /**
- * Resolves syllable spring constants scaled by `syllable_settle_ms` while
- * preserving the exact damping ratio (zeta = c / (2 * sqrt(k * m))).
+ * Resolves syllable spring constants scaled by `syllable_settle_ms` and optional
+ * `durationMs` (`fastWeight` speeds up rapid-fire syllables via `speedMult = 1 + 0.45 * fastWeight`)
+ * while preserving the exact damping ratio (zeta = c / (2 * sqrt(k * m))).
  * @param {string} [style='apple_flow']
  * @param {number} [settleMs=520]
+ * @param {number} [durationMs]
  */
-export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_SETTLE_MS) {
+export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_SETTLE_MS, durationMs) {
   const key = (style && Object.prototype.hasOwnProperty.call(SYLLABLE_SPRING_PRESETS, style))
     ? style
     : 'apple_flow';
@@ -166,7 +191,12 @@ export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_
   const safeSettle = (typeof settleMs === 'number' && Number.isFinite(settleMs) && settleMs > 0)
     ? settleMs
     : BASELINE_SETTLE_MS;
-  const f = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+  const baseF = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+  const fastWeight = (typeof durationMs === 'number' && Number.isFinite(durationMs))
+    ? computeFastWeight(durationMs)
+    : 0;
+  const speedMult = 1 + 0.45 * fastWeight;
+  const f = baseF * speedMult;
   return {
     style: key,
     k: base.k * f * f,
@@ -236,9 +266,12 @@ export function computeSyllableTarget(state, opts = {}) {
     return { yTarget: 0, sTarget: 1.0, eTarget: 0 };
   }
 
-  // state === 'singing': rise smoothly WITH the highlight wipe instead of jumping at onset.
+  // state === 'singing': continuous duration-blended onset & held-note wave.
   const p = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
-  const rise = smoothstep(0, 0.45, p);
+  const fastWeight = computeFastWeight(dur);
+  const sustainWeight = computeSustainWeight(dur);
+  const rampEnd = 0.45 - 0.20 * fastWeight;
+  const rise = smoothstep(0, rampEnd, p);
 
   const restY = popEnabled ? (preset.yRestRatio * fontSize * intensity) : 0;
   let yTarget = (restY * rise) || 0;
@@ -248,24 +281,30 @@ export function computeSyllableTarget(state, opts = {}) {
 
   let eTarget = 0.35 + 0.65 * rise;
 
-  if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
+  if (stretchEnabled && sustainWeight > 0) {
     let heldEnv = 1.0;
     if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
-    else if (p > 0.72) heldEnv = 1.0 - smoothstep(0.72, 1.0, p);
+    else if (p > 0.70) heldEnv = 1.0 - smoothstep(0.70, 1.0, p);
 
-    const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 950, 0.35, 1.0);
     const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1.0;
 
     if (popEnabled) {
-      const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainFactor * intensity;
+      const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity;
       yTarget += heldExtraY * heldEnv;
     }
 
-    const peakBonus = (preset.sPeakMax - 1.0) * sustainFactor * chorusBoost * intensity;
+    const peakBonus = (preset.sPeakMax - 1.0) * sustainWeight * chorusBoost * intensity;
     const sustainScale = 1.0 + peakBonus * heldEnv;
     sTarget = Math.max(sTarget, sustainScale);
 
-    eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * chorusBoost), 0, 1);
+    eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost), 0, 1);
+  }
+
+  // Smoothly blend held/normal targets into the active-line resting plane over the final 30%.
+  if (p > 0.70 && opts.isLineActive) {
+    const tail = smoothstep(0.70, 1.0, p);
+    const passedScale = popEnabled ? (1.0 + (preset.sPassedActive - 1.0) * intensity) : 1.0;
+    sTarget = sTarget + (passedScale - sTarget) * tail;
   }
 
   return { yTarget, sTarget, eTarget };
@@ -273,20 +312,29 @@ export function computeSyllableTarget(state, opts = {}) {
 
 /**
  * Pure single-pass Gaussian traveling bump centered at `progress` (0..1) for
- * held-note character motion (`durationMs >= 650ms`). Smoothly fades at 0 and 1.
+ * held-note character motion. Uses a Hann envelope (`sin(p*PI)^2`) so both value
+ * and slope are zero at `p = 0` and `p = 1`, and optionally scales by
+ * `computeSustainWeight(durationMs)` to eliminate hard duration cliffs.
  * @param {number} charIdx
  * @param {number} numChars
  * @param {number} progress
+ * @param {number} [durationMs]
  * @returns {number} Normalized bump amplitude in [0, 1].
  */
-export function computeCharWaveBump(charIdx, numChars, progress) {
+export function computeCharWaveBump(charIdx, numChars, progress, durationMs) {
   if (numChars <= 1) return 0;
   const p = clamp(progress, 0, 1);
-  const env = smoothstep(0, 0.15, p) * (1 - smoothstep(0.85, 1.0, p));
+  if (p <= 0 || p >= 1) return 0;
+  const s = Math.sin(p * Math.PI);
+  const env = s * s;
   if (env <= 0) return 0;
+  const sustainW = (typeof durationMs === 'number' && Number.isFinite(durationMs))
+    ? computeSustainWeight(durationMs)
+    : 1;
+  if (sustainW <= 0) return 0;
   const norm = charIdx / (numChars - 1);
   const dist = norm - p;
-  return Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA)) * env;
+  return Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA)) * env * sustainW;
 }
 
 /**
@@ -396,7 +444,7 @@ export function createLyricSpringEngine() {
     }
 
     const st = ensureState(sylDom);
-    const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
+    const preset = resolveSyllablePreset(style, opts.syllableSettleMs, opts.durationMs);
     const prevState = st.prevState;
     st.k = preset.k;
     st.c = preset.c;
@@ -563,10 +611,16 @@ export function createLyricSpringEngine() {
 }
 
 /**
- * Pooled JS per-line staggered cascade engine (Apple Music / AMLL signature).
+ * Pooled JS per-line staggered scroll-position spring engine (Apple Music / AMLL feel).
  * Owns ONLY each `.line`'s standalone CSS `style.translate` property (`0 Ypx`).
- * Keeps `y` continuous from its current value and fires a staggered velocity impulse
- * once each line's `delayMs` elapses (zero frame-0 teleport/jump).
+ *
+ * Each visible line maintains its own scalar spring `{ y, vy, targetY, delayMs }`
+ * in scroll-Y space. On every frame:
+ *   offset = baseScrollY - line.y
+ * Visually:
+ *   offsetTop - baseScrollY + (baseScrollY - line.y) === offsetTop - line.y
+ * So each line stays anchored during its stagger delay and glides monotonically
+ * into place with zero backward jerk and full velocity continuity on re-targeting.
  */
 export function createLineCascadeEngine() {
   /** @type {Set<any>} */
@@ -574,16 +628,17 @@ export function createLineCascadeEngine() {
 
   /**
    * @param {any} lDom
+   * @param {number} initialY
    */
-  function ensureState(lDom) {
+  function ensureState(lDom, initialY) {
     if (!lDom._cascade) {
       lDom._cascade = {
-        y: 0,
+        y: initialY,
         vy: 0,
-        k: 110,
-        c: 20.5,
+        targetY: initialY,
+        k: 105,
+        c: 19.45,
         delayMs: 0,
-        pendingVel: 0,
         lastTranslate: '',
       };
     }
@@ -591,52 +646,83 @@ export function createLineCascadeEngine() {
   }
 
   /**
-   * Triggers a staggered directional velocity impulse across visible lines around `activeIdx`.
+   * Sets a staggered scroll-Y target across visible lines (`activeIdx - 3` .. `activeIdx + 7`).
+   * Newly tracked lines initialize to `baseScrollY` (zero frame-0 jump); already-tracked
+   * lines keep their current `y` and `vy` for seamless velocity continuity.
    * @param {any[]} lyricDom
-   * @param {number} prevIdx
    * @param {number} activeIdx
+   * @param {number} prevIdx
+   * @param {number} targetScrollY
+   * @param {number} baseScrollY
    * @param {object} [opts]
    * @param {string} [opts.mode='springy']
    * @param {boolean} [opts.reducedMotion=false]
    */
-  function trigger(lyricDom, prevIdx, activeIdx, opts = {}) {
+  function setScrollTarget(lyricDom, activeIdx, prevIdx, targetScrollY, baseScrollY, opts = {}) {
     if (!lyricDom || lyricDom.length === 0 || typeof activeIdx !== 'number' || activeIdx < 0) return;
     const mode = opts.mode || 'springy';
-    if (opts.reducedMotion || mode === 'off') return;
+    if (opts.reducedMotion || mode === 'off') {
+      clearAll();
+      return;
+    }
     const preset = (Object.prototype.hasOwnProperty.call(LINE_CASCADE_PRESETS, mode))
       ? LINE_CASCADE_PRESETS[mode]
       : LINE_CASCADE_PRESETS.springy;
-    if (preset.k <= 0 || preset.baseVel <= 0) return;
+    if (preset.k <= 0) {
+      clearAll();
+      return;
+    }
 
-    const sign = (typeof prevIdx === 'number' && prevIdx >= 0 && activeIdx < prevIdx) ? -1 : 1;
-    const startIdx = Math.max(0, activeIdx - 2);
-    const endIdx = Math.min(lyricDom.length - 1, activeIdx + 6);
+    const safeTarget = Number.isFinite(targetScrollY) ? Math.max(0, targetScrollY) : 0;
+    const safeBase = Number.isFinite(baseScrollY) ? Math.max(0, baseScrollY) : 0;
+    const isBackward = typeof prevIdx === 'number' && prevIdx >= 0 && activeIdx < prevIdx;
+    const startIdx = Math.max(0, activeIdx - 3);
+    const endIdx = Math.min(lyricDom.length - 1, activeIdx + 7);
+    const exitStepMs = Math.round(preset.staggerMs * 0.6);
 
     for (let i = startIdx; i <= endIdx; i++) {
       const lDom = lyricDom[i];
       if (!lDom || !lDom.element) continue;
-      const st = ensureState(lDom);
-      const dist = Math.abs(i - activeIdx);
-      const falloff = clamp(1 - dist * 0.11, 0.25, 1.0);
-      const delayMs = Math.max(0, (i - activeIdx + 1)) * preset.staggerMs;
+      const wasActive = active.has(lDom);
+      const st = ensureState(lDom, safeBase);
+      if (!wasActive) {
+        st.y = safeBase;
+        st.vy = 0;
+      }
+
+      let delayMs = 0;
+      if (i !== activeIdx) {
+        if (isBackward) {
+          delayMs = i < activeIdx
+            ? Math.min(2, activeIdx - i) * exitStepMs
+            : Math.min(6, i - activeIdx) * preset.staggerMs;
+        } else {
+          delayMs = i > activeIdx
+            ? Math.min(6, i - activeIdx) * preset.staggerMs
+            : Math.min(2, activeIdx - i) * exitStepMs;
+        }
+      }
 
       st.k = preset.k;
       st.c = preset.c;
+      st.targetY = safeTarget;
       st.delayMs = delayMs;
-      st.pendingVel = sign * preset.baseVel * falloff;
       active.add(lDom);
     }
   }
 
   /**
-   * Steps all active line cascade springs by `deltaMs` (clamped & sub-stepped).
+   * Steps all active per-line scroll springs by `deltaMs` (clamped & sub-stepped),
+   * applying the relative offset `baseScrollY - line.y` as `style.translate`.
    * Returns `true` when all lines have settled and cleared `style.translate`.
    * @param {number} deltaMs
+   * @param {number} [baseScrollY=0]
    * @returns {boolean}
    */
-  function step(deltaMs) {
+  function step(deltaMs, baseScrollY = 0) {
     if (active.size === 0) return true;
 
+    const safeBase = Number.isFinite(baseScrollY) ? baseScrollY : 0;
     const clampedMs = clamp(
       (typeof deltaMs === 'number' && Number.isFinite(deltaMs) && deltaMs > 0) ? deltaMs : 16.6,
       0.1,
@@ -657,25 +743,27 @@ export function createLineCascadeEngine() {
         st.delayMs -= clampedMs;
         if (st.delayMs <= 0) {
           st.delayMs = 0;
-          st.vy += st.pendingVel;
-          st.pendingVel = 0;
         }
-      } else if (st.pendingVel !== 0) {
-        st.vy += st.pendingVel;
-        st.pendingVel = 0;
+      } else {
+        for (let i = 0; i < steps; i++) {
+          const a = -st.k * (st.y - st.targetY) - st.c * st.vy;
+          st.vy += a * h;
+          st.y += st.vy * h;
+        }
       }
 
-      for (let i = 0; i < steps; i++) {
-        const a = -st.k * st.y - st.c * st.vy;
-        st.vy += a * h;
-        st.y += st.vy * h;
-      }
-
-      const settled = st.delayMs <= 0 && st.pendingVel === 0 &&
-        Math.abs(st.y) < LINE_Y_SETTLE_EPS && Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
-      if (settled) {
-        st.y = 0;
+      const lineSettled = st.delayMs <= 0 &&
+        Math.abs(st.y - st.targetY) < LINE_Y_SETTLE_EPS &&
+        Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
+      if (lineSettled) {
+        st.y = st.targetY;
         st.vy = 0;
+      }
+
+      const rawOffset = safeBase - st.y;
+      const offset = clamp(rawOffset, -180, 180);
+
+      if (lineSettled && Math.abs(rawOffset) < LINE_Y_SETTLE_EPS) {
         if (st.lastTranslate !== '') {
           st.lastTranslate = '';
           el.style.translate = '';
@@ -684,7 +772,7 @@ export function createLineCascadeEngine() {
         continue;
       }
 
-      const next = `0 ${st.y.toFixed(2)}px`;
+      const next = `0 ${offset.toFixed(2)}px`;
       if (next !== st.lastTranslate) {
         st.lastTranslate = next;
         el.style.translate = next;
@@ -701,10 +789,9 @@ export function createLineCascadeEngine() {
     for (const lDom of active) {
       const st = lDom._cascade;
       if (st) {
-        st.y = 0;
+        st.y = st.targetY;
         st.vy = 0;
         st.delayMs = 0;
-        st.pendingVel = 0;
         st.lastTranslate = '';
       }
       if (lDom && lDom.element && lDom.element.style) {
@@ -715,7 +802,7 @@ export function createLineCascadeEngine() {
   }
 
   return {
-    trigger,
+    setScrollTarget,
     step,
     clearAll,
     getActiveCount: () => active.size,

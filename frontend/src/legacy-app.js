@@ -183,6 +183,18 @@ const computeCharWaveBumpFn = (typeof window !== 'undefined' && window.__paprika
   typeof window.__paprikaModules.computeCharWaveBump === 'function')
   ? window.__paprikaModules.computeCharWaveBump
   : null;
+const computeSustainWeightFn = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.computeSustainWeight === 'function')
+  ? window.__paprikaModules.computeSustainWeight
+  : null;
+const applyLegacySyllableMotionFn = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.applyLegacySyllableMotion === 'function')
+  ? window.__paprikaModules.applyLegacySyllableMotion
+  : null;
+const clearLegacySyllableTransformsFn = (typeof window !== 'undefined' && window.__paprikaModules &&
+  typeof window.__paprikaModules.clearLegacySyllableTransforms === 'function')
+  ? window.__paprikaModules.clearLegacySyllableTransforms
+  : null;
 
 let activeLineIdx = -1;
 let activeScrollLineIdx = -1;
@@ -1954,13 +1966,15 @@ function clearSwayTransforms() {
       for (let s = 0; s < wDom.syllables.length; s++) {
         const sDom = wDom.syllables[s];
         clearCharWaveTransforms(sDom);
-        if (!lyricSpringEngine && sDom && sDom.element && sDom.element.style) {
+        if (clearLegacySyllableTransformsFn) clearLegacySyllableTransformsFn(sDom);
+        if (sDom && sDom.element && sDom.element.style && sDom.element.style.transform) {
           sDom.element.style.transform = '';
         }
       }
     }
   }
 }
+if (typeof window !== 'undefined') window.clearSwayTransforms = clearSwayTransforms;
 
 function applyMotionPreference() {
   document.documentElement.classList.toggle('reduce-motion', reducedMotion);
@@ -6440,6 +6454,12 @@ function syncCustomizationSettingsUI() {
     popBadge.textContent = pop ? 'On' : 'Off';
   }
 
+  const bloomBadge = document.getElementById('cust-leading-edge-bloom-state');
+  if (bloomBadge) {
+    const bloom = cust.get('lyrics.leading_edge_bloom') === true;
+    bloomBadge.textContent = bloom ? 'On' : 'Off';
+  }
+
   const wipeBadge = document.getElementById('cust-gradient-wipe-state');
   if (wipeBadge) {
     const wipe = cust.get('lyrics.gradient_wipe_enabled') !== false;
@@ -9750,6 +9770,7 @@ function applySeek(targetMs) {
   // Open the guard window against pre-seek position echoes (see syncPlayhead).
   lastUserSeekAt = performance.now();
   userScrolledRecently = false;
+  if (lineCascadeEngine) lineCascadeEngine.clearAll();
   resetAllLines();
   lastActiveSig = "";
   // Force every throttled display (on-art + side fills) to refresh now.
@@ -9801,12 +9822,16 @@ function updateSpringScroll(deltaMs) {
     scrollVelocity = 0;
     lastWrittenScrollTop = -1;
     lastWrittenScrollLeft = -1;
+    if (lineCascadeEngine) lineCascadeEngine.clearAll();
     return false;   // manual scrolling: keep the loop alive until it ends
   }
 
   const inertiaMode = (window.customization && typeof window.customization.get === 'function')
     ? (window.customization.get('lyrics.scroll_inertia_mode') || 'springy')
     : 'springy';
+  if ((inertiaMode === 'off' || reducedMotion) && lineCascadeEngine) {
+    lineCascadeEngine.clearAll();
+  }
 
   let k = SPRING_K;
   let d = SPRING_D;
@@ -9863,31 +9888,19 @@ function scrollToActiveCluster(indices) {
   const lastLine = lyricDom[indices[indices.length - 1]];
   if (!firstLine || !lastLine || !firstLine.element || !lastLine.element) return;
 
-  // Read layout geometry BEFORE mutating scroll cascade classes/animations to avoid forced synchronous reflow.
+  // Compute target strictly from untransformed layout geometry (never getBoundingClientRect,
+  // which is polluted by live CSS scale and translate).
   const isVerticalCol = (typeof document !== 'undefined') &&
     (document.documentElement.getAttribute('data-orientation') === 'vertical-column');
   if (isVerticalCol) {
     const clusterLeft = firstLine.element.offsetLeft;
-    const clusterRight = lastLine.element.offsetLeft + lastLine.element.clientWidth;
+    const clusterRight = lastLine.element.offsetLeft + (lastLine.element.offsetWidth || lastLine.element.clientWidth);
     const clusterCenterX = (clusterLeft + clusterRight) / 2;
     targetScrollY = Math.max(0, clusterCenterX - (container.clientWidth / 2));
-  } else if (typeof container.getBoundingClientRect === 'function' && typeof firstLine.element.getBoundingClientRect === 'function') {
-    const cRect = container.getBoundingClientRect();
-    const fRect = firstLine.element.getBoundingClientRect();
-    const lRect = lastLine.element.getBoundingClientRect();
-    if (cRect.height > 0 && fRect.height > 0) {
-      const clusterCenter = (fRect.top + lRect.bottom) / 2;
-      const cCenter = cRect.top + (cRect.height / 2);
-      targetScrollY = Math.max(0, container.scrollTop + (clusterCenter - cCenter));
-    } else {
-      const clusterTop = firstLine.element.offsetTop;
-      const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
-      targetScrollY = Math.max(0, ((clusterTop + clusterBottom) / 2) - (container.clientHeight / 2));
-    }
   } else {
-    const clusterTop = firstLine.element.offsetTop;
-    const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
-    targetScrollY = Math.max(0, ((clusterTop + clusterBottom) / 2) - (container.clientHeight / 2));
+    const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
+    const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
+    targetScrollY = Math.max(0, lineCenterY - (container.clientHeight * 0.32));
   }
 
   const primaryIdx = indices[0];
@@ -9895,13 +9908,25 @@ function scrollToActiveCluster(indices) {
     const prevIdx = activeScrollLineIdx;
     activeScrollLineIdx = primaryIdx;
     if (lineCascadeEngine) {
-      const inertiaMode = (window.customization && typeof window.customization.get === 'function')
-        ? (window.customization.get('lyrics.scroll_inertia_mode') || 'springy')
-        : 'springy';
-      lineCascadeEngine.trigger(lyricDom, prevIdx, primaryIdx, {
-        mode: inertiaMode,
-        reducedMotion,
-      });
+      if (isVerticalCol) {
+        lineCascadeEngine.clearAll();
+      } else {
+        const inertiaMode = (window.customization && typeof window.customization.get === 'function')
+          ? (window.customization.get('lyrics.scroll_inertia_mode') || 'springy')
+          : 'springy';
+        if (inertiaMode === 'off' || reducedMotion || userScrolledRecently) {
+          lineCascadeEngine.clearAll();
+        } else {
+          lineCascadeEngine.setScrollTarget(
+            lyricDom,
+            primaryIdx,
+            prevIdx,
+            targetScrollY,
+            currentScrollY,
+            { mode: inertiaMode, reducedMotion }
+          );
+        }
+      }
     }
   }
 
@@ -9982,24 +10007,27 @@ function updateLineDepthOfField(activeIndices) {
       lDom.element.style.filter = 'none';
       lDom.element.style.opacity = '0.35';
       lDom.element.style.transform = 'scale(0.965)';
+      lDom.element.style.textShadow = 'none';
     } else if (tier === 'active') {
       lDom.element.style.filter = 'none';
       lDom.element.style.opacity = '1';
       lDom.element.style.transform = 'scale(1.025) translateX(2px)';
+      lDom.element.style.textShadow = 'none';
     } else if (tier === 'near') {
-      // Soft immediate neighbor: opacity attenuation avoids costly per-line GPU blur textures
-      lDom.element.style.filter = 'none';
-      lDom.element.style.opacity = '0.48';
-      lDom.element.style.transform = 'scale(0.98)';
+      lDom.element.style.filter = reducedMotion ? 'none' : 'blur(1.0px)';
+      lDom.element.style.opacity = '0.50';
+      lDom.element.style.transform = 'scale(0.985)';
+      lDom.element.style.textShadow = 'none';
     } else if (tier === 'mid') {
-      // Distant lines: use opacity instead of heavy blur filters to save GPU passes
-      lDom.element.style.filter = 'none';
-      lDom.element.style.opacity = '0.22';
-      lDom.element.style.transform = 'scale(0.955)';
+      lDom.element.style.filter = reducedMotion ? 'none' : 'blur(2.0px)';
+      lDom.element.style.opacity = '0.36';
+      lDom.element.style.transform = 'scale(0.97)';
+      lDom.element.style.textShadow = 'none';
     } else {
-      lDom.element.style.filter = 'none';
-      lDom.element.style.opacity = '0.10';
-      lDom.element.style.transform = 'scale(0.935)';
+      lDom.element.style.filter = reducedMotion ? 'none' : 'blur(3.2px)';
+      lDom.element.style.opacity = '0.24';
+      lDom.element.style.transform = 'scale(0.955)';
+      lDom.element.style.textShadow = 'none';
     }
   }
 }
@@ -10073,7 +10101,7 @@ function tick() {
 
     springSettled = updateSpringScroll(delta);
     const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
-    const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta) : true;
+    const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, currentScrollY) : true;
     const beatEnvSettled = updateBeatEnvelope(delta);
     const beatSpringSettled = updateBeatSprings(delta);
     if (window.customizationModules && window.customizationModules.reactive) {
@@ -10708,7 +10736,8 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     if (prevFill === undefined ||
         ((fill === 0 || fill === 1) && prevFill !== fill) ||
         Math.abs(fill - prevFill) >= 0.005) {
-      sylDom.highlightEl.style.setProperty('--fill', fill.toFixed(4));
+      const fillStr = fill.toFixed(4);
+      sylDom.highlightEl.style.setProperty('--fill', fillStr);
       sylDom.fill = fill;
     }
   }
@@ -10749,22 +10778,45 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     }
   }
 
-  // Feed the unified expressive spring engine (zero transform writes when reducedMotion).
   const springOpts = getSyllableSpringOpts(sylDom, progress, lDom, isLineActive);
+
+  // Route Classic Dynamic (Legacy) to its isolated module so modern spring presets stay pure.
+  if (springOpts.mainAnimationStyle === 'classic_vibrato' && !reducedMotion && applyLegacySyllableMotionFn) {
+    if (lyricSpringEngine) lyricSpringEngine.clearOne(sylDom);
+    if (sylDom._hasCharWave) clearCharWaveTransforms(sylDom);
+    applyLegacySyllableMotionFn(sylDom, state, {
+      progress: progress !== null ? progress : springOpts.progress,
+      ms,
+      lDom,
+      amp: motionScaleFactor() * sectionDrive,
+      reducedMotion,
+    });
+    return;
+  }
+
+  // Switching away from Classic Dynamic (Legacy): ensure zero leftover legacy transforms.
+  if (clearLegacySyllableTransformsFn && (sylDom._hasLegacyMotion || sylDom.anticipation)) {
+    clearLegacySyllableTransformsFn(sylDom);
+  }
+
+  // Feed the unified expressive spring engine (zero transform writes when reducedMotion).
   if (lyricSpringEngine) {
     lyricSpringEngine.setTarget(sylDom, state, springOpts);
   }
 
-  // Subtle single-pass traveling Gaussian swell on held notes (>= 650ms, liquid swell not jump).
+  // Smooth duration-blended traveling Gaussian swell with Hann boundary fade (zero cliff).
+  const sustainWeight = computeSustainWeightFn
+    ? computeSustainWeightFn(sylDom.durationMs)
+    : (sylDom.durationMs >= 650 ? 1 : 0);
   if (state === 'singing' && !reducedMotion && computeCharWaveBumpFn &&
-      sylDom.durationMs >= 650 && sylDom.numChars > 1 &&
+      sustainWeight > 0.05 && sylDom.numChars > 1 &&
       springOpts.mainAnimationStyle !== 'minimal_fade' &&
       springOpts.wordMotionIntensity > 0) {
     sylDom._hasCharWave = true;
     const p = springOpts.progress;
     const intensity = Math.max(0, Math.min(2.0, springOpts.wordMotionIntensity));
     for (let c = 0; c < sylDom.numChars; c++) {
-      const bump = computeCharWaveBumpFn(c, sylDom.numChars, p) * intensity;
+      const bump = computeCharWaveBumpFn(c, sylDom.numChars, p, sylDom.durationMs) * intensity;
       const tf = bump > 0.002
         ? `translate3d(0, ${(-0.055 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.035 * bump).toFixed(4)})`
         : '';
@@ -11603,6 +11655,7 @@ function activateLineByIndex(lIdx) {
   // pre-seek echoes of the old position, not corrections.
   lastUserSeekAt = performance.now();
   userScrolledRecently = false;
+  if (lineCascadeEngine) lineCascadeEngine.clearAll();
   lastDisplayedSecond = -1;
   lastSideFillSecond = -1;
   lastArtFillSecond = -1;
@@ -12012,9 +12065,15 @@ function renderProgress(ms) {
     if (activeChanged) {
       lastActiveSig = sig;
       activeLineIdx = currentActiveIndices[0];
-      // Background vocals never steal the scroll anchor while a lead line is active.
-      scrollToActiveCluster(leadActiveIndices.length > 0 ? leadActiveIndices : currentActiveIndices);
       updateLineDepthOfField(currentActiveIndices);
+    }
+    // Single-trigger scroll anchor: pick the newest active lead line so the 420ms
+    // [N, N+1] -> [N+1] overlap never triggers scrollToActiveCluster twice.
+    const scrollAnchorIdx = leadActiveIndices.length > 0
+      ? leadActiveIndices[leadActiveIndices.length - 1]
+      : currentActiveIndices[currentActiveIndices.length - 1];
+    if (scrollAnchorIdx !== activeScrollLineIdx) {
+      scrollToActiveCluster([scrollAnchorIdx]);
     }
   }
 

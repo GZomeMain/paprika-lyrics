@@ -77,6 +77,7 @@
     'lyrics.alignment': 'layout.lyrics_alignment',
     'lyrics.syllableStretchEnabled': 'lyrics.syllable_stretch_enabled',
     'lyrics.syllablePopEnabled': 'lyrics.syllable_pop_enabled',
+    'lyrics.leadingEdgeBloom': 'lyrics.leading_edge_bloom',
     'lyrics.fontFamilySecondary': 'lyrics.font_family_secondary',
     'lyrics.fontFamilyAdlib': 'lyrics.font_family_adlib',
     'lyrics.gradientWipeEnabled': 'lyrics.gradient_wipe_enabled',
@@ -618,6 +619,13 @@
         label: 'Syllable Pop Transient',
         tags: ['typography', 'animation']
       });
+      this.registerProperty('lyrics', 'leading_edge_bloom', {
+        type: 'boolean',
+        default: false,
+        cssVar: '--cust-lyrics-leading-edge-bloom',
+        label: 'Leading-Edge Bloom Pointer',
+        tags: ['typography', 'animation', 'effects']
+      });
       this.registerProperty('lyrics', 'font_family_secondary', {
         type: 'string',
         default: 'inherit',
@@ -669,7 +677,7 @@
       });
       this.registerProperty('lyrics', 'main_animation_style', {
         type: 'select',
-        options: ['apple_flow', 'kinetic_bounce', 'silk_glide', 'minimal_fade'],
+        options: ['apple_flow', 'kinetic_bounce', 'silk_glide', 'minimal_fade', 'classic_vibrato'],
         default: 'apple_flow',
         cssVar: '--cust-main-anim-style',
         label: 'Main Lyric Animation Style',
@@ -1247,6 +1255,10 @@
           } else if (varName === '--cust-lyrics-bevel') {
             if (canSetAttr) {
               rootEl.setAttribute('data-lyrics-bevel', toBoolStr(val));
+            }
+          } else if (varName === '--cust-lyrics-leading-edge-bloom') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-leading-edge-bloom', toBoolStr(val));
             }
           } else if (varName === '--cust-show-album-art') {
             if (canSetAttr) {
@@ -2702,6 +2714,7 @@
     setElemText('cust-bevel-state', Boolean(engine.get('lyrics.bevel_effect')) ? 'On' : 'Off');
     setElemText('cust-syllable-stretch-state', engine.get('lyrics.syllable_stretch_enabled') !== false ? 'On' : 'Off');
     setElemText('cust-syllable-pop-state', engine.get('lyrics.syllable_pop_enabled') !== false ? 'On' : 'Off');
+    setElemText('cust-leading-edge-bloom-state', engine.get('lyrics.leading_edge_bloom') === true ? 'On' : 'Off');
     setElemText('cust-gradient-wipe-state', engine.get('lyrics.gradient_wipe_enabled') !== false ? 'On' : 'Off');
 
     // 3. Visuals & Particle Systems
@@ -2930,6 +2943,9 @@
 
   function onCustomizationSelectChange(path, val) {
     engine.set(path, val);
+    if (path === 'lyrics.main_animation_style' && typeof window.clearSwayTransforms === 'function') {
+      window.clearSwayTransforms();
+    }
   }
 
   function onCustomizationColorChange(path, color) {
@@ -2963,6 +2979,10 @@
 
   function toggleCustomizationSyllablePop() {
     return toggleBooleanSetting('lyrics.syllable_pop_enabled', 'cust-syllable-pop-state', true);
+  }
+
+  function toggleCustomizationLeadingEdgeBloom() {
+    return toggleBooleanSetting('lyrics.leading_edge_bloom', 'cust-leading-edge-bloom-state', false);
   }
 
   function toggleCustomizationGradientWipe() {
@@ -3032,6 +3052,7 @@
     window.toggleCustomizationBeatSync = toggleCustomizationBeatSync;
     window.toggleCustomizationSyllableStretch = toggleCustomizationSyllableStretch;
     window.toggleCustomizationSyllablePop = toggleCustomizationSyllablePop;
+  window.toggleCustomizationLeadingEdgeBloom = toggleCustomizationLeadingEdgeBloom;
     window.toggleCustomizationGradientWipe = toggleCustomizationGradientWipe;
     window.toggleCustomizationBreakdownStasis = toggleCustomizationBreakdownStasis;
     window.toggleCustomizationAuroraMesh = toggleCustomizationAuroraMesh;

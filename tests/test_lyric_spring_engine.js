@@ -63,10 +63,19 @@ async function main() {
     createLyricSpringEngine,
     createLineCascadeEngine,
     computeCharWaveBump,
+    computeSustainWeight,
+    computeFastWeight,
     resolveScrollPreset,
     resolveSyllablePreset,
     computeSyllableTarget,
   } = await import(modUrl);
+  const legacyMotionUrl = pathToFileURL(
+    path.resolve(__dirname, '..', 'frontend', 'src', 'legacy-lyric-motion.js')
+  ).href;
+  const {
+    applyLegacySyllableMotion,
+    clearLegacySyllableTransforms,
+  } = await import(legacyMotionUrl);
 
   // 1. Damping ratios match fluid Apple Music feel
   {
@@ -191,27 +200,107 @@ async function main() {
   }
   console.log('[PASS] Held-note lift/scale, chorus boost, and schema flag gating verified');
 
-  // 5. Cushioned per-line staggered cascade (peak ~12px springy, translate-only ownership)
+  // 5. True AMLL-style per-line staggered scroll springs (zero backward jerk, stagger ordering, continuity, settle)
   {
     const cascade = createLineCascadeEngine();
-    const lines = [0, 1, 2, 3, 4, 5, 6, 7].map(makeLineDom);
-    cascade.trigger(lines, 1, 2, { mode: 'springy', reducedMotion: false });
-    assert.strictEqual(lines[2]._cascade.y, 0, 'Frame-0 trigger must NOT teleport y');
-    assert(lines[4]._cascade.delayMs > lines[2]._cascade.delayMs, 'Lower lines must stagger behind');
+    const lines = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(makeLineDom);
+    const baseStart = 100;
+    const targetEnd = 220;
+    const deltaMs = 16;
 
-    let peakY = 0;
+    // 5a. Initial setScrollTarget initializes y=baseScrollY (zero frame-0 jump) and sets directional stagger delays
+    cascade.setScrollTarget(lines, 2, 1, targetEnd, baseStart, { mode: 'springy', reducedMotion: false });
+    assert.strictEqual(lines[2]._cascade.y, baseStart, 'Active line must initialize to baseScrollY (zero jump)');
+    assert.strictEqual(lines[2]._cascade.delayMs, 0, 'Active line delayMs must be 0');
+    assert.strictEqual(lines[3]._cascade.delayMs, 48, 'activeIdx+1 must trail by 48ms (springy)');
+    assert.strictEqual(lines[4]._cascade.delayMs, 96, 'activeIdx+2 must trail by 96ms (springy)');
+    assert.strictEqual(lines[1]._cascade.delayMs, Math.round(48 * 0.6), 'activeIdx-1 must use 0.6x exit stagger');
+
+    // Verify smooth preset uses 38ms and subtle uses 24ms
+    {
+      const cSmooth = createLineCascadeEngine();
+      const lSmooth = [0, 1, 2, 3, 4].map(makeLineDom);
+      cSmooth.setScrollTarget(lSmooth, 1, 0, 100, 0, { mode: 'smooth' });
+      assert.strictEqual(lSmooth[2]._cascade.delayMs, 38);
+      assert.strictEqual(lSmooth[3]._cascade.delayMs, 76);
+
+      const cSubtle = createLineCascadeEngine();
+      const lSubtle = [0, 1, 2, 3, 4].map(makeLineDom);
+      cSubtle.setScrollTarget(lSubtle, 1, 0, 100, 0, { mode: 'subtle' });
+      assert.strictEqual(lSubtle[2]._cascade.delayMs, 24);
+      assert.strictEqual(lSubtle[3]._cascade.delayMs, 48);
+    }
+
+    // 5b. Simulate critically-damped baseScrollY alongside per-line springs:
+    //     check monotonicity (zero backward jerk) and stagger movement ordering.
+    const smoothCascade = createLineCascadeEngine();
+    const sLines = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ ...makeLineDom(i), offsetTop: i * 80 }));
+    let baseScrollY = baseStart;
+    let baseVy = 0;
+    smoothCascade.setScrollTarget(sLines, 2, 1, targetEnd, baseStart, { mode: 'smooth', reducedMotion: false });
+    const prevY = sLines.map((l) => (l._cascade ? l._cascade.y : baseStart));
+    const prevVisualY = sLines.map((l) => l.offsetTop - (l._cascade ? l._cascade.y : baseStart));
+
+    // After 1 frame (16ms): activeIdx (2) has moved, activeIdx+1 (3) and activeIdx+2 (4) are still anchored
     let settled = false;
     let frames = 0;
-    while (!settled && frames < 240) {
-      settled = cascade.step(16.6);
-      if (Math.abs(lines[2]._cascade.y) > peakY) peakY = Math.abs(lines[2]._cascade.y);
-      assert.strictEqual(lines[2].element.style.transform, '', 'Cascade must NEVER touch style.transform');
+    while (!settled && frames < 300) {
+      const a = -78 * (baseScrollY - targetEnd) - 17.66 * baseVy;
+      baseVy += a * (deltaMs / 1000);
+      baseScrollY += baseVy * (deltaMs / 1000);
+      if (Math.abs(baseScrollY - targetEnd) < 0.05 && Math.abs(baseVy) < 0.2) {
+        baseScrollY = targetEnd;
+        baseVy = 0;
+      }
+
+      settled = smoothCascade.step(deltaMs, baseScrollY);
+      if (frames === 0) {
+        assert(sLines[2]._cascade.y > baseStart, 'Active line must start moving immediately');
+        assert.strictEqual(sLines[3]._cascade.y, baseStart, 'activeIdx+1 must stay anchored during stagger delay');
+        assert.strictEqual(sLines[4]._cascade.y, baseStart, 'activeIdx+2 must stay anchored during stagger delay');
+      }
+      if (frames === 3) {
+        assert(sLines[3]._cascade.y > baseStart, 'activeIdx+1 must move after 38ms stagger elapses');
+        assert.strictEqual(sLines[4]._cascade.y, baseStart, 'activeIdx+2 must still be anchored at 64ms (<76ms)');
+      }
+
+      for (let i = 0; i < sLines.length; i++) {
+        const l = sLines[i];
+        if (!l._cascade) continue;
+        const visualY = l.offsetTop - l._cascade.y;
+        assert(l._cascade.y >= prevY[i] - 1e-6, `Line ${i} y decreased (backward jerk): ${prevY[i]} -> ${l._cascade.y}`);
+        assert(visualY <= prevVisualY[i] + 1e-6, `Line ${i} moved backward visually: ${prevVisualY[i]} -> ${visualY}`);
+        prevY[i] = l._cascade.y;
+        prevVisualY[i] = visualY;
+        assert.strictEqual(l.element.style.transform, '', 'Cascade must NEVER touch style.transform');
+      }
       frames++;
     }
-    assert(peakY >= 9 && peakY <= 15, `Springy cascade peak displacement expected ~12px, got ${peakY.toFixed(2)}px`);
-    assert.strictEqual(settled, true);
-    assert.strictEqual(lines[2].element.style.translate, '');
-    console.log(`[PASS] Cushioned line cascade (peak ${peakY.toFixed(1)}px), translate-only ownership, and settle (${frames} frames)`);
+    assert.strictEqual(settled, true, 'Per-line scroll springs must settle cleanly');
+    assert.strictEqual(smoothCascade.isSettled(), true);
+    for (let i = 0; i < sLines.length; i++) {
+      assert.strictEqual(sLines[i].element.style.translate, '', `Line ${i} translate must clear at rest`);
+    }
+
+    // 5c. Rapid re-targeting preserves y and vy continuity (no snap)
+    const rtCascade = createLineCascadeEngine();
+    const rtLines = [0, 1, 2, 3, 4, 5].map(makeLineDom);
+    rtCascade.setScrollTarget(rtLines, 1, 0, 100, 0, { mode: 'springy' });
+    for (let f = 0; f < 5; f++) rtCascade.step(16, 40);
+    const yMid = rtLines[1]._cascade.y;
+    const vyMid = rtLines[1]._cascade.vy;
+    assert(yMid > 0 && vyMid > 0, 'Mid-flight line should have positive y and vy');
+    rtCascade.setScrollTarget(rtLines, 2, 1, 220, 40, { mode: 'springy' });
+    assert.strictEqual(rtLines[1]._cascade.y, yMid, 'Re-targeting must preserve current y');
+    assert.strictEqual(rtLines[1]._cascade.vy, vyMid, 'Re-targeting must preserve current vy');
+    assert.strictEqual(rtLines[1]._cascade.targetY, 220, 'Re-targeting must update targetY');
+
+    // 5d. off / reducedMotion clearAll cleanly
+    rtCascade.setScrollTarget(rtLines, 2, 1, 220, 40, { mode: 'off' });
+    assert.strictEqual(rtCascade.isSettled(), true);
+    assert.strictEqual(rtLines[1].element.style.translate, '');
+
+    console.log(`[PASS] AMLL per-line scroll springs: monotonic, staggered, velocity-continuous, settled (${frames} frames)`);
   }
 
   // 6. Single-pass Gaussian char wave bump peaks at progress and fades to 0 at boundaries
@@ -237,11 +326,124 @@ async function main() {
   }
   console.log('[PASS] reducedMotion and minimal_fade produce zero transform writes');
 
-  // 8. Static audit: zero legacy wobble CSS/JS & smooth 0.48s line transition
+  // 8. Continuous duration blending (no 550ms/650ms cliffs), fastWeight zeta preservation, & Hann boundary fade
+  {
+    const durs = [180, 350, 550, 650, 950];
+    const scales = durs.map((d) => computeSyllableTarget('singing', {
+      durationMs: d,
+      progress: 0.5,
+      fontSizePx: 36,
+      mainAnimationStyle: 'apple_flow',
+      isLineActive: true,
+    }).sTarget);
+    for (let i = 1; i < scales.length; i++) {
+      assert(scales[i] >= scales[i - 1], `Expected monotonic scale ramp across ${durs[i - 1]}ms -> ${durs[i]}ms`);
+      assert(scales[i] - scales[i - 1] < 0.035, `Discontinuous jump detected across ${durs[i - 1]}ms -> ${durs[i]}ms`);
+    }
+    assert.strictEqual(computeSustainWeight(350), 0);
+    assert(computeSustainWeight(550) > 0 && computeSustainWeight(550) < 0.5);
+    assert(computeSustainWeight(650) > computeSustainWeight(550));
+    assert.strictEqual(computeSustainWeight(950), 1);
+
+    // Adjacent 1ms checks around old 550ms / 650ms cliffs
+    const s549 = computeSyllableTarget('singing', { durationMs: 549, progress: 0.5, isLineActive: true }).sTarget;
+    const s550 = computeSyllableTarget('singing', { durationMs: 550, progress: 0.5, isLineActive: true }).sTarget;
+    assert(Math.abs(s550 - s549) < 0.001, 'Old 550ms cliff must be gone');
+    const w649 = computeCharWaveBump(2, 5, 0.5, 649);
+    const w650 = computeCharWaveBump(2, 5, 0.5, 650);
+    assert(Math.abs(w650 - w649) < 0.005, 'Old 650ms char-wave cliff must be gone');
+
+    // Hann envelope zero value and near-zero slope near p=0 and p=1
+    assert(computeCharWaveBump(2, 5, 0.01, 950) < 0.001);
+    assert(computeCharWaveBump(2, 5, 0.99, 950) < 0.001);
+
+    // fastWeight speeds up short syllables while preserving exact damping ratio zeta
+    const zeta = (p) => p.c / (2 * Math.sqrt(p.k * p.m));
+    const pFast = resolveSyllablePreset('apple_flow', 520, 140);
+    const pNorm = resolveSyllablePreset('apple_flow', 520, 400);
+    assert(computeFastWeight(140) === 1 && computeFastWeight(320) === 0);
+    assert(pFast.k > pNorm.k * 1.9, 'Fast syllable spring must be significantly stiffer/faster');
+    assert(Math.abs(zeta(pFast) - zeta(pNorm)) < 0.001, 'fastWeight must preserve exact damping ratio zeta');
+  }
+  console.log('[PASS] Continuous duration blending, Hann fade, and fastWeight zeta preservation verified');
+
+  // 9. Static audit: classic_vibrato registered everywhere & clears cleanly when switching back
   const root = path.resolve(__dirname, '..');
   const styleCss = fs.readFileSync(path.join(root, 'ui', 'style.css'), 'utf8');
   const custCss = fs.readFileSync(path.join(root, 'ui', 'customization.css'), 'utf8');
+  const custPy = fs.readFileSync(path.join(root, 'core', 'customization.py'), 'utf8');
+  const custJs = fs.readFileSync(path.join(root, 'ui', 'customization.js'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(root, 'ui', 'index.html'), 'utf8');
   const legacyApp = fs.readFileSync(path.join(root, 'frontend', 'src', 'legacy-app.js'), 'utf8');
+
+  assert(custPy.includes('"classic_vibrato"'), 'core/customization.py must register classic_vibrato');
+  assert(custJs.includes("'classic_vibrato'"), 'ui/customization.js must register classic_vibrato');
+  assert(indexHtml.includes('<option value="classic_vibrato">Classic Dynamic (Legacy)</option>'), 'ui/index.html must include Classic Dynamic (Legacy) option');
+
+  // 10. Leading-Edge Bloom Pointer (glyph-only, no ::after orb) & scoped classic_vibrato CSS
+  assert(custPy.includes('name="leading_edge_bloom"'), 'core/customization.py must register leading_edge_bloom');
+  assert(custJs.includes("'leading_edge_bloom'"), 'ui/customization.js must register leading_edge_bloom');
+  assert(custJs.includes("rootEl.setAttribute('data-leading-edge-bloom'"), 'ui/customization.js must bind data-leading-edge-bloom');
+  assert(indexHtml.includes('id="cust-toggle-leading-edge-bloom"'), 'ui/index.html must include leading-edge bloom toggle');
+  assert(!custCss.includes('.syllable.singing::after'), 'customization.css must NOT contain floating ::after white orb');
+  assert(custCss.includes('html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable.singing'), 'customization.css must scope leading-edge bloom to active singing syllable');
+  assert(custCss.includes('html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable.singing .syllable-highlight'), 'customization.css must apply leading-edge bloom directly to .syllable-highlight');
+  assert(custCss.includes('transform-origin: left center;'), 'customization.css must set left center transform-origin');
+  assert(custCss.includes('filter: brightness(1.06);'), 'customization.css must boost glyph brightness during active sweep');
+
+  // Verify classic_vibrato CSS is strictly scoped and preserves origin/main accents
+  assert(custCss.includes('html[data-main-anim-style="classic_vibrato"]:not(.reduce-motion) #lyrics-container .line.is-active .syllable.passed'), 'classic_vibrato CSS must be strictly scoped');
+  assert(custCss.includes('html[data-main-anim-style="classic_vibrato"]:not(.reduce-motion) #lyrics-container .line.is-active .syllable.singing'), 'classic_vibrato singing scale must be strictly scoped');
+  assert(custCss.includes('html[data-main-anim-style="classic_vibrato"]:not(.reduce-motion) #lyrics-container .line.is-chorus.is-active .word-group'), 'classic_vibrato chorus-breathe must be strictly scoped');
+  assert(custCss.includes('html[data-main-anim-style="classic_vibrato"]:not(.reduce-motion) #lyrics-container .line.backing-vocal.is-active .word-group'), 'classic_vibrato backing-float must be strictly scoped');
+
+  // Verify origin/main MOTION_VARIANTS pools exist and word-level variant sharing works
+  const { MOTION_VARIANTS } = await import(legacyMotionUrl);
+  for (const pool of ['normal', 'fast', 'hold', 'backing', 'chorus', 'chorusHold', 'adlib']) {
+    assert(Array.isArray(MOTION_VARIANTS[pool]) && MOTION_VARIANTS[pool].length > 0, `MOTION_VARIANTS.${pool} must be populated`);
+  }
+  {
+    const mkEl = () => ({ style: { transform: '' } });
+    const mkSyl = () => ({
+      durationMs: 420,
+      startTimeMs: 1000,
+      numChars: 2,
+      parity: 0,
+      baseEl: mkEl(),
+      highlightEl: mkEl(),
+      baseChars: [mkEl(), mkEl()],
+      highlightChars: [mkEl(), mkEl()],
+    });
+    const s1 = mkSyl();
+    const s2 = mkSyl();
+    const lDom = { index: 1, isChorus: false, words: [{ syllables: [s1, s2] }] };
+    applyLegacySyllableMotion(s1, 'singing', { progress: 0.5, ms: 1200, lDom, amp: 1 });
+    applyLegacySyllableMotion(s2, 'singing', { progress: 0.5, ms: 1200, lDom, amp: 1 });
+    assert.strictEqual(s1.variant, s2.variant, 'Syllables in the same word must share a variant like origin/main');
+  }
+  console.log('[PASS] Glyph-only Leading-Edge Bloom & strictly scoped origin/main classic_vibrato verified');
+
+  {
+    const mkEl = () => ({ style: { transform: '' } });
+    const sDom = {
+      durationMs: 1100,
+      startTimeMs: 1000,
+      numChars: 4,
+      parity: 0,
+      baseEl: mkEl(),
+      highlightEl: mkEl(),
+      baseChars: [mkEl(), mkEl(), mkEl(), mkEl()],
+      highlightChars: [mkEl(), mkEl(), mkEl(), mkEl()],
+    };
+    const lDom = { index: 0, isChorus: true, words: [{ syllables: [sDom] }] };
+    applyLegacySyllableMotion(sDom, 'singing', { progress: 0.5, ms: 1550, lDom, amp: 1 });
+    assert(sDom.baseEl.style.transform !== '' || sDom.baseChars.some((c) => c.style.transform !== ''), 'Legacy motion must apply transform');
+    clearLegacySyllableTransforms(sDom);
+    assert.strictEqual(sDom.baseEl.style.transform, '');
+    assert.strictEqual(sDom.highlightEl.style.transform, '');
+    assert(sDom.baseChars.every((c) => c.style.transform === ''), 'Legacy char transforms must clear completely');
+  }
+
   assert(custCss.includes('transform 0.48s cubic-bezier(0.22, 1, 0.36, 1)'), 'Line transition must be 0.48s eased');
   for (const dead of ['line-breathe', 'part-up', 'part-down', 'chorus-breathe', 'backing-float']) {
     assert(!styleCss.includes(dead), `ui/style.css must not contain removed animation ${dead}`);
@@ -252,7 +454,7 @@ async function main() {
   for (const dead of ['MOTION_VARIANTS', 'pickVariant', 'anticipationBias', 'leanTransform', 'leanRelease', 'inertiaOffset', 'has-growing', 'part-up', 'part-down']) {
     assert(!legacyApp.includes(dead), `frontend/src/legacy-app.js must not contain removed symbol ${dead}`);
   }
-  console.log('[PASS] Smooth 0.48s line transition & zero legacy wobble code verified');
+  console.log('[PASS] classic_vibrato registration, legacy transform cleanup, and static audit verified');
 
   console.log('\n>>> ALL APPLE MUSIC ELEVATION WAVE & CASCADE TESTS PASSED! <<<');
 }

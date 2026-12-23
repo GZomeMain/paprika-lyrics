@@ -106,15 +106,15 @@
         // Depth of field tier metrics
         idleOpacity: 0.35,
         idleScale: 0.965,
-        nearOpacity: 0.45,
-        nearScale: 0.98,
+        nearOpacity: 0.50,
+        nearScale: 0.985,
         nearBlur: 1.0,
-        midOpacity: 0.22,
-        midScale: 0.955,
-        midBlur: 2.2,
-        farOpacity: 0.10,
-        farScale: 0.935,
-        farBlur: 3.5,
+        midOpacity: 0.36,
+        midScale: 0.97,
+        midBlur: 2.0,
+        farOpacity: 0.24,
+        farScale: 0.955,
+        farBlur: 3.2,
         passedOpacity: 0.35,
 
         // Alignment, Dock & Spacing
@@ -638,23 +638,19 @@
           el.style.filter = 'none';
           el.style.opacity = String(opts.idleOpacity);
           el.style.transform = `scale(${opts.idleScale})`;
+          el.style.textShadow = 'none';
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.idleOpacity);
         } else if (tier === 'active') {
-          // Active glow renders via CSS text-shadow (--cust-lyrics-active-glow) in one pass;
-          // avoid per-frame drop-shadow filter repaints or fontWeight/wdth reflows.
+          // Active glow renders strictly on .syllable-highlight via --syl-energy.
           el.style.filter = 'none';
           el.style.opacity = '1';
           el.style.transform = activeTransform;
+          el.style.textShadow = 'none';
 
           if (opts.bevelStroke && opts.bevelStroke !== 'none') {
             el.style.webkitTextStroke = opts.bevelStroke;
           } else if (wasActive) {
             el.style.webkitTextStroke = '';
-          }
-          if (opts.textShadow && opts.textShadow !== 'none') {
-            el.style.textShadow = opts.textShadow;
-          } else if (wasActive) {
-            el.style.textShadow = '';
           }
         } else if (tier === 'near') {
           const skipBlur = (typeof document !== 'undefined') && (
@@ -664,6 +660,7 @@
           el.style.filter = (!skipBlur && opts.nearBlur > 0) ? `blur(${opts.nearBlur}px)` : 'none';
           el.style.opacity = String(opts.nearOpacity);
           el.style.transform = `scale(${opts.nearScale})`;
+          el.style.textShadow = 'none';
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.nearOpacity);
         } else if (tier === 'mid') {
           const skipBlur = (typeof document !== 'undefined') && (
@@ -673,6 +670,7 @@
           el.style.filter = (!skipBlur && opts.midBlur > 0) ? `blur(${opts.midBlur}px)` : 'none';
           el.style.opacity = String(opts.midOpacity);
           el.style.transform = `scale(${opts.midScale})`;
+          el.style.textShadow = 'none';
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.midOpacity);
         } else {
           const skipBlur = (typeof document !== 'undefined') && (
@@ -682,6 +680,7 @@
           el.style.filter = (!skipBlur && opts.farBlur > 0) ? `blur(${opts.farBlur}px)` : 'none';
           el.style.opacity = String(opts.farOpacity);
           el.style.transform = `scale(${opts.farScale})`;
+          el.style.textShadow = 'none';
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.farOpacity);
         }
       }

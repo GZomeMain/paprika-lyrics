@@ -14,11 +14,24 @@ import {
   createLyricSpringEngine,
   createLineCascadeEngine,
   computeCharWaveBump,
+  computeSustainWeight,
+  computeFastWeight,
   resolveScrollPreset,
   resolveSyllablePreset,
   computeSyllableTarget,
   LINE_CASCADE_PRESETS,
 } from './lyric-spring-engine.js';
+import {
+  MOTION_VARIANTS,
+  QUIET_FALLBACKS,
+  variantPoolFor,
+  pickVariant,
+  anticipationBias,
+  leanTransform,
+  leanRelease,
+  applyLegacySyllableMotion,
+  clearLegacySyllableTransforms,
+} from './legacy-lyric-motion.js';
 
 if (typeof window !== 'undefined') {
   window.__paprikaModules = {
@@ -31,10 +44,21 @@ if (typeof window !== 'undefined') {
     createLyricSpringEngine,
     createLineCascadeEngine,
     computeCharWaveBump,
+    computeSustainWeight,
+    computeFastWeight,
     resolveScrollPreset,
     resolveSyllablePreset,
     computeSyllableTarget,
     LINE_CASCADE_PRESETS,
+    MOTION_VARIANTS,
+    QUIET_FALLBACKS,
+    variantPoolFor,
+    pickVariant,
+    anticipationBias,
+    leanTransform,
+    leanRelease,
+    applyLegacySyllableMotion,
+    clearLegacySyllableTransforms,
   };
   if (!window.UIMotion) {
     window.UIMotion = UIMotion;

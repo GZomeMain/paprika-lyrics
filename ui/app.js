@@ -350,11 +350,13 @@
     // zeta = 1.00
   };
   var LINE_CASCADE_PRESETS = {
-    springy: { k: 110, c: 20.5, staggerMs: 55, baseVel: 395 },
-    // zeta ~= 0.98
-    smooth: { k: 110, c: 20.5, staggerMs: 55, baseVel: 265 },
-    subtle: { k: 110, c: 20.5, staggerMs: 40, baseVel: 165 },
-    off: { k: 0, c: 0, staggerMs: 0, baseVel: 0 }
+    springy: { k: 105, c: 19.45, staggerMs: 48 },
+    // zeta ~= 0.95
+    smooth: { k: 78, c: 17.66, staggerMs: 38 },
+    // zeta = 1.00
+    subtle: { k: 115, c: 21.45, staggerMs: 24 },
+    // zeta = 1.00
+    off: { k: 0, c: 0, staggerMs: 0 }
   };
   var SPRING_MASS = 1;
   var MAX_DT_MS = 45;
@@ -368,11 +370,22 @@
   var LINE_Y_SETTLE_EPS = 0.08;
   var LINE_VY_SETTLE_EPS = 0.5;
   var DEFAULT_FONT_SIZE_PX = 36;
-  var SUSTAIN_MIN_DURATION_MS = 550;
+  var SUSTAIN_MIN_DURATION_MS = 350;
+  var SUSTAIN_MAX_DURATION_MS = 950;
+  var FAST_MIN_DURATION_MS = 140;
+  var FAST_MAX_DURATION_MS = 320;
   var CHAR_WAVE_SIGMA = 0.22;
   var BASELINE_SETTLE_MS = 520;
   var CHORUS_SWELL_BOOST = 1.15;
   var PASSED_ACTIVE_ENERGY = 0.42;
+  function computeSustainWeight(durationMs = 250) {
+    const dur = typeof durationMs === "number" && Number.isFinite(durationMs) ? durationMs : 250;
+    return smoothstep(SUSTAIN_MIN_DURATION_MS, SUSTAIN_MAX_DURATION_MS, dur);
+  }
+  function computeFastWeight(durationMs = 250) {
+    const dur = typeof durationMs === "number" && Number.isFinite(durationMs) ? durationMs : 250;
+    return 1 - smoothstep(FAST_MIN_DURATION_MS, FAST_MAX_DURATION_MS, dur);
+  }
   function clamp(val, min, max) {
     return val < min ? min : val > max ? max : val;
   }
@@ -388,7 +401,7 @@
     const preset = SCROLL_SPRING_PRESETS[key];
     return { k: preset.k, c: preset.c, m: SPRING_MASS };
   }
-  function resolveSyllablePreset(style = "apple_flow", settleMs = BASELINE_SETTLE_MS) {
+  function resolveSyllablePreset(style = "apple_flow", settleMs = BASELINE_SETTLE_MS, durationMs) {
     const key = style && Object.prototype.hasOwnProperty.call(SYLLABLE_SPRING_PRESETS, style) ? style : "apple_flow";
     const base = SYLLABLE_SPRING_PRESETS[key];
     if (key === "minimal_fade") {
@@ -406,7 +419,10 @@
       };
     }
     const safeSettle = typeof settleMs === "number" && Number.isFinite(settleMs) && settleMs > 0 ? settleMs : BASELINE_SETTLE_MS;
-    const f = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+    const baseF = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+    const fastWeight = typeof durationMs === "number" && Number.isFinite(durationMs) ? computeFastWeight(durationMs) : 0;
+    const speedMult = 1 + 0.45 * fastWeight;
+    const f = baseF * speedMult;
     return {
       style: key,
       k: base.k * f * f,
@@ -452,37 +468,48 @@
       return { yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const p = clamp(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
-    const rise = smoothstep(0, 0.45, p);
+    const fastWeight = computeFastWeight(dur);
+    const sustainWeight = computeSustainWeight(dur);
+    const rampEnd = 0.45 - 0.2 * fastWeight;
+    const rise = smoothstep(0, rampEnd, p);
     const restY = popEnabled ? preset.yRestRatio * fontSize * intensity : 0;
     let yTarget = restY * rise || 0;
     const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity : 1;
     let sTarget = 1 + (normalScale - 1) * rise;
     let eTarget = 0.35 + 0.65 * rise;
-    if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
+    if (stretchEnabled && sustainWeight > 0) {
       let heldEnv = 1;
       if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
-      else if (p > 0.72) heldEnv = 1 - smoothstep(0.72, 1, p);
-      const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 950, 0.35, 1);
+      else if (p > 0.7) heldEnv = 1 - smoothstep(0.7, 1, p);
       const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1;
       if (popEnabled) {
-        const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainFactor * intensity;
+        const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity;
         yTarget += heldExtraY * heldEnv;
       }
-      const peakBonus = (preset.sPeakMax - 1) * sustainFactor * chorusBoost * intensity;
+      const peakBonus = (preset.sPeakMax - 1) * sustainWeight * chorusBoost * intensity;
       const sustainScale = 1 + peakBonus * heldEnv;
       sTarget = Math.max(sTarget, sustainScale);
-      eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * chorusBoost), 0, 1);
+      eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost), 0, 1);
+    }
+    if (p > 0.7 && opts.isLineActive) {
+      const tail = smoothstep(0.7, 1, p);
+      const passedScale = popEnabled ? 1 + (preset.sPassedActive - 1) * intensity : 1;
+      sTarget = sTarget + (passedScale - sTarget) * tail;
     }
     return { yTarget, sTarget, eTarget };
   }
-  function computeCharWaveBump(charIdx, numChars, progress) {
+  function computeCharWaveBump(charIdx, numChars, progress, durationMs) {
     if (numChars <= 1) return 0;
     const p = clamp(progress, 0, 1);
-    const env = smoothstep(0, 0.15, p) * (1 - smoothstep(0.85, 1, p));
+    if (p <= 0 || p >= 1) return 0;
+    const s = Math.sin(p * Math.PI);
+    const env = s * s;
     if (env <= 0) return 0;
+    const sustainW = typeof durationMs === "number" && Number.isFinite(durationMs) ? computeSustainWeight(durationMs) : 1;
+    if (sustainW <= 0) return 0;
     const norm = charIdx / (numChars - 1);
     const dist = norm - p;
-    return Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA)) * env;
+    return Math.exp(-(dist * dist) / (2 * CHAR_WAVE_SIGMA * CHAR_WAVE_SIGMA)) * env * sustainW;
   }
   function formatTransform(y, s) {
     return `translate3d(0, ${y.toFixed(3)}px, 0) scale(${s.toFixed(4)})`;
@@ -561,7 +588,7 @@
         }
       }
       const st = ensureState(sylDom);
-      const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
+      const preset = resolveSyllablePreset(style, opts.syllableSettleMs, opts.durationMs);
       const prevState = st.prevState;
       st.k = preset.k;
       st.c = preset.c;
@@ -696,45 +723,65 @@
   }
   function createLineCascadeEngine() {
     const active = /* @__PURE__ */ new Set();
-    function ensureState(lDom) {
+    function ensureState(lDom, initialY) {
       if (!lDom._cascade) {
         lDom._cascade = {
-          y: 0,
+          y: initialY,
           vy: 0,
-          k: 110,
-          c: 20.5,
+          targetY: initialY,
+          k: 105,
+          c: 19.45,
           delayMs: 0,
-          pendingVel: 0,
           lastTranslate: ""
         };
       }
       return lDom._cascade;
     }
-    function trigger(lyricDom2, prevIdx, activeIdx, opts = {}) {
+    function setScrollTarget(lyricDom2, activeIdx, prevIdx, targetScrollY2, baseScrollY, opts = {}) {
       if (!lyricDom2 || lyricDom2.length === 0 || typeof activeIdx !== "number" || activeIdx < 0) return;
       const mode = opts.mode || "springy";
-      if (opts.reducedMotion || mode === "off") return;
+      if (opts.reducedMotion || mode === "off") {
+        clearAll();
+        return;
+      }
       const preset = Object.prototype.hasOwnProperty.call(LINE_CASCADE_PRESETS, mode) ? LINE_CASCADE_PRESETS[mode] : LINE_CASCADE_PRESETS.springy;
-      if (preset.k <= 0 || preset.baseVel <= 0) return;
-      const sign = typeof prevIdx === "number" && prevIdx >= 0 && activeIdx < prevIdx ? -1 : 1;
-      const startIdx = Math.max(0, activeIdx - 2);
-      const endIdx = Math.min(lyricDom2.length - 1, activeIdx + 6);
+      if (preset.k <= 0) {
+        clearAll();
+        return;
+      }
+      const safeTarget = Number.isFinite(targetScrollY2) ? Math.max(0, targetScrollY2) : 0;
+      const safeBase = Number.isFinite(baseScrollY) ? Math.max(0, baseScrollY) : 0;
+      const isBackward = typeof prevIdx === "number" && prevIdx >= 0 && activeIdx < prevIdx;
+      const startIdx = Math.max(0, activeIdx - 3);
+      const endIdx = Math.min(lyricDom2.length - 1, activeIdx + 7);
+      const exitStepMs = Math.round(preset.staggerMs * 0.6);
       for (let i = startIdx; i <= endIdx; i++) {
         const lDom = lyricDom2[i];
         if (!lDom || !lDom.element) continue;
-        const st = ensureState(lDom);
-        const dist = Math.abs(i - activeIdx);
-        const falloff = clamp(1 - dist * 0.11, 0.25, 1);
-        const delayMs = Math.max(0, i - activeIdx + 1) * preset.staggerMs;
+        const wasActive = active.has(lDom);
+        const st = ensureState(lDom, safeBase);
+        if (!wasActive) {
+          st.y = safeBase;
+          st.vy = 0;
+        }
+        let delayMs = 0;
+        if (i !== activeIdx) {
+          if (isBackward) {
+            delayMs = i < activeIdx ? Math.min(2, activeIdx - i) * exitStepMs : Math.min(6, i - activeIdx) * preset.staggerMs;
+          } else {
+            delayMs = i > activeIdx ? Math.min(6, i - activeIdx) * preset.staggerMs : Math.min(2, activeIdx - i) * exitStepMs;
+          }
+        }
         st.k = preset.k;
         st.c = preset.c;
+        st.targetY = safeTarget;
         st.delayMs = delayMs;
-        st.pendingVel = sign * preset.baseVel * falloff;
         active.add(lDom);
       }
     }
-    function step(deltaMs) {
+    function step(deltaMs, baseScrollY = 0) {
       if (active.size === 0) return true;
+      const safeBase = Number.isFinite(baseScrollY) ? baseScrollY : 0;
       const clampedMs = clamp(
         typeof deltaMs === "number" && Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 16.6,
         0.1,
@@ -753,22 +800,22 @@
           st.delayMs -= clampedMs;
           if (st.delayMs <= 0) {
             st.delayMs = 0;
-            st.vy += st.pendingVel;
-            st.pendingVel = 0;
           }
-        } else if (st.pendingVel !== 0) {
-          st.vy += st.pendingVel;
-          st.pendingVel = 0;
+        } else {
+          for (let i = 0; i < steps; i++) {
+            const a = -st.k * (st.y - st.targetY) - st.c * st.vy;
+            st.vy += a * h;
+            st.y += st.vy * h;
+          }
         }
-        for (let i = 0; i < steps; i++) {
-          const a = -st.k * st.y - st.c * st.vy;
-          st.vy += a * h;
-          st.y += st.vy * h;
-        }
-        const settled = st.delayMs <= 0 && st.pendingVel === 0 && Math.abs(st.y) < LINE_Y_SETTLE_EPS && Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
-        if (settled) {
-          st.y = 0;
+        const lineSettled = st.delayMs <= 0 && Math.abs(st.y - st.targetY) < LINE_Y_SETTLE_EPS && Math.abs(st.vy) < LINE_VY_SETTLE_EPS;
+        if (lineSettled) {
+          st.y = st.targetY;
           st.vy = 0;
+        }
+        const rawOffset = safeBase - st.y;
+        const offset = clamp(rawOffset, -180, 180);
+        if (lineSettled && Math.abs(rawOffset) < LINE_Y_SETTLE_EPS) {
           if (st.lastTranslate !== "") {
             st.lastTranslate = "";
             el.style.translate = "";
@@ -776,7 +823,7 @@
           active.delete(lDom);
           continue;
         }
-        const next = `0 ${st.y.toFixed(2)}px`;
+        const next = `0 ${offset.toFixed(2)}px`;
         if (next !== st.lastTranslate) {
           st.lastTranslate = next;
           el.style.translate = next;
@@ -788,10 +835,9 @@
       for (const lDom of active) {
         const st = lDom._cascade;
         if (st) {
-          st.y = 0;
+          st.y = st.targetY;
           st.vy = 0;
           st.delayMs = 0;
-          st.pendingVel = 0;
           st.lastTranslate = "";
         }
         if (lDom && lDom.element && lDom.element.style) {
@@ -801,12 +847,409 @@
       active.clear();
     }
     return {
-      trigger,
+      setScrollTarget,
       step,
       clearAll,
       getActiveCount: () => active.size,
       isSettled: () => active.size === 0
     };
+  }
+
+  // frontend/src/legacy-lyric-motion.js
+  var ANTICIPATION_MS = 480;
+  var ANTICIPATION_LIFT_PX = 0.9;
+  var ANTICIPATION_GROWTH = 0.012;
+  function leanTransform(b, amp) {
+    if (!(b > 0)) return "";
+    return `translate3d(0, ${(-ANTICIPATION_LIFT_PX * b * amp).toFixed(2)}px, 0) scale(${(1 + ANTICIPATION_GROWTH * b * amp).toFixed(3)})`;
+  }
+  function anticipationBias(sylDom, ms) {
+    const start = sylDom && sylDom.startTimeMs;
+    if (!(start > 0) || typeof ms !== "number") return 0;
+    const lead = start - ms;
+    if (lead <= 0 || lead > ANTICIPATION_MS) return 0;
+    return (1 - lead / ANTICIPATION_MS) ** 2;
+  }
+  function leanRelease(sylDom, ms, dur, amp = 1) {
+    if (!sylDom || !(sylDom.leanCarry > 0) || typeof ms !== "number") return "";
+    const windowMs = Math.min(ANTICIPATION_MS, Math.max(1, dur * 0.9));
+    const released = 1 - Math.max(0, ms - sylDom.startTimeMs) / windowMs;
+    return leanTransform(sylDom.leanCarry * Math.max(0, Math.min(1, released)), Math.min(1, amp));
+  }
+  var MOTION_VARIANTS = {
+    normal: [
+      { id: "lift", f: (c) => ({ y: Math.sin(c.t / 270) * 0.9 * c.e - c.e * 1.1, r: Math.sin(c.t / 270) * 0.45 * c.e }) },
+      { id: "hop", f: (c) => {
+        const b = Math.sin(Math.min(1, c.p * 1.7) * Math.PI);
+        return { y: -b * 1.4 * c.e - c.e * 0.4, s: 1 + b * 0.018 * c.e };
+      }, special: true, grows: true },
+      { id: "tilt", f: (c) => ({ r: Math.sin(c.t / 300) * 0.7 * c.e, y: -c.e * 0.7, s: 1 + Math.sin(c.t / 300) * 8e-3 * c.e }) },
+      { id: "breathe", f: (c) => ({ s: 1 + Math.sin(c.p * Math.PI) * 0.035 * c.e, y: -c.e * 0.9 }), grows: true },
+      { id: "drift", f: (c) => ({ x: Math.sin(c.t / 340) * 1.2 * c.e, y: -c.e * 0.7 }) },
+      { id: "bob", f: (c) => ({ y: Math.sin(c.t / 230) * 1 * c.e - c.e * 0.9 }) },
+      { id: "swell", f: (c) => ({ s: 1 + (0.35 + 0.65 * c.p) * 0.028 * c.e, y: -c.e * 1 }), special: true, grows: true },
+      { id: "lean", f: (c) => ({ r: Math.sin(c.p * Math.PI) * 0.6 * c.e, y: -c.e * 0.9, x: (0.5 - c.p) * 0.8 * c.e }), special: true },
+      { id: "tide", f: (c) => ({ x: Math.sin(c.p * Math.PI) * 0.9 * c.e, y: -Math.sin(c.p * Math.PI) * 0.8 * c.e }) },
+      { id: "knee", f: (c) => {
+        const b = Math.exp(-c.p * 3.2);
+        return { y: -(1 - b) * 1.1 * c.e, s: 1 - b * 0.01 * c.e };
+      } },
+      { id: "swaylo", f: (c) => ({ y: Math.sin(c.t / 310 + c.parity * 1.6) * 0.9 * c.e - c.e * 0.5, s: 1 + Math.sin(c.t / 310) * 6e-3 * c.e }) },
+      { id: "swellSoft", grows: true, f: (c) => ({ s: 1 + Math.sin(Math.min(1, c.p * 1.3) * Math.PI) * 0.03 * c.e, y: -Math.sin(c.p * Math.PI) * 0.7 * c.e }) }
+    ],
+    fast: [
+      { id: "tick", f: (c) => {
+        const b = 1 - Math.min(1, c.p * 2.2);
+        return { y: -b * 1.1 * c.e, s: 1 + b * 0.02 * c.e };
+      } },
+      { id: "snap", f: (c) => {
+        const b = Math.exp(-c.p * 4.5);
+        return { s: 1 + b * 0.024 * c.e, y: -b * 0.5 * c.e };
+      }, special: true, grows: true },
+      { id: "flick", f: (c) => {
+        const b = Math.exp(-c.p * 4);
+        return { x: -b * 1 * c.e };
+      }, special: true },
+      { id: "blip", f: (c) => ({ y: Math.sin(Math.min(1, c.p * 1.4) * Math.PI) * -0.9 * c.e, s: 1 + Math.sin(c.p * Math.PI) * 0.012 * c.e }), grows: true },
+      { id: "skim", f: (c) => ({ y: -c.e * 0.7 }) },
+      { id: "jitter", f: (c) => ({ y: Math.sin(c.t / 90) * 0.8 * c.e - c.e * 0.5, s: 1 + Math.sin(c.t / 90) * 8e-3 * c.e }) },
+      { id: "pat", f: (c) => {
+        const b = Math.exp(-c.p * 3.6);
+        return { y: -b * 0.9 * c.e, s: 1 + b * 0.014 * c.e };
+      } },
+      { id: "skip", f: (c) => {
+        const b = Math.sin(Math.min(1, c.p * 2) * Math.PI);
+        return { y: -b * 1 * c.e, x: (c.parity ? 1 : -1) * b * 0.5 * c.e };
+      } },
+      { id: "glide2", f: (c) => ({ x: Math.sin(c.t / 150) * 0.7 * c.e, y: -c.e * 0.5 }) }
+    ],
+    hold: [
+      {
+        id: "wave",
+        chars: true,
+        special: true,
+        grows: true,
+        f: (c) => ({ y: -c.e * 1.5, s: 1 + c.e * 0.012 }),
+        fc: (c) => ({ y: -c.e * 1.1 + Math.sin(c.p * Math.PI * 2 * 1.6 - c.k * 0.7) * c.e * 1.2 })
+      },
+      {
+        id: "ripple",
+        chars: true,
+        special: true,
+        grows: true,
+        f: (c) => ({ y: -c.e * 1 }),
+        fc: (c) => {
+          const wave = Math.sin((c.p * 2 - 0.5) * Math.PI - c.k * 0.9);
+          return { s: 1 + wave * 0.022 * c.e, y: -wave * 0.6 * c.e };
+        }
+      },
+      { id: "bloom", special: true, grows: true, f: (c) => ({ s: 1 + Math.sin(c.p * Math.PI) * 0.04 * c.e, y: -c.e * 1.3 }) },
+      {
+        id: "ladder",
+        chars: true,
+        special: true,
+        f: () => ({}),
+        fc: (c) => {
+          const local = Math.max(0, Math.min(1, (c.p - c.k / Math.max(1, c.n) * 0.55) * 3));
+          return { y: -local * 1.8 * c.e, s: 1 + local * 0.018 * c.e };
+        }
+      },
+      { id: "swing", f: (c) => ({ r: Math.sin(c.p * Math.PI * 2 * 0.85) * 0.8 * c.e, y: -c.e * 1.2, x: Math.sin(c.p * Math.PI * 2 * 0.85) * 0.7 * c.e }) },
+      {
+        id: "xwave",
+        chars: true,
+        special: true,
+        f: () => ({}),
+        fc: (c) => ({ x: Math.sin(c.p * Math.PI * 2 * 1.3 - c.k * 0.8) * 1.3 * c.e })
+      },
+      { id: "float", f: (c) => ({ y: -c.e * 1.5 + Math.sin(c.p * Math.PI * 2) * 0.8 * c.e }) },
+      {
+        id: "shimmer",
+        chars: true,
+        f: (c) => ({ y: -Math.sin(c.p * Math.PI) * 1.2 * c.e }),
+        fc: (c) => ({ s: 1 + Math.sin(c.p * Math.PI * 2 * 1.2 - c.k * 0.55) * 0.014 * c.e })
+      },
+      { id: "surge", grows: true, f: (c) => {
+        const b = Math.sin(Math.min(1, c.p * 1.35) * Math.PI);
+        return { y: -b * 1.9 * c.e, s: 1 + b * 0.016 * c.e };
+      } },
+      {
+        id: "cradle",
+        chars: true,
+        f: (c) => ({ y: -Math.sin(c.p * Math.PI) * 1.3 * c.e }),
+        fc: (c) => ({ y: -Math.abs(Math.sin(c.p * Math.PI - c.k * 0.7)) * 0.9 * c.e })
+      }
+    ],
+    backing: [
+      { id: "ghost", f: (c) => ({ y: Math.sin(c.t / 420) * 0.7 * c.e - c.e * 0.6, s: 1 + Math.sin(c.t / 420) * 6e-3 * c.e }) },
+      { id: "echo", f: (c) => ({ x: Math.sin(c.t / 560) * 1 * c.e, y: -c.e * 0.5 }) },
+      { id: "hum", f: (c) => ({ s: 1 + Math.sin(c.p * Math.PI) * 0.032 * c.e }) },
+      { id: "veil", f: (c) => ({ y: -c.e * 0.6, s: 1 - c.e * 0.012 }) },
+      { id: "hush", f: (c) => ({ y: -c.e * 0.45, s: 1 - Math.sin(c.p * Math.PI) * 0.018 * c.e }) },
+      { id: "runnel", f: (c) => ({ x: Math.sin(c.p * Math.PI) * 1.1 * c.e, y: -c.e * 0.4, s: 1 + c.e * 8e-3 }) }
+    ],
+    chorus: [
+      { id: "chorusLeap", special: true, grows: true, f: (c) => {
+        const b = Math.sin(Math.min(1, c.p * 1.5) * Math.PI);
+        return { y: -b * 2 * c.e, s: 1 + b * 0.03 * c.e, r: Math.sin(c.p * Math.PI) * 0.5 * c.e };
+      } },
+      { id: "chorusBeat", special: true, grows: true, f: (c) => {
+        const beat = Math.sin(c.t / 240);
+        return { s: 1 + beat * 0.016 * c.e, y: -Math.abs(beat) * 1.1 * c.e };
+      } },
+      {
+        id: "chorusSweep",
+        chars: true,
+        special: true,
+        f: (c) => ({ y: -c.e * 1.5 }),
+        fc: (c) => {
+          const local = Math.max(0, Math.min(1, (c.p - c.k / Math.max(1, c.n) * 0.6) * 2.6));
+          return { y: -local * 2.6 * c.e, s: 1 + local * 0.03 * c.e };
+        }
+      },
+      {
+        id: "chorusRipple",
+        chars: true,
+        special: true,
+        grows: true,
+        f: (c) => ({ s: 1 + c.e * 0.012 }),
+        fc: (c) => {
+          const wave = Math.sin((c.p * 2.2 - 0.6) * Math.PI - c.k * 0.85);
+          return { s: 1 + wave * 0.035 * c.e, y: -wave * 0.9 * c.e };
+        }
+      },
+      { id: "chorusTilt", special: true, f: (c) => ({ r: (c.parity ? 0.6 : -0.6) * c.e * (0.6 + 0.4 * Math.sin(c.p * Math.PI)), y: -c.e * 1.6, s: 1 + c.e * 0.018 }) },
+      { id: "chorusSwell", special: true, grows: true, f: (c) => ({ s: 1 + (0.3 + 0.7 * c.p) * 0.042 * c.e, y: -c.e * 1.5, x: Math.sin(c.p * Math.PI) * 0.9 * c.e }) },
+      { id: "chorusArc", special: true, grows: true, f: (c) => {
+        const b = Math.sin(c.p * Math.PI);
+        return { y: -b * 1.8 * c.e, s: 1 + b * 0.022 * c.e, x: (c.parity ? 1 : -1) * b * 0.4 * c.e };
+      } },
+      {
+        id: "chorusRing",
+        chars: true,
+        special: true,
+        f: (c) => ({ y: -c.e * 1.4 }),
+        fc: (c) => {
+          const local = Math.max(0, Math.min(1, c.p * 1.6 - c.k * 0.25));
+          return { y: -Math.sin(local * Math.PI) * 1.4 * c.e, s: 1 + c.e * 0.01 };
+        }
+      }
+    ],
+    chorusHold: [
+      {
+        id: "chorusChant",
+        chars: true,
+        special: true,
+        f: (c) => ({ y: -c.e * 1.5 }),
+        fc: (c) => ({ y: -c.e * 1.1, s: 1 + c.e * 0.012 })
+      },
+      {
+        id: "chorusWaveBig",
+        chars: true,
+        special: true,
+        grows: true,
+        f: (c) => ({ y: -c.e * 1.5 }),
+        fc: (c) => ({ y: -c.e * 1.5 + Math.sin(c.p * Math.PI * 2 * 2 - c.k * 0.9) * c.e * 1.9 })
+      },
+      {
+        id: "chorusChime",
+        chars: true,
+        special: true,
+        f: (c) => ({ y: -c.e * 1.5 }),
+        fc: (c) => ({ s: 1 + Math.sin(c.p * Math.PI * 2 * 1.5 - c.k * 0.75) * 0.02 * c.e, y: -c.e * 0.4 })
+      },
+      { id: "chorusSway", special: true, f: (c) => ({ x: Math.sin(c.p * Math.PI * 2) * 0.9 * c.e, y: -c.e * 1.4, s: 1 + Math.sin(c.p * Math.PI) * 0.012 * c.e }) }
+    ],
+    adlib: [
+      { id: "sigh", f: (c) => ({ y: (0.4 + c.p * 0.9) * c.e - c.e * 0.3, s: 1 - c.p * 0.02 * c.e }) },
+      { id: "coo", f: (c) => ({ y: -Math.sin(c.p * Math.PI) * 1.6 * c.e, s: 1 + Math.sin(c.p * Math.PI) * 0.018 * c.e }) },
+      { id: "dodge", f: (c) => ({ x: (c.parity ? 1 : -1) * Math.sin(c.p * Math.PI) * 1.2 * c.e }) },
+      { id: "peek", f: (c) => ({ y: -(1 - Math.min(1, c.p * 2)) * 1.4 * c.e, s: 1 + (1 - Math.min(1, c.p * 2)) * 0.015 * c.e }) },
+      { id: "murmur", f: (c) => ({ y: Math.sin(c.t / 180) * 0.7 * c.e - c.e * 0.5, x: Math.cos(c.t / 260) * 0.6 * c.e }) },
+      { id: "swaylet", f: (c) => ({ r: (c.parity ? 1 : -1) * Math.sin(c.p * Math.PI) * 0.5 * c.e, y: -c.e * 0.6 }) },
+      { id: "flicker", f: (c) => ({ s: 1 + Math.sin(Math.min(1, c.p * 2.4) * Math.PI) * 0.022 * c.e, y: -c.e * 0.6 }), special: true },
+      { id: "wisp", f: (c) => ({ y: -c.e * 0.5, s: 1 + c.e * 0.012, x: Math.sin(c.p * Math.PI) * 0.7 * c.e }) },
+      { id: "nudge", f: (c) => ({ x: (c.parity ? -1 : 1) * Math.sin(Math.min(1, c.p * 1.6) * Math.PI) * 0.9 * c.e }) },
+      { id: "settle", f: (c) => {
+        const b = Math.exp(-c.p * 2.6);
+        return { s: 1 - b * 0.018 * c.e, y: -Math.sin(c.p * Math.PI) * 0.5 * c.e };
+      } }
+    ]
+  };
+  var QUIET_FALLBACKS = {
+    normal: "lift",
+    fast: "tick",
+    hold: "float",
+    chorus: "chorusBeat",
+    chorusHold: "chorusChant",
+    adlib: "coo",
+    backing: "ghost"
+  };
+  function variantPoolFor(sylDom, lDom) {
+    const dur = sylDom && sylDom.durationMs || 250;
+    const chorus = !!(lDom && lDom.isChorus);
+    if (lDom && lDom.isBackground) return MOTION_VARIANTS.backing;
+    if (chorus && dur >= 1e3) return MOTION_VARIANTS.chorusHold;
+    if (chorus) return MOTION_VARIANTS.chorus;
+    if (dur >= 1e3) return MOTION_VARIANTS.hold;
+    if (dur <= 200) return MOTION_VARIANTS.fast;
+    if (lDom && lDom.isAdlib) return MOTION_VARIANTS.adlib;
+    return MOTION_VARIANTS.normal;
+  }
+  function pickVariant(lDom, sylDom, sIdx) {
+    const pool = variantPoolFor(sylDom, lDom);
+    if (!pool || pool.length === 0) return null;
+    const poolName = pool === MOTION_VARIANTS.normal ? "normal" : pool === MOTION_VARIANTS.fast ? "fast" : pool === MOTION_VARIANTS.hold ? "hold" : pool === MOTION_VARIANTS.backing ? "backing" : pool === MOTION_VARIANTS.chorus ? "chorus" : pool === MOTION_VARIANTS.chorusHold ? "chorusHold" : "adlib";
+    const lineIdx = lDom && lDom.index || 0;
+    const idx = (Math.max(0, sIdx) + lineIdx * 3) % pool.length;
+    let v = pool[idx];
+    const lineSylCount = lDom && Array.isArray(lDom.words) ? lDom.words.reduce((a, w) => a + (w && Array.isArray(w.syllables) ? w.syllables.length : 0), 0) : 1;
+    const budget = Math.min(3, Math.max(1, Math.round(lineSylCount / 7)));
+    const specialsBefore = lDom && lDom.specialsUsed || 0;
+    if (v.special && specialsBefore >= budget && !(lDom && lDom.isChorus)) {
+      const quietPool = pool.filter((x) => !x.special);
+      if (quietPool.length > 0) {
+        const startIdx = Math.max(0, quietPool.findIndex((x) => x.id === QUIET_FALLBACKS[poolName]));
+        v = quietPool[(startIdx + (lDom && lDom.quietCursor || 0)) % quietPool.length];
+        if (lDom) lDom.quietCursor = (lDom.quietCursor || 0) + 1;
+      }
+    } else if (v.special && specialsBefore < budget && lDom) {
+      lDom.specialsUsed = specialsBefore + 1;
+    }
+    return v;
+  }
+  var _ctx = {
+    e: 0,
+    e0: 0,
+    p: 0.5,
+    t: 0,
+    d: 250,
+    k: 0,
+    n: 1,
+    parity: 0
+  };
+  function clearLegacySyllableTransforms(sylDom) {
+    if (!sylDom) return;
+    if (sylDom.baseEl && sylDom.baseEl.style && sylDom.baseEl.style.transform) {
+      sylDom.baseEl.style.transform = "";
+    }
+    if (sylDom.highlightEl && sylDom.highlightEl.style && sylDom.highlightEl.style.transform) {
+      sylDom.highlightEl.style.transform = "";
+    }
+    if (sylDom.numChars > 0) {
+      for (let c = 0; c < sylDom.numChars; c++) {
+        if (sylDom.baseChars && sylDom.baseChars[c] && sylDom.baseChars[c].style && sylDom.baseChars[c].style.transform) {
+          sylDom.baseChars[c].style.transform = "";
+        }
+        if (sylDom.highlightChars && sylDom.highlightChars[c] && sylDom.highlightChars[c].style && sylDom.highlightChars[c].style.transform) {
+          sylDom.highlightChars[c].style.transform = "";
+        }
+      }
+    }
+    sylDom.anticipation = "";
+    sylDom.leanBias = 0;
+    sylDom.leanCarry = 0;
+    sylDom._hasLegacyMotion = false;
+  }
+  function applyLegacySyllableMotion(sylDom, state, opts = {}) {
+    if (!sylDom) return;
+    if (opts.reducedMotion) {
+      if (sylDom._hasLegacyMotion || sylDom.anticipation) {
+        clearLegacySyllableTransforms(sylDom);
+      }
+      return;
+    }
+    const ms = typeof opts.ms === "number" ? opts.ms : null;
+    const amp = typeof opts.amp === "number" && Number.isFinite(opts.amp) ? Math.max(0, Math.min(2, opts.amp)) : 1;
+    const lDom = opts.lDom || null;
+    if (state === "passed") {
+      if (sylDom._hasLegacyMotion || sylDom.anticipation) {
+        clearLegacySyllableTransforms(sylDom);
+      }
+      return;
+    }
+    if (state === "future") {
+      const bias = anticipationBias(sylDom, ms);
+      sylDom.leanBias = bias;
+      const lead = leanTransform(bias, Math.min(1, amp));
+      if (lead !== sylDom.anticipation) {
+        sylDom.anticipation = lead;
+        sylDom._hasLegacyMotion = Boolean(lead);
+        if (sylDom.baseEl && sylDom.baseEl.style) sylDom.baseEl.style.transform = lead;
+        if (sylDom.highlightEl && sylDom.highlightEl.style) sylDom.highlightEl.style.transform = lead;
+      }
+      return;
+    }
+    if (sylDom._legacyPrevState !== "singing") {
+      sylDom.leanCarry = sylDom.leanBias || 0;
+      sylDom.leanBias = 0;
+    }
+    sylDom._legacyPrevState = state;
+    sylDom._hasLegacyMotion = true;
+    if (!sylDom.variant) {
+      let wordIdx = 0;
+      let targetWord = null;
+      if (lDom && Array.isArray(lDom.words)) {
+        for (let w = 0; w < lDom.words.length; w++) {
+          const wObj = lDom.words[w];
+          if (wObj && Array.isArray(wObj.syllables) && wObj.syllables.indexOf(sylDom) !== -1) {
+            wordIdx = w;
+            targetWord = wObj;
+            break;
+          }
+        }
+      }
+      if (targetWord && targetWord._legacyVariant) {
+        sylDom.variant = targetWord._legacyVariant;
+      } else {
+        const picked = pickVariant(lDom, sylDom, wordIdx);
+        sylDom.variant = picked;
+        if (targetWord) targetWord._legacyVariant = picked;
+      }
+    }
+    const p = opts.progress !== null && opts.progress !== void 0 ? opts.progress : 0.5;
+    const halfSine = Math.sin(p * Math.PI);
+    const envelope = halfSine * halfSine;
+    const dur = sylDom.durationMs || (sylDom.isExtended ? 900 : 250);
+    const t = ms !== null ? ms : 0;
+    _ctx.e = envelope * Math.min(1, dur / 520);
+    _ctx.e0 = envelope;
+    _ctx.p = p;
+    _ctx.t = t;
+    _ctx.d = dur;
+    _ctx.k = 0;
+    _ctx.n = sylDom.numChars || 1;
+    _ctx.parity = sylDom.parity || 0;
+    const scaleOf = (s) => Math.max(0.82, Math.min(1.38, 1 + (s - 1) * amp)).toFixed(3);
+    const xy = (v, limit) => Math.max(-limit, Math.min(limit, v * amp)).toFixed(2);
+    const rotOf = (r) => Math.max(-9, Math.min(9, r * amp)).toFixed(3);
+    const buildTransform = (o) => {
+      const parts = [];
+      if (o.x || o.y) parts.push(`translate3d(${xy(o.x || 0, 12)}px, ${xy(o.y || 0, 14)}px, 0)`);
+      if (o.r) parts.push(`rotate(${rotOf(o.r)}deg)`);
+      if (o.s) parts.push(`scale(${scaleOf(o.s)})`);
+      return parts.length ? parts.join(" ") : "";
+    };
+    const variant = sylDom.variant;
+    if (!variant) return;
+    const lean = leanRelease(sylDom, ms, dur, amp);
+    const motion = buildTransform(variant.f(_ctx));
+    const layerTransform = lean && motion ? `${lean} ${motion}` : lean || motion;
+    if (sylDom.baseEl && sylDom.baseEl.style) sylDom.baseEl.style.transform = layerTransform;
+    if (sylDom.highlightEl && sylDom.highlightEl.style) sylDom.highlightEl.style.transform = layerTransform;
+    if (variant.fc && sylDom.numChars > 1) {
+      for (let c = 0; c < sylDom.numChars; c++) {
+        _ctx.k = c;
+        const tf = buildTransform(variant.fc(_ctx));
+        if (sylDom.baseChars && sylDom.baseChars[c] && sylDom.baseChars[c].style) {
+          sylDom.baseChars[c].style.transform = tf;
+        }
+        if (sylDom.highlightChars && sylDom.highlightChars[c] && sylDom.highlightChars[c].style) {
+          sylDom.highlightChars[c].style.transform = tf;
+        }
+      }
+      _ctx.k = 0;
+    }
   }
 
   // frontend/src/bootstrap-modules.js
@@ -821,10 +1264,21 @@
       createLyricSpringEngine,
       createLineCascadeEngine,
       computeCharWaveBump,
+      computeSustainWeight,
+      computeFastWeight,
       resolveScrollPreset,
       resolveSyllablePreset,
       computeSyllableTarget,
-      LINE_CASCADE_PRESETS
+      LINE_CASCADE_PRESETS,
+      MOTION_VARIANTS,
+      QUIET_FALLBACKS,
+      variantPoolFor,
+      pickVariant,
+      anticipationBias,
+      leanTransform,
+      leanRelease,
+      applyLegacySyllableMotion,
+      clearLegacySyllableTransforms
     };
     if (!window.UIMotion) {
       window.UIMotion = UIMotion;
@@ -935,6 +1389,9 @@
   var lyricSpringEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLyricSpringEngine === "function" ? window.__paprikaModules.createLyricSpringEngine() : null;
   var lineCascadeEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLineCascadeEngine === "function" ? window.__paprikaModules.createLineCascadeEngine() : null;
   var computeCharWaveBumpFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeCharWaveBump === "function" ? window.__paprikaModules.computeCharWaveBump : null;
+  var computeSustainWeightFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeSustainWeight === "function" ? window.__paprikaModules.computeSustainWeight : null;
+  var applyLegacySyllableMotionFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.applyLegacySyllableMotion === "function" ? window.__paprikaModules.applyLegacySyllableMotion : null;
+  var clearLegacySyllableTransformsFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.clearLegacySyllableTransforms === "function" ? window.__paprikaModules.clearLegacySyllableTransforms : null;
   var activeLineIdx = -1;
   var activeScrollLineIdx = -1;
   var lastActiveSig = "";
@@ -2273,13 +2730,15 @@
         for (let s = 0; s < wDom.syllables.length; s++) {
           const sDom = wDom.syllables[s];
           clearCharWaveTransforms(sDom);
-          if (!lyricSpringEngine && sDom && sDom.element && sDom.element.style) {
+          if (clearLegacySyllableTransformsFn) clearLegacySyllableTransformsFn(sDom);
+          if (sDom && sDom.element && sDom.element.style && sDom.element.style.transform) {
             sDom.element.style.transform = "";
           }
         }
       }
     }
   }
+  if (typeof window !== "undefined") window.clearSwayTransforms = clearSwayTransforms;
   function applyMotionPreference() {
     document.documentElement.classList.toggle("reduce-motion", reducedMotion);
     if (reducedMotion) clearSwayTransforms();
@@ -6031,6 +6490,11 @@
       const pop = cust.get("lyrics.syllable_pop_enabled") !== false;
       popBadge.textContent = pop ? "On" : "Off";
     }
+    const bloomBadge = document.getElementById("cust-leading-edge-bloom-state");
+    if (bloomBadge) {
+      const bloom = cust.get("lyrics.leading_edge_bloom") === true;
+      bloomBadge.textContent = bloom ? "On" : "Off";
+    }
     const wipeBadge = document.getElementById("cust-gradient-wipe-state");
     if (wipeBadge) {
       const wipe = cust.get("lyrics.gradient_wipe_enabled") !== false;
@@ -8857,6 +9321,7 @@
     glideUntilMs = 0;
     lastUserSeekAt = performance.now();
     userScrolledRecently = false;
+    if (lineCascadeEngine) lineCascadeEngine.clearAll();
     resetAllLines();
     lastActiveSig = "";
     lastDisplayedSecond = -1;
@@ -8904,9 +9369,13 @@
       scrollVelocity = 0;
       lastWrittenScrollTop = -1;
       lastWrittenScrollLeft = -1;
+      if (lineCascadeEngine) lineCascadeEngine.clearAll();
       return false;
     }
     const inertiaMode = window.customization && typeof window.customization.get === "function" ? window.customization.get("lyrics.scroll_inertia_mode") || "springy" : "springy";
+    if ((inertiaMode === "off" || reducedMotion) && lineCascadeEngine) {
+      lineCascadeEngine.clearAll();
+    }
     let k = SPRING_K;
     let d = SPRING_D;
     if (typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.resolveScrollPreset === "function") {
@@ -8962,37 +9431,36 @@
     const isVerticalCol = typeof document !== "undefined" && document.documentElement.getAttribute("data-orientation") === "vertical-column";
     if (isVerticalCol) {
       const clusterLeft = firstLine.element.offsetLeft;
-      const clusterRight = lastLine.element.offsetLeft + lastLine.element.clientWidth;
+      const clusterRight = lastLine.element.offsetLeft + (lastLine.element.offsetWidth || lastLine.element.clientWidth);
       const clusterCenterX = (clusterLeft + clusterRight) / 2;
       targetScrollY = Math.max(0, clusterCenterX - container.clientWidth / 2);
-    } else if (typeof container.getBoundingClientRect === "function" && typeof firstLine.element.getBoundingClientRect === "function") {
-      const cRect = container.getBoundingClientRect();
-      const fRect = firstLine.element.getBoundingClientRect();
-      const lRect = lastLine.element.getBoundingClientRect();
-      if (cRect.height > 0 && fRect.height > 0) {
-        const clusterCenter = (fRect.top + lRect.bottom) / 2;
-        const cCenter = cRect.top + cRect.height / 2;
-        targetScrollY = Math.max(0, container.scrollTop + (clusterCenter - cCenter));
-      } else {
-        const clusterTop = firstLine.element.offsetTop;
-        const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
-        targetScrollY = Math.max(0, (clusterTop + clusterBottom) / 2 - container.clientHeight / 2);
-      }
     } else {
-      const clusterTop = firstLine.element.offsetTop;
-      const clusterBottom = lastLine.element.offsetTop + lastLine.element.clientHeight;
-      targetScrollY = Math.max(0, (clusterTop + clusterBottom) / 2 - container.clientHeight / 2);
+      const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
+      const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
+      targetScrollY = Math.max(0, lineCenterY - container.clientHeight * 0.32);
     }
     const primaryIdx = indices[0];
     if (primaryIdx !== activeScrollLineIdx) {
       const prevIdx = activeScrollLineIdx;
       activeScrollLineIdx = primaryIdx;
       if (lineCascadeEngine) {
-        const inertiaMode = window.customization && typeof window.customization.get === "function" ? window.customization.get("lyrics.scroll_inertia_mode") || "springy" : "springy";
-        lineCascadeEngine.trigger(lyricDom, prevIdx, primaryIdx, {
-          mode: inertiaMode,
-          reducedMotion
-        });
+        if (isVerticalCol) {
+          lineCascadeEngine.clearAll();
+        } else {
+          const inertiaMode = window.customization && typeof window.customization.get === "function" ? window.customization.get("lyrics.scroll_inertia_mode") || "springy" : "springy";
+          if (inertiaMode === "off" || reducedMotion || userScrolledRecently) {
+            lineCascadeEngine.clearAll();
+          } else {
+            lineCascadeEngine.setScrollTarget(
+              lyricDom,
+              primaryIdx,
+              prevIdx,
+              targetScrollY,
+              currentScrollY,
+              { mode: inertiaMode, reducedMotion }
+            );
+          }
+        }
       }
     }
     wakeRenderLoop();
@@ -9051,22 +9519,27 @@
         lDom.element.style.filter = "none";
         lDom.element.style.opacity = "0.35";
         lDom.element.style.transform = "scale(0.965)";
+        lDom.element.style.textShadow = "none";
       } else if (tier === "active") {
         lDom.element.style.filter = "none";
         lDom.element.style.opacity = "1";
         lDom.element.style.transform = "scale(1.025) translateX(2px)";
+        lDom.element.style.textShadow = "none";
       } else if (tier === "near") {
-        lDom.element.style.filter = "none";
-        lDom.element.style.opacity = "0.48";
-        lDom.element.style.transform = "scale(0.98)";
+        lDom.element.style.filter = reducedMotion ? "none" : "blur(1.0px)";
+        lDom.element.style.opacity = "0.50";
+        lDom.element.style.transform = "scale(0.985)";
+        lDom.element.style.textShadow = "none";
       } else if (tier === "mid") {
-        lDom.element.style.filter = "none";
-        lDom.element.style.opacity = "0.22";
-        lDom.element.style.transform = "scale(0.955)";
+        lDom.element.style.filter = reducedMotion ? "none" : "blur(2.0px)";
+        lDom.element.style.opacity = "0.36";
+        lDom.element.style.transform = "scale(0.97)";
+        lDom.element.style.textShadow = "none";
       } else {
-        lDom.element.style.filter = "none";
-        lDom.element.style.opacity = "0.10";
-        lDom.element.style.transform = "scale(0.935)";
+        lDom.element.style.filter = reducedMotion ? "none" : "blur(3.2px)";
+        lDom.element.style.opacity = "0.24";
+        lDom.element.style.transform = "scale(0.955)";
+        lDom.element.style.textShadow = "none";
       }
     }
   }
@@ -9112,7 +9585,7 @@
       }
       springSettled = updateSpringScroll(delta);
       const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
-      const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta) : true;
+      const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, currentScrollY) : true;
       const beatEnvSettled = updateBeatEnvelope(delta);
       const beatSpringSettled = updateBeatSprings(delta);
       if (window.customizationModules && window.customizationModules.reactive) {
@@ -9511,6 +9984,34 @@
     out.sort((a, b) => a.ms - b.ms);
     return out;
   }
+  function motionScaleFactor() {
+    let base = 1;
+    switch (motionStyle) {
+      case "subtle":
+        base = 0.55;
+        break;
+      case "lively":
+        base = 1.5;
+        break;
+      case "wild":
+        base = 2.1;
+        break;
+      default:
+        base = 1;
+        break;
+    }
+    if (window.customization && typeof window.customization.get === "function") {
+      const animStyle = window.customization.get("lyrics.main_animation_style") || "apple_flow";
+      const intensityRaw = window.customization.get("lyrics.word_motion_intensity");
+      const intensity = intensityRaw !== void 0 && intensityRaw !== null ? Number(intensityRaw) : 1;
+      let styleMult = 1;
+      if (animStyle === "kinetic_bounce") styleMult = 1.35;
+      else if (animStyle === "silk_glide") styleMult = 0.72;
+      else if (animStyle === "minimal_fade") styleMult = 0;
+      return base * styleMult * (Number.isFinite(intensity) ? intensity : 1);
+    }
+    return base;
+  }
   var sectionDrive = 1;
   function updateSectionDrive(ms) {
     if (beatLevel === 0 || reducedMotion || !beatPlan) {
@@ -9569,7 +10070,8 @@
       const fill = Math.max(0, Math.min(1, fillPct / 100));
       const prevFill = sylDom.fill;
       if (prevFill === void 0 || (fill === 0 || fill === 1) && prevFill !== fill || Math.abs(fill - prevFill) >= 5e-3) {
-        sylDom.highlightEl.style.setProperty("--fill", fill.toFixed(4));
+        const fillStr = fill.toFixed(4);
+        sylDom.highlightEl.style.setProperty("--fill", fillStr);
         sylDom.fill = fill;
       }
     }
@@ -9602,15 +10104,31 @@
       }
     }
     const springOpts = getSyllableSpringOpts(sylDom, progress, lDom, isLineActive);
+    if (springOpts.mainAnimationStyle === "classic_vibrato" && !reducedMotion && applyLegacySyllableMotionFn) {
+      if (lyricSpringEngine) lyricSpringEngine.clearOne(sylDom);
+      if (sylDom._hasCharWave) clearCharWaveTransforms(sylDom);
+      applyLegacySyllableMotionFn(sylDom, state, {
+        progress: progress !== null ? progress : springOpts.progress,
+        ms,
+        lDom,
+        amp: motionScaleFactor() * sectionDrive,
+        reducedMotion
+      });
+      return;
+    }
+    if (clearLegacySyllableTransformsFn && (sylDom._hasLegacyMotion || sylDom.anticipation)) {
+      clearLegacySyllableTransformsFn(sylDom);
+    }
     if (lyricSpringEngine) {
       lyricSpringEngine.setTarget(sylDom, state, springOpts);
     }
-    if (state === "singing" && !reducedMotion && computeCharWaveBumpFn && sylDom.durationMs >= 650 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.wordMotionIntensity > 0) {
+    const sustainWeight = computeSustainWeightFn ? computeSustainWeightFn(sylDom.durationMs) : sylDom.durationMs >= 650 ? 1 : 0;
+    if (state === "singing" && !reducedMotion && computeCharWaveBumpFn && sustainWeight > 0.05 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.wordMotionIntensity > 0) {
       sylDom._hasCharWave = true;
       const p = springOpts.progress;
       const intensity = Math.max(0, Math.min(2, springOpts.wordMotionIntensity));
       for (let c = 0; c < sylDom.numChars; c++) {
-        const bump = computeCharWaveBumpFn(c, sylDom.numChars, p) * intensity;
+        const bump = computeCharWaveBumpFn(c, sylDom.numChars, p, sylDom.durationMs) * intensity;
         const tf = bump > 2e-3 ? `translate3d(0, ${(-0.055 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.035 * bump).toFixed(4)})` : "";
         if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
         if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
@@ -10193,6 +10711,7 @@
     anchorWallMs = performance.now();
     lastUserSeekAt = performance.now();
     userScrolledRecently = false;
+    if (lineCascadeEngine) lineCascadeEngine.clearAll();
     lastDisplayedSecond = -1;
     lastSideFillSecond = -1;
     lastArtFillSecond = -1;
@@ -10490,8 +11009,11 @@
       if (activeChanged) {
         lastActiveSig = sig;
         activeLineIdx = currentActiveIndices[0];
-        scrollToActiveCluster(leadActiveIndices.length > 0 ? leadActiveIndices : currentActiveIndices);
         updateLineDepthOfField(currentActiveIndices);
+      }
+      const scrollAnchorIdx = leadActiveIndices.length > 0 ? leadActiveIndices[leadActiveIndices.length - 1] : currentActiveIndices[currentActiveIndices.length - 1];
+      if (scrollAnchorIdx !== activeScrollLineIdx) {
+        scrollToActiveCluster([scrollAnchorIdx]);
       }
     }
     const renderStart = Math.max(0, activeLineIdx >= 0 ? activeLineIdx - 2 : 0);
