@@ -1,70 +1,74 @@
 // @ts-check
 /**
- * Unified Expressive Spring Engine for Paprika Lyrics.
+ * Unified Expressive Spring Engine for Paprika Lyrics (Apple Music / AMLL feel).
  *
  * Pure ES module with zero top-level `window`/`document` access so it can be
  * imported directly in Node unit tests as well as bundled by esbuild into `ui/app.js`.
  *
  * Ownership:
  * - Syllable spring owns ONLY `.syllable` `style.transform` (`translate3d(0, y, 0) scale(s)`)
- *   and `--syl-energy` (glow bloom), keeping `transform-origin: bottom center`.
+ *   and `--syl-energy` (continuous glow bloom), keeping `transform-origin: bottom center`.
  * - Line cascade engine owns ONLY `.line` standalone CSS `style.translate` (`0 Ypx`),
  *   never touching `style.transform` (owned by DoF).
- * - Pure helper `computeCharWaveBump()` drives a single-pass Gaussian swell on held notes.
+ * - Pure helper `computeCharWaveBump()` drives a subtle single-pass Gaussian swell on held notes.
  */
 
 export const SYLLABLE_SPRING_PRESETS = {
   apple_flow: {
-    k: 280,
-    c: 29.45, // zeta ~= 0.88
-    yMinRatio: -0.10,
-    yMaxRatio: -0.15,
-    onsetImpulseRatio: 1.2,
-    sNormal: 1.04,
-    sPeakMax: 1.09,
+    k: 115,
+    c: 20.5, // zeta ~= 0.96
+    yRestRatio: -0.055,
+    yHeldRatio: -0.095,
+    onsetImpulseRatio: 0,
+    sNormal: 1.018,
+    sPassedActive: 1.012,
+    sPeakMax: 1.06,
   },
   silk_glide: {
-    k: 190,
-    c: 27.57, // zeta = 1.00
-    yMinRatio: -0.08,
-    yMaxRatio: -0.12,
-    onsetImpulseRatio: 0.5,
-    sNormal: 1.025,
-    sPeakMax: 1.065,
+    k: 85,
+    c: 18.44, // zeta = 1.00
+    yRestRatio: -0.045,
+    yHeldRatio: -0.08,
+    onsetImpulseRatio: 0,
+    sNormal: 1.014,
+    sPassedActive: 1.012,
+    sPeakMax: 1.045,
   },
   kinetic_bounce: {
-    k: 320,
-    c: 25.76, // zeta ~= 0.72 (single crisp elastic settle)
-    yMinRatio: -0.12,
-    yMaxRatio: -0.18,
-    onsetImpulseRatio: 2.0,
-    sNormal: 1.06,
-    sPeakMax: 1.12,
+    k: 175,
+    c: 21.7, // zeta ~= 0.82
+    yRestRatio: -0.07,
+    yHeldRatio: -0.115,
+    onsetImpulseRatio: 0.25,
+    sNormal: 1.024,
+    sPassedActive: 1.012,
+    sPeakMax: 1.08,
   },
   minimal_fade: {
     k: 0,
     c: 0,
-    yMinRatio: 0,
-    yMaxRatio: 0,
+    yRestRatio: 0,
+    yHeldRatio: 0,
     onsetImpulseRatio: 0,
     sNormal: 1.0,
+    sPassedActive: 1.0,
     sPeakMax: 1.0,
   },
 };
 
 export const SCROLL_SPRING_PRESETS = {
-  springy: { k: 190, c: 24.8 },
-  smooth: { k: 120, c: 21.91 },
-  subtle: { k: 160, c: 25.3 },
-  off: { k: 360, c: 37.95 },
+  springy: { k: 105, c: 19.45 }, // zeta ~= 0.95
+  smooth: { k: 78, c: 17.66 },   // zeta = 1.00
+  subtle: { k: 115, c: 21.45 },  // zeta = 1.00
+  off: { k: 280, c: 33.47 },     // zeta = 1.00
 };
 
-// Staggered per-line cascade presets using continuous velocity impulses (zero frame-0 jump).
-// baseVel tuned so peak displacement from rest reaches ~18px (springy), ~12px (smooth), ~7px (subtle).
+// Cushioned staggered per-line cascade presets (zero frame-0 teleport).
+// baseVel tuned so peak displacement from rest reaches ~12px (springy), ~8px (smooth), ~5px (subtle).
 export const LINE_CASCADE_PRESETS = {
-  springy: { k: 200, c: 26.02, staggerMs: 48, baseVel: 820 }, // zeta ~= 0.92, peak ~= 18px
-  smooth: { k: 135, c: 23.24, staggerMs: 38, baseVel: 460 },  // zeta = 1.00, peak ~= 12px
-  subtle: { k: 175, c: 26.46, staggerMs: 24, baseVel: 315 },  // zeta = 1.00, peak ~= 7px
+  springy: { k: 110, c: 20.5, staggerMs: 55, baseVel: 395 }, // zeta ~= 0.98
+  smooth: { k: 110, c: 20.5, staggerMs: 55, baseVel: 265 },
+  subtle: { k: 110, c: 20.5, staggerMs: 40, baseVel: 165 },
   off: { k: 0, c: 0, staggerMs: 0, baseVel: 0 },
 };
 
@@ -76,6 +80,8 @@ export const Y_SETTLE_EPS = 0.02;
 export const VY_SETTLE_EPS = 0.1;
 export const S_SETTLE_EPS = 0.0005;
 export const VS_SETTLE_EPS = 0.005;
+export const E_SETTLE_EPS = 0.005;
+export const VE_SETTLE_EPS = 0.02;
 
 export const LINE_Y_SETTLE_EPS = 0.08;
 export const LINE_VY_SETTLE_EPS = 0.5;
@@ -86,6 +92,7 @@ export const CHAR_WAVE_MIN_DURATION_MS = 650;
 export const CHAR_WAVE_SIGMA = 0.22;
 export const BASELINE_SETTLE_MS = 520;
 export const CHORUS_SWELL_BOOST = 1.15;
+export const PASSED_ACTIVE_ENERGY = 0.42;
 
 /**
  * @param {number} val
@@ -148,10 +155,11 @@ export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_
       k: 0,
       c: 0,
       m: SPRING_MASS,
-      yMinRatio: 0,
-      yMaxRatio: 0,
+      yRestRatio: 0,
+      yHeldRatio: 0,
       onsetImpulseRatio: 0,
       sNormal: 1.0,
+      sPassedActive: 1.0,
       sPeakMax: 1.0,
     };
   }
@@ -164,82 +172,103 @@ export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_
     k: base.k * f * f,
     c: base.c * f,
     m: SPRING_MASS,
-    yMinRatio: base.yMinRatio,
-    yMaxRatio: base.yMaxRatio,
+    yRestRatio: base.yRestRatio,
+    yHeldRatio: base.yHeldRatio,
     onsetImpulseRatio: base.onsetImpulseRatio,
     sNormal: base.sNormal,
+    sPassedActive: base.sPassedActive,
     sPeakMax: base.sPeakMax,
   };
 }
 
 /**
- * Computes the steady target (y, s) for a syllable without any sine oscillation,
- * rotation, or horizontal drift.
+ * Computes the target (y, s, e) for a syllable so sung and passed syllables
+ * on the active line ride ONE continuous left-to-right elevated wave plane.
  * @param {string} state - 'future' | 'singing' | 'passed'
  * @param {object} [opts]
  * @param {number} [opts.durationMs=250]
  * @param {number} [opts.progress=0]
  * @param {number} [opts.fontSizePx=36]
  * @param {boolean} [opts.isChorus=false]
+ * @param {boolean} [opts.isLineActive=false]
  * @param {string} [opts.mainAnimationStyle='apple_flow']
  * @param {number} [opts.wordMotionIntensity=1.0]
  * @param {number} [opts.syllableSettleMs=520]
- * @param {boolean} [opts.syllablePopEnabled=true] - gates singing lift & normal scale
+ * @param {boolean} [opts.syllablePopEnabled=true] - gates elevation & normal scale
  * @param {boolean} [opts.syllableStretchEnabled=true] - gates sustained-note swell (>=550ms)
  * @param {boolean} [opts.reducedMotion=false]
- * @returns {{ yTarget: number, sTarget: number }}
+ * @returns {{ yTarget: number, sTarget: number, eTarget: number }}
  */
 export function computeSyllableTarget(state, opts = {}) {
-  if (state !== 'singing' || opts.reducedMotion) {
-    return { yTarget: 0, sTarget: 1.0 };
+  if (opts.reducedMotion) {
+    return { yTarget: 0, sTarget: 1.0, eTarget: 0 };
   }
   const style = opts.mainAnimationStyle || 'apple_flow';
   if (style === 'minimal_fade') {
-    return { yTarget: 0, sTarget: 1.0 };
+    return { yTarget: 0, sTarget: 1.0, eTarget: 0 };
   }
   const rawIntensity = typeof opts.wordMotionIntensity === 'number' ? opts.wordMotionIntensity : 1.0;
   const intensity = Number.isFinite(rawIntensity) ? clamp(rawIntensity, 0, 2.0) : 1.0;
   if (intensity <= 0) {
-    return { yTarget: 0, sTarget: 1.0 };
+    return { yTarget: 0, sTarget: 1.0, eTarget: 0 };
   }
 
   const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
   const fontSize = safeFontSize(opts.fontSizePx);
+  const popEnabled = opts.syllablePopEnabled !== false;
+  const stretchEnabled = opts.syllableStretchEnabled !== false;
   const dur = (typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs))
     ? opts.durationMs
     : 250;
-  const durFactor = clamp((dur - 120) / 880, 0, 1);
 
-  const popEnabled = opts.syllablePopEnabled !== false;
-  const yRatio = preset.yMinRatio + (preset.yMaxRatio - preset.yMinRatio) * durFactor;
-  const yTarget = popEnabled ? (yRatio * fontSize * intensity) : 0;
-
-  let sTarget = 1.0;
-  const normalScale = popEnabled
-    ? (1.0 + (preset.sNormal - 1.0) * intensity)
-    : 1.0;
-
-  const stretchEnabled = opts.syllableStretchEnabled !== false;
-  if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
-    const p = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
-    // Smooth monotonic-up, smooth-release Hermite envelope (zero sine wobble).
-    let env = 1.0;
-    if (p < 0.35) {
-      env = smoothstep(0, 0.35, p);
-    } else if (p > 0.72) {
-      env = 1.0 - smoothstep(0.72, 1.0, p);
-    }
-    const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 950, 0.35, 1.0);
-    const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1.0;
-    const peakBonus = (preset.sPeakMax - 1.0) * sustainFactor * chorusBoost * intensity;
-    const sustainScale = 1.0 + peakBonus * env;
-    // Never dip below the normal tactile scale mid-envelope if pop is enabled.
-    sTarget = Math.max(normalScale, sustainScale);
-  } else {
-    sTarget = normalScale;
+  if (state === 'future') {
+    return { yTarget: 0, sTarget: 1.0, eTarget: 0 };
   }
 
-  return { yTarget, sTarget };
+  if (state === 'passed') {
+    if (opts.isLineActive) {
+      return {
+        yTarget: popEnabled ? (preset.yRestRatio * fontSize * intensity) : 0,
+        sTarget: popEnabled ? (1.0 + (preset.sPassedActive - 1.0) * intensity) : 1.0,
+        eTarget: PASSED_ACTIVE_ENERGY,
+      };
+    }
+    return { yTarget: 0, sTarget: 1.0, eTarget: 0 };
+  }
+
+  // state === 'singing': rise smoothly WITH the highlight wipe instead of jumping at onset.
+  const p = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
+  const rise = smoothstep(0, 0.45, p);
+
+  const restY = popEnabled ? (preset.yRestRatio * fontSize * intensity) : 0;
+  let yTarget = (restY * rise) || 0;
+
+  const normalScale = popEnabled ? (1.0 + (preset.sNormal - 1.0) * intensity) : 1.0;
+  let sTarget = 1.0 + (normalScale - 1.0) * rise;
+
+  let eTarget = 0.35 + 0.65 * rise;
+
+  if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
+    let heldEnv = 1.0;
+    if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
+    else if (p > 0.72) heldEnv = 1.0 - smoothstep(0.72, 1.0, p);
+
+    const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 950, 0.35, 1.0);
+    const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1.0;
+
+    if (popEnabled) {
+      const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainFactor * intensity;
+      yTarget += heldExtraY * heldEnv;
+    }
+
+    const peakBonus = (preset.sPeakMax - 1.0) * sustainFactor * chorusBoost * intensity;
+    const sustainScale = 1.0 + peakBonus * heldEnv;
+    sTarget = Math.max(sTarget, sustainScale);
+
+    eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * chorusBoost), 0, 1);
+  }
+
+  return { yTarget, sTarget, eTarget };
 }
 
 /**
@@ -288,8 +317,11 @@ export function createLyricSpringEngine() {
         s: 1.0,
         vs: 0,
         sTarget: 1.0,
-        k: 280,
-        c: 29.45,
+        e: 0,
+        ve: 0,
+        eTarget: 0,
+        k: 115,
+        c: 20.5,
         fontSizePx: DEFAULT_FONT_SIZE_PX,
         prevState: 'future',
         lastTf: '',
@@ -318,9 +350,8 @@ export function createLyricSpringEngine() {
   }
 
   /**
-   * Updates the target for a syllable based on playback state & customization options.
-   * Fires a single onset kinetic velocity impulse on `future -> singing`, and preserves
-   * velocity continuity across `singing -> passed`.
+   * Updates the target for a syllable based on playback state & active-line wave plane.
+   * Preserves continuous velocity across `future -> singing -> passed(active) -> passed(inactive)`.
    * @param {any} sylDom
    * @param {string} state
    * @param {object} [opts]
@@ -341,6 +372,9 @@ export function createLyricSpringEngine() {
         st.s = 1.0;
         st.vs = 0;
         st.sTarget = 1.0;
+        st.e = 0;
+        st.ve = 0;
+        st.eTarget = 0;
         st.prevState = state;
         clearElementStyles(sylDom.element, st);
         active.delete(sylDom);
@@ -348,11 +382,17 @@ export function createLyricSpringEngine() {
       return;
     }
 
-    const { yTarget, sTarget } = computeSyllableTarget(state, opts);
+    const { yTarget, sTarget, eTarget } = computeSyllableTarget(state, opts);
     const hasExisting = Boolean(sylDom._spring && active.has(sylDom));
-    if (!hasExisting && yTarget === 0 && sTarget === 1.0) {
-      if (sylDom._spring) sylDom._spring.prevState = state;
-      return;
+    if (!hasExisting && yTarget === 0 && sTarget === 1.0 && eTarget === 0) {
+      if (sylDom._spring) {
+        const st = sylDom._spring;
+        const atRest = st.y === 0 && st.s === 1.0 && st.e === 0;
+        st.prevState = state;
+        if (atRest) return;
+      } else {
+        return;
+      }
     }
 
     const st = ensureState(sylDom);
@@ -363,9 +403,10 @@ export function createLyricSpringEngine() {
     st.fontSizePx = fontSize;
     st.yTarget = yTarget;
     st.sTarget = sTarget;
+    st.eTarget = eTarget;
 
-    // Single-shot onset kinetic impulse on future -> singing transition.
-    if (prevState !== 'singing' && state === 'singing' && opts.syllablePopEnabled !== false) {
+    // Onset velocity kick is 0 for apple_flow & silk_glide; tiny nudge only for kinetic_bounce.
+    if (preset.onsetImpulseRatio > 0 && prevState !== 'singing' && state === 'singing' && opts.syllablePopEnabled !== false) {
       st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
     }
     st.prevState = state;
@@ -386,7 +427,7 @@ export function createLyricSpringEngine() {
       0.1,
       MAX_DT_MS
     );
-    const steps = clampedMs > 8.33 ? Math.ceil(clampedMs / 8.33) : 1;
+    const steps = clampedMs > SUBSTEP_THRESHOLD_MS ? Math.ceil(clampedMs / SUBSTEP_THRESHOLD_MS) : 1;
     const h = (clampedMs / 1000) / steps;
 
     for (const sylDom of active) {
@@ -404,6 +445,8 @@ export function createLyricSpringEngine() {
         st.vy = 0;
         st.s = 1.0;
         st.vs = 0;
+        st.e = 0;
+        st.ve = 0;
         clearElementStyles(el, st);
         active.delete(sylDom);
         continue;
@@ -417,10 +460,15 @@ export function createLyricSpringEngine() {
         const as = -k * (st.s - st.sTarget) - c * st.vs;
         st.vs += as * h;
         st.s += st.vs * h;
+
+        const ae = -k * (st.e - st.eTarget) - c * st.ve;
+        st.ve += ae * h;
+        st.e += st.ve * h;
       }
 
       const ySettled = Math.abs(st.y - st.yTarget) < Y_SETTLE_EPS && Math.abs(st.vy) < VY_SETTLE_EPS;
       const sSettled = Math.abs(st.s - st.sTarget) < S_SETTLE_EPS && Math.abs(st.vs) < VS_SETTLE_EPS;
+      const eSettled = Math.abs(st.e - st.eTarget) < E_SETTLE_EPS && Math.abs(st.ve) < VE_SETTLE_EPS;
 
       if (ySettled) {
         st.y = st.yTarget;
@@ -430,8 +478,12 @@ export function createLyricSpringEngine() {
         st.s = st.sTarget;
         st.vs = 0;
       }
+      if (eSettled) {
+        st.e = st.eTarget;
+        st.ve = 0;
+      }
 
-      if (ySettled && sSettled && st.yTarget === 0 && st.sTarget === 1.0) {
+      if (ySettled && sSettled && eSettled && st.yTarget === 0 && st.sTarget === 1.0 && st.eTarget === 0) {
         clearElementStyles(el, st);
         active.delete(sylDom);
         continue;
@@ -443,10 +495,8 @@ export function createLyricSpringEngine() {
         el.style.transform = tf;
       }
 
-      // Spring-driven glow bloom energy (0..1), quantized to 2 decimals.
-      const liftNorm = Math.abs(st.y) / Math.max(1, 0.14 * st.fontSizePx);
-      const scaleNorm = Math.max(0, st.s - 1.0) / 0.09;
-      const energyStr = clamp(Math.max(liftNorm, scaleNorm), 0, 1).toFixed(2);
+      // Continuous spring-driven glow bloom energy (0..1), quantized to 2 decimals.
+      const energyStr = clamp(st.e, 0, 1).toFixed(2);
       if (energyStr !== st.lastEnergy && typeof el.style.setProperty === 'function') {
         st.lastEnergy = energyStr;
         el.style.setProperty('--syl-energy', energyStr);
@@ -469,6 +519,9 @@ export function createLyricSpringEngine() {
         st.s = 1.0;
         st.vs = 0;
         st.sTarget = 1.0;
+        st.e = 0;
+        st.ve = 0;
+        st.eTarget = 0;
         st.prevState = 'future';
         clearElementStyles(sylDom && sylDom.element, st);
       }
@@ -490,6 +543,9 @@ export function createLyricSpringEngine() {
       st.s = 1.0;
       st.vs = 0;
       st.sTarget = 1.0;
+      st.e = 0;
+      st.ve = 0;
+      st.eTarget = 0;
       st.prevState = 'future';
       clearElementStyles(sylDom.element, st);
     }
@@ -524,8 +580,8 @@ export function createLineCascadeEngine() {
       lDom._cascade = {
         y: 0,
         vy: 0,
-        k: 200,
-        c: 26.02,
+        k: 110,
+        c: 20.5,
         delayMs: 0,
         pendingVel: 0,
         lastTranslate: '',

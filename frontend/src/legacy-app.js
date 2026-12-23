@@ -168,8 +168,8 @@ function fadeInView() {
 let currentScrollY = 0;
 let targetScrollY = 0;
 let scrollVelocity = 0;
-const SPRING_K = 190; // Stiffness (springy default, zeta ~0.90)
-const SPRING_D = 24.8; // Damping
+const SPRING_K = 105; // Stiffness (springy default, zeta ~0.95)
+const SPRING_D = 19.45; // Damping
 const SPRING_M = 1.0; // Mass
 const lyricSpringEngine = (typeof window !== 'undefined' && window.__paprikaModules &&
   typeof window.__paprikaModules.createLyricSpringEngine === 'function')
@@ -9816,11 +9816,11 @@ function updateSpringScroll(deltaMs) {
     k = scrollPreset.k;
     d = scrollPreset.c;
   } else if (inertiaMode === 'smooth') {
-    k = 120; d = 21.91;
+    k = 78; d = 17.66;
   } else if (inertiaMode === 'subtle') {
-    k = 160; d = 25.30;
+    k = 115; d = 21.45;
   } else if (inertiaMode === 'off') {
-    k = 360; d = 37.95;
+    k = 280; d = 33.47;
   }
 
   const clampedMs = Math.max(0.1, Math.min(deltaMs, 45));
@@ -10665,7 +10665,7 @@ function getActiveLyricFontSizePx() {
   return (Number.isFinite(px) && px > 0) ? px : 36;
 }
 
-function getSyllableSpringOpts(sylDom, progress, lDom) {
+function getSyllableSpringOpts(sylDom, progress, lDom, isLineActive = false) {
   const cust = (typeof window !== 'undefined' && window.customization && typeof window.customization.get === 'function')
     ? window.customization
     : null;
@@ -10682,6 +10682,7 @@ function getSyllableSpringOpts(sylDom, progress, lDom) {
     progress: progress !== null ? progress : 0.5,
     fontSizePx,
     isChorus: Boolean(lDom && lDom.isChorus),
+    isLineActive: Boolean(isLineActive),
     mainAnimationStyle,
     wordMotionIntensity,
     syllableSettleMs,
@@ -10691,7 +10692,7 @@ function getSyllableSpringOpts(sylDom, progress, lDom) {
   };
 }
 
-function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null) {
+function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null, isLineActive = false) {
   if (sylDom.state !== state) {
     sylDom.element.classList.remove('future', 'singing', 'passed');
     sylDom.element.classList.add(state);
@@ -10749,12 +10750,12 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
   }
 
   // Feed the unified expressive spring engine (zero transform writes when reducedMotion).
-  const springOpts = getSyllableSpringOpts(sylDom, progress, lDom);
+  const springOpts = getSyllableSpringOpts(sylDom, progress, lDom, isLineActive);
   if (lyricSpringEngine) {
     lyricSpringEngine.setTarget(sylDom, state, springOpts);
   }
 
-  // Single-pass traveling Gaussian swell on held notes (>= 650ms, zero multi-cycle sine wobble).
+  // Subtle single-pass traveling Gaussian swell on held notes (>= 650ms, liquid swell not jump).
   if (state === 'singing' && !reducedMotion && computeCharWaveBumpFn &&
       sylDom.durationMs >= 650 && sylDom.numChars > 1 &&
       springOpts.mainAnimationStyle !== 'minimal_fade' &&
@@ -10765,7 +10766,7 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
     for (let c = 0; c < sylDom.numChars; c++) {
       const bump = computeCharWaveBumpFn(c, sylDom.numChars, p) * intensity;
       const tf = bump > 0.002
-        ? `translate3d(0, ${(-0.11 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.055 * bump).toFixed(4)})`
+        ? `translate3d(0, ${(-0.055 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.035 * bump).toFixed(4)})`
         : '';
       if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
       if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
@@ -12082,12 +12083,11 @@ function renderProgress(ms) {
           const fill = Math.max(0, Math.min(100, fillPct));
 
           if (ms < sStart) {
-            // ms is what lets the word lean in just before it is sung.
-            setSyllableState(sDom, 'future', 0, null, ms, lDom);
+            setSyllableState(sDom, 'future', 0, null, ms, lDom, true);
           } else if (fill >= 100) {
-            setSyllableState(sDom, 'passed', 100, null, ms, lDom);
+            setSyllableState(sDom, 'passed', 100, null, ms, lDom, true);
           } else {
-            setSyllableState(sDom, 'singing', fill, fill / 100, ms, lDom);
+            setSyllableState(sDom, 'singing', fill, fill / 100, ms, lDom, true);
           }
         }
       }

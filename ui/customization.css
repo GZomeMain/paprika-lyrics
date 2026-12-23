@@ -106,10 +106,10 @@
   text-align: var(--cust-lyrics-align);
   transform-origin: left center;
   transition:
-    transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.25s ease-out;
+    transform 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.32s ease-out;
 }
 
 /* Left alignment override */

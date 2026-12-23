@@ -296,66 +296,75 @@
   // frontend/src/lyric-spring-engine.js
   var SYLLABLE_SPRING_PRESETS = {
     apple_flow: {
-      k: 280,
-      c: 29.45,
-      // zeta ~= 0.88
-      yMinRatio: -0.1,
-      yMaxRatio: -0.15,
-      onsetImpulseRatio: 1.2,
-      sNormal: 1.04,
-      sPeakMax: 1.09
+      k: 115,
+      c: 20.5,
+      // zeta ~= 0.96
+      yRestRatio: -0.055,
+      yHeldRatio: -0.095,
+      onsetImpulseRatio: 0,
+      sNormal: 1.018,
+      sPassedActive: 1.012,
+      sPeakMax: 1.06
     },
     silk_glide: {
-      k: 190,
-      c: 27.57,
+      k: 85,
+      c: 18.44,
       // zeta = 1.00
-      yMinRatio: -0.08,
-      yMaxRatio: -0.12,
-      onsetImpulseRatio: 0.5,
-      sNormal: 1.025,
-      sPeakMax: 1.065
+      yRestRatio: -0.045,
+      yHeldRatio: -0.08,
+      onsetImpulseRatio: 0,
+      sNormal: 1.014,
+      sPassedActive: 1.012,
+      sPeakMax: 1.045
     },
     kinetic_bounce: {
-      k: 320,
-      c: 25.76,
-      // zeta ~= 0.72 (single crisp elastic settle)
-      yMinRatio: -0.12,
-      yMaxRatio: -0.18,
-      onsetImpulseRatio: 2,
-      sNormal: 1.06,
-      sPeakMax: 1.12
+      k: 175,
+      c: 21.7,
+      // zeta ~= 0.82
+      yRestRatio: -0.07,
+      yHeldRatio: -0.115,
+      onsetImpulseRatio: 0.25,
+      sNormal: 1.024,
+      sPassedActive: 1.012,
+      sPeakMax: 1.08
     },
     minimal_fade: {
       k: 0,
       c: 0,
-      yMinRatio: 0,
-      yMaxRatio: 0,
+      yRestRatio: 0,
+      yHeldRatio: 0,
       onsetImpulseRatio: 0,
       sNormal: 1,
+      sPassedActive: 1,
       sPeakMax: 1
     }
   };
   var SCROLL_SPRING_PRESETS = {
-    springy: { k: 190, c: 24.8 },
-    smooth: { k: 120, c: 21.91 },
-    subtle: { k: 160, c: 25.3 },
-    off: { k: 360, c: 37.95 }
+    springy: { k: 105, c: 19.45 },
+    // zeta ~= 0.95
+    smooth: { k: 78, c: 17.66 },
+    // zeta = 1.00
+    subtle: { k: 115, c: 21.45 },
+    // zeta = 1.00
+    off: { k: 280, c: 33.47 }
+    // zeta = 1.00
   };
   var LINE_CASCADE_PRESETS = {
-    springy: { k: 200, c: 26.02, staggerMs: 48, baseVel: 820 },
-    // zeta ~= 0.92, peak ~= 18px
-    smooth: { k: 135, c: 23.24, staggerMs: 38, baseVel: 460 },
-    // zeta = 1.00, peak ~= 12px
-    subtle: { k: 175, c: 26.46, staggerMs: 24, baseVel: 315 },
-    // zeta = 1.00, peak ~= 7px
+    springy: { k: 110, c: 20.5, staggerMs: 55, baseVel: 395 },
+    // zeta ~= 0.98
+    smooth: { k: 110, c: 20.5, staggerMs: 55, baseVel: 265 },
+    subtle: { k: 110, c: 20.5, staggerMs: 40, baseVel: 165 },
     off: { k: 0, c: 0, staggerMs: 0, baseVel: 0 }
   };
   var SPRING_MASS = 1;
   var MAX_DT_MS = 45;
+  var SUBSTEP_THRESHOLD_MS = 16.67;
   var Y_SETTLE_EPS = 0.02;
   var VY_SETTLE_EPS = 0.1;
   var S_SETTLE_EPS = 5e-4;
   var VS_SETTLE_EPS = 5e-3;
+  var E_SETTLE_EPS = 5e-3;
+  var VE_SETTLE_EPS = 0.02;
   var LINE_Y_SETTLE_EPS = 0.08;
   var LINE_VY_SETTLE_EPS = 0.5;
   var DEFAULT_FONT_SIZE_PX = 36;
@@ -363,6 +372,7 @@
   var CHAR_WAVE_SIGMA = 0.22;
   var BASELINE_SETTLE_MS = 520;
   var CHORUS_SWELL_BOOST = 1.15;
+  var PASSED_ACTIVE_ENERGY = 0.42;
   function clamp(val, min, max) {
     return val < min ? min : val > max ? max : val;
   }
@@ -387,10 +397,11 @@
         k: 0,
         c: 0,
         m: SPRING_MASS,
-        yMinRatio: 0,
-        yMaxRatio: 0,
+        yRestRatio: 0,
+        yHeldRatio: 0,
         onsetImpulseRatio: 0,
         sNormal: 1,
+        sPassedActive: 1,
         sPeakMax: 1
       };
     }
@@ -401,53 +412,68 @@
       k: base.k * f * f,
       c: base.c * f,
       m: SPRING_MASS,
-      yMinRatio: base.yMinRatio,
-      yMaxRatio: base.yMaxRatio,
+      yRestRatio: base.yRestRatio,
+      yHeldRatio: base.yHeldRatio,
       onsetImpulseRatio: base.onsetImpulseRatio,
       sNormal: base.sNormal,
+      sPassedActive: base.sPassedActive,
       sPeakMax: base.sPeakMax
     };
   }
   function computeSyllableTarget(state, opts = {}) {
-    if (state !== "singing" || opts.reducedMotion) {
-      return { yTarget: 0, sTarget: 1 };
+    if (opts.reducedMotion) {
+      return { yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const style = opts.mainAnimationStyle || "apple_flow";
     if (style === "minimal_fade") {
-      return { yTarget: 0, sTarget: 1 };
+      return { yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const rawIntensity = typeof opts.wordMotionIntensity === "number" ? opts.wordMotionIntensity : 1;
     const intensity = Number.isFinite(rawIntensity) ? clamp(rawIntensity, 0, 2) : 1;
     if (intensity <= 0) {
-      return { yTarget: 0, sTarget: 1 };
+      return { yTarget: 0, sTarget: 1, eTarget: 0 };
     }
     const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
     const fontSize = safeFontSize(opts.fontSizePx);
-    const dur = typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) ? opts.durationMs : 250;
-    const durFactor = clamp((dur - 120) / 880, 0, 1);
     const popEnabled = opts.syllablePopEnabled !== false;
-    const yRatio = preset.yMinRatio + (preset.yMaxRatio - preset.yMinRatio) * durFactor;
-    const yTarget = popEnabled ? yRatio * fontSize * intensity : 0;
-    let sTarget = 1;
-    const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity : 1;
     const stretchEnabled = opts.syllableStretchEnabled !== false;
-    if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
-      const p = clamp(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
-      let env = 1;
-      if (p < 0.35) {
-        env = smoothstep(0, 0.35, p);
-      } else if (p > 0.72) {
-        env = 1 - smoothstep(0.72, 1, p);
+    const dur = typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) ? opts.durationMs : 250;
+    if (state === "future") {
+      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+    }
+    if (state === "passed") {
+      if (opts.isLineActive) {
+        return {
+          yTarget: popEnabled ? preset.yRestRatio * fontSize * intensity : 0,
+          sTarget: popEnabled ? 1 + (preset.sPassedActive - 1) * intensity : 1,
+          eTarget: PASSED_ACTIVE_ENERGY
+        };
       }
+      return { yTarget: 0, sTarget: 1, eTarget: 0 };
+    }
+    const p = clamp(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
+    const rise = smoothstep(0, 0.45, p);
+    const restY = popEnabled ? preset.yRestRatio * fontSize * intensity : 0;
+    let yTarget = restY * rise || 0;
+    const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity : 1;
+    let sTarget = 1 + (normalScale - 1) * rise;
+    let eTarget = 0.35 + 0.65 * rise;
+    if (stretchEnabled && dur >= SUSTAIN_MIN_DURATION_MS) {
+      let heldEnv = 1;
+      if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
+      else if (p > 0.72) heldEnv = 1 - smoothstep(0.72, 1, p);
       const sustainFactor = clamp((dur - SUSTAIN_MIN_DURATION_MS) / 950, 0.35, 1);
       const chorusBoost = opts.isChorus ? CHORUS_SWELL_BOOST : 1;
+      if (popEnabled) {
+        const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainFactor * intensity;
+        yTarget += heldExtraY * heldEnv;
+      }
       const peakBonus = (preset.sPeakMax - 1) * sustainFactor * chorusBoost * intensity;
-      const sustainScale = 1 + peakBonus * env;
-      sTarget = Math.max(normalScale, sustainScale);
-    } else {
-      sTarget = normalScale;
+      const sustainScale = 1 + peakBonus * heldEnv;
+      sTarget = Math.max(sTarget, sustainScale);
+      eTarget = clamp(Math.max(eTarget, 0.6 + 0.4 * heldEnv * chorusBoost), 0, 1);
     }
-    return { yTarget, sTarget };
+    return { yTarget, sTarget, eTarget };
   }
   function computeCharWaveBump(charIdx, numChars, progress) {
     if (numChars <= 1) return 0;
@@ -472,8 +498,11 @@
           s: 1,
           vs: 0,
           sTarget: 1,
-          k: 280,
-          c: 29.45,
+          e: 0,
+          ve: 0,
+          eTarget: 0,
+          k: 115,
+          c: 20.5,
           fontSizePx: DEFAULT_FONT_SIZE_PX,
           prevState: "future",
           lastTf: "",
@@ -510,17 +539,26 @@
           st2.s = 1;
           st2.vs = 0;
           st2.sTarget = 1;
+          st2.e = 0;
+          st2.ve = 0;
+          st2.eTarget = 0;
           st2.prevState = state;
           clearElementStyles(sylDom.element, st2);
           active.delete(sylDom);
         }
         return;
       }
-      const { yTarget, sTarget } = computeSyllableTarget(state, opts);
+      const { yTarget, sTarget, eTarget } = computeSyllableTarget(state, opts);
       const hasExisting = Boolean(sylDom._spring && active.has(sylDom));
-      if (!hasExisting && yTarget === 0 && sTarget === 1) {
-        if (sylDom._spring) sylDom._spring.prevState = state;
-        return;
+      if (!hasExisting && yTarget === 0 && sTarget === 1 && eTarget === 0) {
+        if (sylDom._spring) {
+          const st2 = sylDom._spring;
+          const atRest = st2.y === 0 && st2.s === 1 && st2.e === 0;
+          st2.prevState = state;
+          if (atRest) return;
+        } else {
+          return;
+        }
       }
       const st = ensureState(sylDom);
       const preset = resolveSyllablePreset(style, opts.syllableSettleMs);
@@ -530,7 +568,8 @@
       st.fontSizePx = fontSize;
       st.yTarget = yTarget;
       st.sTarget = sTarget;
-      if (prevState !== "singing" && state === "singing" && opts.syllablePopEnabled !== false) {
+      st.eTarget = eTarget;
+      if (preset.onsetImpulseRatio > 0 && prevState !== "singing" && state === "singing" && opts.syllablePopEnabled !== false) {
         st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
       }
       st.prevState = state;
@@ -543,7 +582,7 @@
         0.1,
         MAX_DT_MS
       );
-      const steps = clampedMs > 8.33 ? Math.ceil(clampedMs / 8.33) : 1;
+      const steps = clampedMs > SUBSTEP_THRESHOLD_MS ? Math.ceil(clampedMs / SUBSTEP_THRESHOLD_MS) : 1;
       const h = clampedMs / 1e3 / steps;
       for (const sylDom of active) {
         const st = sylDom._spring;
@@ -559,6 +598,8 @@
           st.vy = 0;
           st.s = 1;
           st.vs = 0;
+          st.e = 0;
+          st.ve = 0;
           clearElementStyles(el, st);
           active.delete(sylDom);
           continue;
@@ -570,9 +611,13 @@
           const as = -k * (st.s - st.sTarget) - c * st.vs;
           st.vs += as * h;
           st.s += st.vs * h;
+          const ae = -k * (st.e - st.eTarget) - c * st.ve;
+          st.ve += ae * h;
+          st.e += st.ve * h;
         }
         const ySettled = Math.abs(st.y - st.yTarget) < Y_SETTLE_EPS && Math.abs(st.vy) < VY_SETTLE_EPS;
         const sSettled = Math.abs(st.s - st.sTarget) < S_SETTLE_EPS && Math.abs(st.vs) < VS_SETTLE_EPS;
+        const eSettled = Math.abs(st.e - st.eTarget) < E_SETTLE_EPS && Math.abs(st.ve) < VE_SETTLE_EPS;
         if (ySettled) {
           st.y = st.yTarget;
           st.vy = 0;
@@ -581,7 +626,11 @@
           st.s = st.sTarget;
           st.vs = 0;
         }
-        if (ySettled && sSettled && st.yTarget === 0 && st.sTarget === 1) {
+        if (eSettled) {
+          st.e = st.eTarget;
+          st.ve = 0;
+        }
+        if (ySettled && sSettled && eSettled && st.yTarget === 0 && st.sTarget === 1 && st.eTarget === 0) {
           clearElementStyles(el, st);
           active.delete(sylDom);
           continue;
@@ -591,9 +640,7 @@
           st.lastTf = tf;
           el.style.transform = tf;
         }
-        const liftNorm = Math.abs(st.y) / Math.max(1, 0.14 * st.fontSizePx);
-        const scaleNorm = Math.max(0, st.s - 1) / 0.09;
-        const energyStr = clamp(Math.max(liftNorm, scaleNorm), 0, 1).toFixed(2);
+        const energyStr = clamp(st.e, 0, 1).toFixed(2);
         if (energyStr !== st.lastEnergy && typeof el.style.setProperty === "function") {
           st.lastEnergy = energyStr;
           el.style.setProperty("--syl-energy", energyStr);
@@ -611,6 +658,9 @@
           st.s = 1;
           st.vs = 0;
           st.sTarget = 1;
+          st.e = 0;
+          st.ve = 0;
+          st.eTarget = 0;
           st.prevState = "future";
           clearElementStyles(sylDom && sylDom.element, st);
         }
@@ -627,6 +677,9 @@
         st.s = 1;
         st.vs = 0;
         st.sTarget = 1;
+        st.e = 0;
+        st.ve = 0;
+        st.eTarget = 0;
         st.prevState = "future";
         clearElementStyles(sylDom.element, st);
       }
@@ -648,8 +701,8 @@
         lDom._cascade = {
           y: 0,
           vy: 0,
-          k: 200,
-          c: 26.02,
+          k: 110,
+          c: 20.5,
           delayMs: 0,
           pendingVel: 0,
           lastTranslate: ""
@@ -756,6 +809,28 @@
     };
   }
 
+  // frontend/src/bootstrap-modules.js
+  if (typeof window !== "undefined") {
+    window.__paprikaModules = {
+      ipc,
+      HOST_IPC_ENTRYPOINTS,
+      verifyInboundContracts,
+      SettingsStore,
+      UNIFIED_SCHEMA_VERSION,
+      customizationContract,
+      createLyricSpringEngine,
+      createLineCascadeEngine,
+      computeCharWaveBump,
+      resolveScrollPreset,
+      resolveSyllablePreset,
+      computeSyllableTarget,
+      LINE_CASCADE_PRESETS
+    };
+    if (!window.UIMotion) {
+      window.UIMotion = UIMotion;
+    }
+  }
+
   // frontend/src/legacy-app.js
   var DEFAULT_LATENCY_MS = 800;
   var isPlaying = false;
@@ -854,8 +929,8 @@
   var currentScrollY = 0;
   var targetScrollY = 0;
   var scrollVelocity = 0;
-  var SPRING_K = 190;
-  var SPRING_D = 24.8;
+  var SPRING_K = 105;
+  var SPRING_D = 19.45;
   var SPRING_M = 1;
   var lyricSpringEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLyricSpringEngine === "function" ? window.__paprikaModules.createLyricSpringEngine() : null;
   var lineCascadeEngine = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.createLineCascadeEngine === "function" ? window.__paprikaModules.createLineCascadeEngine() : null;
@@ -8839,14 +8914,14 @@
       k = scrollPreset.k;
       d = scrollPreset.c;
     } else if (inertiaMode === "smooth") {
-      k = 120;
-      d = 21.91;
+      k = 78;
+      d = 17.66;
     } else if (inertiaMode === "subtle") {
-      k = 160;
-      d = 25.3;
+      k = 115;
+      d = 21.45;
     } else if (inertiaMode === "off") {
-      k = 360;
-      d = 37.95;
+      k = 280;
+      d = 33.47;
     }
     const clampedMs = Math.max(0.1, Math.min(deltaMs, 45));
     const steps = clampedMs > 16.67 ? Math.ceil(clampedMs / 16.67) : 1;
@@ -9459,7 +9534,7 @@
     const px = baseZoom * scale * fsMult;
     return Number.isFinite(px) && px > 0 ? px : 36;
   }
-  function getSyllableSpringOpts(sylDom, progress, lDom) {
+  function getSyllableSpringOpts(sylDom, progress, lDom, isLineActive = false) {
     const cust = typeof window !== "undefined" && window.customization && typeof window.customization.get === "function" ? window.customization : null;
     const mainAnimationStyle = cust ? cust.get("lyrics.main_animation_style") || "apple_flow" : "apple_flow";
     const rawIntensity = cust ? cust.get("lyrics.word_motion_intensity") : 1;
@@ -9474,6 +9549,7 @@
       progress: progress !== null ? progress : 0.5,
       fontSizePx,
       isChorus: Boolean(lDom && lDom.isChorus),
+      isLineActive: Boolean(isLineActive),
       mainAnimationStyle,
       wordMotionIntensity,
       syllableSettleMs,
@@ -9482,7 +9558,7 @@
       reducedMotion
     };
   }
-  function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null) {
+  function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lDom = null, isLineActive = false) {
     if (sylDom.state !== state) {
       sylDom.element.classList.remove("future", "singing", "passed");
       sylDom.element.classList.add(state);
@@ -9525,7 +9601,7 @@
         }
       }
     }
-    const springOpts = getSyllableSpringOpts(sylDom, progress, lDom);
+    const springOpts = getSyllableSpringOpts(sylDom, progress, lDom, isLineActive);
     if (lyricSpringEngine) {
       lyricSpringEngine.setTarget(sylDom, state, springOpts);
     }
@@ -9535,7 +9611,7 @@
       const intensity = Math.max(0, Math.min(2, springOpts.wordMotionIntensity));
       for (let c = 0; c < sylDom.numChars; c++) {
         const bump = computeCharWaveBumpFn(c, sylDom.numChars, p) * intensity;
-        const tf = bump > 2e-3 ? `translate3d(0, ${(-0.11 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.055 * bump).toFixed(4)})` : "";
+        const tf = bump > 2e-3 ? `translate3d(0, ${(-0.055 * springOpts.fontSizePx * bump).toFixed(2)}px, 0) scale(${(1 + 0.035 * bump).toFixed(4)})` : "";
         if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
         if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
       }
@@ -10466,11 +10542,11 @@
             }
             const fill = Math.max(0, Math.min(100, fillPct));
             if (ms < sStart) {
-              setSyllableState(sDom, "future", 0, null, ms, lDom);
+              setSyllableState(sDom, "future", 0, null, ms, lDom, true);
             } else if (fill >= 100) {
-              setSyllableState(sDom, "passed", 100, null, ms, lDom);
+              setSyllableState(sDom, "passed", 100, null, ms, lDom, true);
             } else {
-              setSyllableState(sDom, "singing", fill, fill / 100, ms, lDom);
+              setSyllableState(sDom, "singing", fill, fill / 100, ms, lDom, true);
             }
           }
         }
@@ -11935,27 +12011,5 @@
         ttmlSnapshot = v;
       }, configurable: true }
     });
-  }
-
-  // frontend/src/entry.js
-  if (typeof window !== "undefined") {
-    window.__paprikaModules = {
-      ipc,
-      HOST_IPC_ENTRYPOINTS,
-      verifyInboundContracts,
-      SettingsStore,
-      UNIFIED_SCHEMA_VERSION,
-      customizationContract,
-      createLyricSpringEngine,
-      createLineCascadeEngine,
-      computeCharWaveBump,
-      resolveScrollPreset,
-      resolveSyllablePreset,
-      computeSyllableTarget,
-      LINE_CASCADE_PRESETS
-    };
-    if (!window.UIMotion) {
-      window.UIMotion = UIMotion;
-    }
   }
 })();

@@ -108,11 +108,13 @@
         idleScale: 0.965,
         nearOpacity: 0.45,
         nearScale: 0.98,
-        nearBlur: 0,
+        nearBlur: 1.0,
         midOpacity: 0.22,
         midScale: 0.955,
+        midBlur: 2.2,
         farOpacity: 0.10,
         farScale: 0.935,
+        farBlur: 3.5,
         passedOpacity: 0.35,
 
         // Alignment, Dock & Spacing
@@ -655,17 +657,29 @@
             el.style.textShadow = '';
           }
         } else if (tier === 'near') {
-          el.style.filter = opts.nearBlur > 0 ? `blur(${opts.nearBlur}px)` : 'none';
+          const skipBlur = (typeof document !== 'undefined') && (
+            (document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('reduce-motion')) ||
+            (document.body && document.body.classList && (document.body.classList.contains('reduce-motion') || document.body.classList.contains('static-lyrics')))
+          );
+          el.style.filter = (!skipBlur && opts.nearBlur > 0) ? `blur(${opts.nearBlur}px)` : 'none';
           el.style.opacity = String(opts.nearOpacity);
           el.style.transform = `scale(${opts.nearScale})`;
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.nearOpacity);
         } else if (tier === 'mid') {
-          el.style.filter = 'none';
+          const skipBlur = (typeof document !== 'undefined') && (
+            (document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('reduce-motion')) ||
+            (document.body && document.body.classList && (document.body.classList.contains('reduce-motion') || document.body.classList.contains('static-lyrics')))
+          );
+          el.style.filter = (!skipBlur && opts.midBlur > 0) ? `blur(${opts.midBlur}px)` : 'none';
           el.style.opacity = String(opts.midOpacity);
           el.style.transform = `scale(${opts.midScale})`;
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.midOpacity);
         } else {
-          el.style.filter = 'none';
+          const skipBlur = (typeof document !== 'undefined') && (
+            (document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('reduce-motion')) ||
+            (document.body && document.body.classList && (document.body.classList.contains('reduce-motion') || document.body.classList.contains('static-lyrics')))
+          );
+          el.style.filter = (!skipBlur && opts.farBlur > 0) ? `blur(${opts.farBlur}px)` : 'none';
           el.style.opacity = String(opts.farOpacity);
           el.style.transform = `scale(${opts.farScale})`;
           if (lDom.isBackground) el.style.opacity = String(opts.secondaryOpacity * opts.farOpacity);
