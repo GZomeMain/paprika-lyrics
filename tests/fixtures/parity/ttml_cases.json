@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "description": "Deterministic TTML parsing parity vectors extracted from tests/test_ttml.py, including ttm:agent metadata (v1/v2 vs v1000), background vocals, translations, and romanizations.",
+  "cases": [
+    {
+      "id": "word_timed_with_duet_agents",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:itunes=\"http://itunes.apple.com/lyric-ttml-extensions\" xml:lang=\"en\" itunes:timing=\"Word\"><head><metadata><ttm:title>Ode To The Mets</ttm:title><ttm:agent type=\"person\" xml:id=\"v1\"><ttm:name type=\"full\">The Strokes</ttm:name></ttm:agent><ttm:agent type=\"person\" xml:id=\"v2\"><ttm:name type=\"full\">Guest Vocal</ttm:name></ttm:agent><ttm:agent type=\"group\" xml:id=\"v1000\" /></metadata></head><body><div itunes:song-part=\"Verse\"><p begin=\"00:01.000\" end=\"00:03.500\" itunes:key=\"L1\" ttm:agent=\"v1\"><span begin=\"00:01.000\" end=\"00:01.800\">Gold </span><span begin=\"00:01.800\" end=\"00:02.600\">jewelry </span><span begin=\"00:02.600\" end=\"00:03.500\">shining</span></p><p begin=\"00:04.000\" end=\"00:05.000\" itunes:key=\"L2\" ttm:agent=\"v2\"><span begin=\"00:04.000\" end=\"00:05.000\">Echo</span></p><p begin=\"00:05.500\" end=\"00:06.500\" itunes:key=\"L3\" ttm:agent=\"v1000\"><span begin=\"00:05.500\" end=\"00:06.500\">Chorus</span></p></div></body></tt>",
+      "expected_meta": {
+        "title": "Ode To The Mets",
+        "artist": "The Strokes, Guest Vocal",
+        "timing": "Word",
+        "lang": "en",
+        "error": "",
+        "agents": [
+          { "id": "v1", "type": "person", "name": "The Strokes" },
+          { "id": "v2", "type": "person", "name": "Guest Vocal" }
+        ]
+      },
+      "expected_lines": [
+        {
+          "text": "Gold jewelry shining",
+          "startTimeMs": 1000,
+          "endTimeMs": 3500,
+          "isBackground": false,
+          "words": [
+            { "text": "Gold", "startTimeMs": 1000, "endTimeMs": 1800, "syllableTexts": ["Gold"] },
+            { "text": "jewelry", "startTimeMs": 1800, "endTimeMs": 2600, "syllableTexts": ["jewelry"] },
+            { "text": "shining", "startTimeMs": 2600, "endTimeMs": 3500, "syllableTexts": ["shining"] }
+          ]
+        },
+        {
+          "text": "Echo",
+          "startTimeMs": 4000,
+          "endTimeMs": 5000,
+          "isBackground": false,
+          "words": [
+            { "text": "Echo", "startTimeMs": 4000, "endTimeMs": 5000, "syllableTexts": ["Echo"] }
+          ]
+        },
+        {
+          "text": "Chorus",
+          "startTimeMs": 5500,
+          "endTimeMs": 6500,
+          "isBackground": false,
+          "words": [
+            { "text": "Chorus", "startTimeMs": 5500, "endTimeMs": 6500, "syllableTexts": ["Chorus"] }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "amll_explicit_spaces_and_hyphenated_syllables",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:itunes=\"http://itunes.apple.com/lyric-ttml-extensions\" xml:lang=\"en\" itunes:timing=\"Word\"><head><metadata></metadata></head><body><p begin=\"00:10.000\" end=\"00:13.000\"><span begin=\"00:10.000\" end=\"00:10.300\">Oh</span> <span begin=\"00:10.400\" end=\"00:10.700\">fa</span><span begin=\"00:10.700\" end=\"00:11.100\">ther,</span> <span begin=\"00:11.200\" end=\"00:11.500\">bro</span><span begin=\"00:11.500\" end=\"00:11.900\">ther</span></p><p begin=\"00:14.000\" end=\"00:16.000\"><span begin=\"00:14.000\" end=\"00:14.600\">Oh-</span><span begin=\"00:14.600\" end=\"00:15.200\">oh-</span><span begin=\"00:15.200\" end=\"00:16.000\">oh</span></p></body></tt>",
+      "expected_meta": {
+        "timing": "Word",
+        "error": ""
+      },
+      "expected_lines": [
+        {
+          "text": "Oh father, brother",
+          "startTimeMs": 10000,
+          "endTimeMs": 13000,
+          "isBackground": false,
+          "wordTexts": ["Oh", "father,", "brother"]
+        },
+        {
+          "text": "Oh-oh-oh",
+          "startTimeMs": 14000,
+          "endTimeMs": 16000,
+          "isBackground": false,
+          "wordTexts": ["Oh-oh-oh"]
+        }
+      ]
+    },
+    {
+      "id": "inline_translation_and_romanization",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><head><metadata></metadata></head><body><p begin=\"1.0\" end=\"3.0\"><span begin=\"1.0\" end=\"3.0\">你好 </span><span ttm:role=\"x-translation\" xml:lang=\"en\">Hello</span><span ttm:role=\"x-roman\" xml:lang=\"zh-Latn\">nihao</span></p></body></tt>",
+      "expected_meta": {
+        "error": ""
+      },
+      "expected_lines": [
+        {
+          "text": "你好",
+          "startTimeMs": 1000,
+          "endTimeMs": 3000,
+          "isBackground": false,
+          "translation": "Hello",
+          "transliteration": "nihao",
+          "wordTexts": ["你好"]
+        }
+      ]
+    },
+    {
+      "id": "background_vocals_separate_line",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><head><metadata></metadata></head><body><p begin=\"1.0\" end=\"4.0\"><span begin=\"1.0\" end=\"2.0\">Lead </span><span begin=\"2.0\" end=\"4.0\">line</span><span ttm:role=\"x-bg\" begin=\"2.4\" end=\"4.0\"><span begin=\"2.4\" end=\"3.2\">(on </span><span begin=\"3.2\" end=\"4.0\">ice)</span></span></p></body></tt>",
+      "expected_meta": {
+        "error": ""
+      },
+      "expected_lines": [
+        {
+          "text": "Lead line",
+          "startTimeMs": 1000,
+          "endTimeMs": 4000,
+          "isBackground": false,
+          "wordTexts": ["Lead", "line"]
+        },
+        {
+          "text": "(on ice)",
+          "startTimeMs": 2400,
+          "endTimeMs": 4000,
+          "isBackground": true,
+          "wordTexts": ["(on", "ice)"]
+        }
+      ]
+    },
+    {
+      "id": "header_translation_linked_by_key",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://itunes.apple.com/lyric-ttml-extensions\"><head><metadata><iTunesMetadata xmlns=\"http://music.apple.com/lyric-ttml-internal\"><translations><translation type=\"subtitle\" xml:lang=\"de\"><text for=\"L1\">Goldschmuck</text></translation></translations></iTunesMetadata></metadata></head><body><p begin=\"1.0\" end=\"2.0\" itunes:key=\"L1\"><span begin=\"1.0\" end=\"2.0\">Gold </span></p><p begin=\"3.0\" end=\"4.0\" itunes:key=\"L2\"><span begin=\"3.0\" end=\"4.0\">Jewelry</span></p></body></tt>",
+      "expected_meta": {
+        "translation_lang": "de",
+        "error": ""
+      },
+      "expected_lines": [
+        { "text": "Gold", "startTimeMs": 1000, "endTimeMs": 2000, "isBackground": false, "translation": "Goldschmuck" },
+        { "text": "Jewelry", "startTimeMs": 3000, "endTimeMs": 4000, "isBackground": false, "translation": "" }
+      ]
+    },
+    {
+      "id": "line_timed_distributes_words",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://itunes.apple.com/lyric-ttml-extensions\" itunes:timing=\"Line\"><head><metadata></metadata></head><body><p begin=\"00:01.000\" end=\"00:04.000\">And the moonlight baby</p></body></tt>",
+      "expected_meta": {
+        "timing": "Line",
+        "error": ""
+      },
+      "expected_lines": [
+        {
+          "text": "And the moonlight baby",
+          "startTimeMs": 1000,
+          "endTimeMs": 4000,
+          "isBackground": false,
+          "wordTexts": ["And", "the", "moonlight", "baby"]
+        }
+      ]
+    },
+    {
+      "id": "malformed_xml_returns_error",
+      "xml": "<tt><body><p>broken",
+      "expected_meta": {
+        "errorContains": "not valid XML"
+      },
+      "expected_lines": []
+    }
+  ]
+}

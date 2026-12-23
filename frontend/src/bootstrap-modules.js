@@ -6,7 +6,12 @@
  * depth-first order prior to the importing module's body.
  */
 
-import { ipc, HOST_IPC_ENTRYPOINTS, verifyInboundContracts } from './ipc.js';
+import {
+  ipc,
+  getHostBackend,
+  HOST_IPC_ENTRYPOINTS,
+  verifyInboundContracts,
+} from './ipc.js';
 import { SettingsStore, UNIFIED_SCHEMA_VERSION } from './settings-store.js';
 import { UIMotion } from './ui-motion.js';
 import {
@@ -84,6 +89,7 @@ import {
 if (typeof window !== 'undefined') {
   window.__paprikaModules = {
     ipc,
+    getHostBackend,
     HOST_IPC_ENTRYPOINTS,
     verifyInboundContracts,
     SettingsStore,

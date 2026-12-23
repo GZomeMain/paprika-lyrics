@@ -1,10 +1,11 @@
 // @ts-check
 /**
- * Single typed IPC boundary between the WebView2 frontend and the Python host
- * (`paprika_app.py`, `core/smtc.py`, `core/simpmusic_bridge.py`).
+ * Single typed IPC boundary between the WebView2 frontend and the desktop host:
+ * - Rust (`wry`) host via `window.ipc.postMessage` + `window.__paprikaIpcResolve`
+ * - Python (`pywebview`) host via `window.pywebview.api[method](...args)`
  *
  * Every outbound call goes through `callHost(method, ...args)` and every inbound
- * Python -> JS entrypoint name is declared verbatim in `HOST_IPC_ENTRYPOINTS`.
+ * Host -> JS entrypoint name is declared verbatim in `HOST_IPC_ENTRYPOINTS`.
  */
 
 /** @type {readonly (keyof Window)[]} */
@@ -28,6 +29,36 @@ export const HOST_IPC_ENTRYPOINTS = Object.freeze([
   'setUpdateStatus',
 ]);
 
+/** Default per-call timeout (ms) for Rust `wry` IPC promises. */
+export const DEFAULT_IPC_TIMEOUT_MS = 10_000;
+
+let _nextIpcId = 1;
+let _ipcTimeoutMs = DEFAULT_IPC_TIMEOUT_MS;
+/**
+ * @type {Map<number | string, {
+ *   resolve: (value: unknown) => void,
+ *   reject: (reason?: unknown) => void,
+ *   timer: ReturnType<typeof setTimeout>
+ * }>}
+ */
+const _pendingIpc = new Map();
+
+/**
+ * Detects which desktop host transport is currently active.
+ * @returns {'rust' | 'pywebview' | 'none'}
+ */
+export function getHostBackend() {
+  if (typeof window === 'undefined') return 'none';
+  if (window.ipc && typeof window.ipc.postMessage === 'function') {
+    return 'rust';
+  }
+  const api = window.pywebview && window.pywebview.api;
+  if (api && typeof api === 'object') {
+    return 'pywebview';
+  }
+  return 'none';
+}
+
 /**
  * Returns the live pywebview API bridge if available.
  * @returns {PyWebViewApi | null}
@@ -39,8 +70,64 @@ export function getHostApi() {
 }
 
 /**
- * Safely invokes a host Python API method. Returns `undefined` when running
- * outside pywebview (e.g. headless browser regression tests or Node tests).
+ * Settles a pending Rust `wry` IPC call by request ID.
+ * Safe to call with an unknown or already-settled ID.
+ *
+ * @param {number | string} id
+ * @param {boolean} ok
+ * @param {unknown} [payload]
+ */
+function resolveRustIpc(id, ok, payload) {
+  const entry = _pendingIpc.get(id);
+  if (!entry) return;
+  _pendingIpc.delete(id);
+  clearTimeout(entry.timer);
+  if (ok) {
+    entry.resolve(payload);
+  } else {
+    const err =
+      payload instanceof Error
+        ? payload
+        : new Error(typeof payload === 'string' ? payload : JSON.stringify(payload ?? 'IPC error'));
+    entry.reject(err);
+  }
+}
+
+/**
+ * Installs `window.__paprikaIpcResolve` on the target window object.
+ * @param {Window} targetWindow
+ */
+export function installRustIpcResolver(targetWindow) {
+  if (targetWindow && typeof targetWindow === 'object') {
+    targetWindow.__paprikaIpcResolve = resolveRustIpc;
+  }
+}
+
+/**
+ * Configures the per-call timeout for Rust `wry` IPC calls (ms).
+ * Passing a non-positive or non-finite value resets to `DEFAULT_IPC_TIMEOUT_MS`.
+ * @param {number} ms
+ */
+export function setIpcTimeoutMs(ms) {
+  _ipcTimeoutMs = Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_IPC_TIMEOUT_MS;
+}
+
+/**
+ * Returns the number of currently in-flight Rust `wry` IPC requests.
+ * @returns {number}
+ */
+export function getPendingIpcCount() {
+  return _pendingIpc.size;
+}
+
+if (typeof window !== 'undefined') {
+  installRustIpcResolver(window);
+}
+
+/**
+ * Safely invokes a host API method on either the Rust (`wry`) or Python
+ * (`pywebview`) backend. Returns `undefined` when running with no host
+ * (e.g. headless browser regression tests or Node tests).
  *
  * @template {keyof PyWebViewApi} K
  * @param {K} method
@@ -48,10 +135,35 @@ export function getHostApi() {
  * @returns {Promise<unknown> | unknown}
  */
 export function callHost(method, ...args) {
-  const api = getHostApi();
-  const fn = api && api[method];
-  if (typeof fn !== 'function') return undefined;
-  return fn.apply(api, args);
+  const backend = getHostBackend();
+  if (backend === 'rust') {
+    installRustIpcResolver(window);
+    const id = _nextIpcId++;
+    const timeoutMs = _ipcTimeoutMs;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (_pendingIpc.delete(id)) {
+          reject(new Error(`IPC timeout for "${String(method)}" after ${timeoutMs}ms`));
+        }
+      }, timeoutMs);
+      _pendingIpc.set(id, { resolve, reject, timer });
+      try {
+        window.ipc.postMessage(JSON.stringify({ id, method, args }));
+      } catch (err) {
+        if (_pendingIpc.delete(id)) {
+          clearTimeout(timer);
+          reject(err);
+        }
+      }
+    });
+  }
+  if (backend === 'pywebview') {
+    const api = getHostApi();
+    const fn = api && api[method];
+    if (typeof fn !== 'function') return undefined;
+    return fn.apply(api, args);
+  }
+  return undefined;
 }
 
 /**

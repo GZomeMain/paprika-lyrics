@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "description": "Deterministic LRC, YRC, and QRC parsing parity vectors extracted from tests/test_parser.py and tests/test_providers.py.",
+  "cases": [
+    {
+      "id": "lrc_basic_and_metadata_skip",
+      "format": "lrc",
+      "raw": "[00:01.00]Verse 1\n[00:02.00]Real lyric\n[00:04.50]Second line\n",
+      "expected_lines": [
+        { "text": "Real lyric", "startTimeMs": 2000, "endTimeMs": 4500 },
+        { "text": "Second line", "startTimeMs": 4500 }
+      ]
+    },
+    {
+      "id": "lrc_multi_tag_sorted",
+      "format": "lrc",
+      "raw": "[00:20.00][00:05.00]Twice sung\n[00:10.00]Middle\n",
+      "expected_lines": [
+        { "text": "Twice sung", "startTimeMs": 5000 },
+        { "text": "Middle", "startTimeMs": 10000 },
+        { "text": "Twice sung", "startTimeMs": 20000 }
+      ]
+    },
+    {
+      "id": "lrc_single_word_sanity",
+      "format": "lrc",
+      "raw": "[00:01.00]Yeah\n[00:04.00]Next\n",
+      "expected_lines": [
+        { "text": "Yeah", "startTimeMs": 1000, "endTimeMs": 4000, "wordTexts": ["Yeah"] },
+        { "text": "Next", "startTimeMs": 4000 }
+      ]
+    },
+    {
+      "id": "yrc_metadata_header_zero_dur_bg_and_translation",
+      "format": "yrc",
+      "raw": "{\"t\":0,\"c\":[{\"tx\":\"作曲: \"},{\"tx\":\"Someone\"}]}\n[1000,2000](1000,300,0)Hel(1300,300,0)lo (1600,0,0)world\n[3500,1200](3500,400,0)(oh (3900,400,0)yeah)\n",
+      "translation_text": "[00:01.00]Bonjour le monde\n",
+      "expected_lines": [
+        {
+          "text": "Hello world",
+          "startTimeMs": 1000,
+          "endTimeMs": 3000,
+          "isBackground": false,
+          "translation": "Bonjour le monde",
+          "wordTexts": ["Hello", "world"]
+        },
+        {
+          "text": "(oh yeah)",
+          "startTimeMs": 3500,
+          "endTimeMs": 4700,
+          "isBackground": true
+        }
+      ]
+    },
+    {
+      "id": "yrc_empty_returns_empty",
+      "format": "yrc",
+      "raw": "",
+      "expected_lines": []
+    },
+    {
+      "id": "qrc_word_order_and_offset",
+      "format": "qrc",
+      "raw": "[ti:Test]\n[ar:Artist]\n[offset:200]\n[1000,2000]Hel(1000,300)lo (1300,300)world(1600,400)\n",
+      "expected_lines": [
+        {
+          "text": "Hello world",
+          "startTimeMs": 1200,
+          "endTimeMs": 3200,
+          "words": [
+            { "syllableTexts": ["Hel", "lo"] },
+            { "syllableTexts": ["world"] }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qrc_multi_syllable_line",
+      "format": "qrc",
+      "raw": "[5000,1000]oh(5000,400) yeah(5400,600)\n",
+      "expected_lines": [
+        { "text": "oh yeah", "startTimeMs": 5000, "endTimeMs": 6000 }
+      ]
+    }
+  ]
+}

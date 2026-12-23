@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "description": "Deterministic PositionClock parity vectors extracted from tests/test_timeline.py for Python and Rust validation.",
+  "cases": [
+    {
+      "id": "first_anchor_and_project",
+      "events": [
+        { "op": "observe", "pos_ms": 1000.0, "wall_ms": 10000.0, "playing": true },
+        { "op": "observe", "pos_ms": 1000.0, "wall_ms": 11000.0, "playing": true }
+      ],
+      "expected": [
+        { "index": 0, "predicted_ms": 1000.0, "discontinuity": true, "held": false, "jump_ms": null },
+        { "index": 1, "predicted_ms": 2000.0, "discontinuity": false, "held": true, "correction_ms": 0.0 }
+      ]
+    },
+    {
+      "id": "projection_bounded_when_quiet",
+      "events": [
+        { "op": "observe", "pos_ms": 10000.0, "wall_ms": 0.0, "playing": true },
+        { "op": "observe", "pos_ms": 11000.0, "wall_ms": 1000.0, "playing": true },
+        { "op": "observe", "pos_ms": 11000.0, "wall_ms": 600000.0, "playing": true }
+      ],
+      "expected": [
+        { "index": 2, "predicted_ms": 13500.0, "discontinuity": false, "held": true }
+      ]
+    },
+    {
+      "id": "projection_stops_at_duration",
+      "events": [
+        { "op": "observe", "pos_ms": 1000.0, "wall_ms": 0.0, "playing": true, "duration_ms": 2000.0 },
+        { "op": "observe", "pos_ms": 1000.0, "wall_ms": 30000.0, "playing": true, "duration_ms": 2000.0 }
+      ],
+      "expected": [
+        { "index": 1, "predicted_ms": 2000.0, "discontinuity": false }
+      ]
+    },
+    {
+      "id": "projection_scales_with_rate",
+      "events": [
+        { "op": "observe", "pos_ms": 1000.0, "wall_ms": 0.0, "playing": true, "rate": 2.0 },
+        { "op": "observe", "pos_ms": 1000.0, "wall_ms": 1000.0, "playing": true, "rate": 2.0 }
+      ],
+      "expected": [
+        { "index": 1, "predicted_ms": 3000.0, "discontinuity": false }
+      ]
+    },
+    {
+      "id": "paused_never_creeps_or_rewinds",
+      "events": [
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 10000.0, "playing": true },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 10500.0, "playing": true },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 11000.0, "playing": false },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 40000.0, "playing": false }
+      ],
+      "expected": [
+        { "index": 2, "predicted_ms": 6000.0, "discontinuity": false, "held": false },
+        { "index": 3, "predicted_ms": 6000.0, "discontinuity": false, "held": false }
+      ]
+    },
+    {
+      "id": "paused_seek_vs_lagging_settle",
+      "events": [
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 10000.0, "playing": true },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 11000.0, "playing": false },
+        { "op": "observe", "pos_ms": 5800.0, "wall_ms": 11250.0, "playing": false },
+        { "op": "observe", "pos_ms": 120000.0, "wall_ms": 12000.0, "playing": false },
+        { "op": "observe", "pos_ms": 20000.0, "wall_ms": 13000.0, "playing": false }
+      ],
+      "expected": [
+        { "index": 2, "predicted_ms": 6000.0, "discontinuity": false },
+        { "index": 3, "predicted_ms": 120000.0, "discontinuity": true, "jump_ms": 114000.0 },
+        { "index": 4, "predicted_ms": 20000.0, "discontinuity": true, "jump_ms": 100000.0 }
+      ]
+    },
+    {
+      "id": "resume_credits_poll_latency_and_clamps_long_pause",
+      "events": [
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 10000.0, "playing": true },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 10200.0, "playing": false },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 10450.0, "playing": true },
+        { "op": "reset" },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 0.0, "playing": true },
+        { "op": "note_playing", "playing": false, "wall_ms": 500.0 },
+        { "op": "note_playing", "playing": true, "wall_ms": 30500.0 },
+        { "op": "observe", "pos_ms": 5000.0, "wall_ms": 30500.0, "playing": true }
+      ],
+      "expected": [
+        { "index": 2, "predicted_ms": 5450.0 },
+        { "index": 7, "predicted_ms": 6100.0 }
+      ]
+    },
+    {
+      "id": "small_residual_and_deadband",
+      "events": [
+        { "op": "observe", "pos_ms": 10000.0, "wall_ms": 0.0, "playing": true },
+        { "op": "observe", "pos_ms": 10400.0, "wall_ms": 0.0, "playing": true },
+        { "op": "observe", "pos_ms": 10400.0, "wall_ms": 1000.0, "playing": true }
+      ],
+      "expected": [
+        { "index": 1, "predicted_ms": 10400.0, "discontinuity": false, "correction_ms": 400.0, "jump_ms": null },
+        { "index": 2, "predicted_ms": 11400.0, "discontinuity": false, "correction_ms": 0.0, "held": true }
+      ]
+    },
+    {
+      "id": "seek_echo_ignore_and_cancel",
+      "events": [
+        { "op": "observe", "pos_ms": 10000.0, "wall_ms": 0.0, "playing": true },
+        { "op": "note_seek", "pos_ms": 120000.0, "wall_ms": 100.0 },
+        { "op": "observe", "pos_ms": 10200.0, "wall_ms": 400.0, "playing": true },
+        { "op": "observe", "pos_ms": 120500.0, "wall_ms": 1000.0, "playing": true },
+        { "op": "note_seek", "pos_ms": 50000.0, "wall_ms": 1100.0 },
+        { "op": "cancel_seek" },
+        { "op": "observe", "pos_ms": 121000.0, "wall_ms": 1500.0, "playing": true }
+      ],
+      "expected": [
+        { "index": 2, "predicted_ms": 120300.0, "held": true },
+        { "index": 3, "predicted_ms": 120500.0, "discontinuity": false },
+        { "index": 6, "predicted_ms": 121000.0, "discontinuity": true }
+      ]
+    },
+    {
+      "id": "coarse_quantized_source_vlc_bucket",
+      "events": [
+        { "op": "observe", "pos_ms": 42000.0, "wall_ms": 0.0, "playing": true, "quantized_ms": 1000.0 },
+        { "op": "observe", "pos_ms": 43000.0, "wall_ms": 1000.0, "playing": true, "quantized_ms": 1000.0 },
+        { "op": "observe", "pos_ms": 44000.0, "wall_ms": 4000.0, "playing": true, "quantized_ms": 1000.0 }
+      ],
+      "expected": [
+        { "index": 1, "predicted_ms": 43000.0, "discontinuity": false, "correction_ms": 0.0 },
+        { "index": 2, "predicted_ms": 44500.0, "discontinuity": false, "correction_ms": -1500.0 }
+      ]
+    }
+  ]
+}

@@ -19,16 +19,76 @@
     "openSettings",
     "setUpdateStatus"
   ]);
+  var DEFAULT_IPC_TIMEOUT_MS = 1e4;
+  var _nextIpcId = 1;
+  var _ipcTimeoutMs = DEFAULT_IPC_TIMEOUT_MS;
+  var _pendingIpc = /* @__PURE__ */ new Map();
+  function getHostBackend() {
+    if (typeof window === "undefined") return "none";
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      return "rust";
+    }
+    const api = window.pywebview && window.pywebview.api;
+    if (api && typeof api === "object") {
+      return "pywebview";
+    }
+    return "none";
+  }
   function getHostApi() {
     if (typeof window === "undefined") return null;
     const api = window.pywebview && window.pywebview.api;
     return api && typeof api === "object" ? api : null;
   }
+  function resolveRustIpc(id, ok, payload) {
+    const entry = _pendingIpc.get(id);
+    if (!entry) return;
+    _pendingIpc.delete(id);
+    clearTimeout(entry.timer);
+    if (ok) {
+      entry.resolve(payload);
+    } else {
+      const err = payload instanceof Error ? payload : new Error(typeof payload === "string" ? payload : JSON.stringify(payload ?? "IPC error"));
+      entry.reject(err);
+    }
+  }
+  function installRustIpcResolver(targetWindow) {
+    if (targetWindow && typeof targetWindow === "object") {
+      targetWindow.__paprikaIpcResolve = resolveRustIpc;
+    }
+  }
+  if (typeof window !== "undefined") {
+    installRustIpcResolver(window);
+  }
   function callHost(method, ...args) {
-    const api = getHostApi();
-    const fn = api && api[method];
-    if (typeof fn !== "function") return void 0;
-    return fn.apply(api, args);
+    const backend = getHostBackend();
+    if (backend === "rust") {
+      installRustIpcResolver(window);
+      const id = _nextIpcId++;
+      const timeoutMs = _ipcTimeoutMs;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (_pendingIpc.delete(id)) {
+            reject(new Error(`IPC timeout for "${String(method)}" after ${timeoutMs}ms`));
+          }
+        }, timeoutMs);
+        _pendingIpc.set(id, { resolve, reject, timer });
+        try {
+          window.ipc.postMessage(JSON.stringify({ id, method, args }));
+        } catch (err) {
+          if (_pendingIpc.delete(id)) {
+            clearTimeout(timer);
+            reject(err);
+          }
+        }
+      });
+    }
+    if (backend === "pywebview") {
+      const api = getHostApi();
+      const fn = api && api[method];
+      if (typeof fn !== "function") return void 0;
+      return fn.apply(api, args);
+    }
+    return void 0;
   }
   function verifyInboundContracts(targetWindow) {
     const missing = [];
@@ -3174,6 +3234,7 @@
   if (typeof window !== "undefined") {
     window.__paprikaModules = {
       ipc,
+      getHostBackend,
       HOST_IPC_ENTRYPOINTS,
       verifyInboundContracts,
       SettingsStore,

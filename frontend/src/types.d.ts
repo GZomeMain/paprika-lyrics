@@ -128,7 +128,13 @@ interface CustomizationEngineApi {
   [key: string]: unknown;
 }
 
+interface WryIpc {
+  postMessage(message: string): void;
+}
+
 interface Window {
+  ipc?: WryIpc;
+  __paprikaIpcResolve?(id: number | string, ok: boolean, payload?: unknown): void;
   pywebview?: {
     api?: PyWebViewApi;
   };

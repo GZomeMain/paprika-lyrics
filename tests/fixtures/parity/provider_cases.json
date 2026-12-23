@@ -1,0 +1,252 @@
+{
+  "version": 1,
+  "description": "Sanitized HTTP response + header parity snapshots for key lyric providers (Unison ETag/attribution, NetEase YRC, BiniLyrics, Better Lyrics, Better Lyrics Portato, Spicy Lyrics, LRCLIB parser normalization).",
+  "cases": [
+    {
+      "id": "unison_ttml_hit_attribution",
+      "provider": "unison",
+      "query": { "title": "Blinding Lights", "artist": "The Weeknd" },
+      "http": {
+        "status": 200,
+        "headers": {},
+        "body_json": {
+          "success": true,
+          "data": {
+            "id": 19301,
+            "videoId": "J7p4bzqLvCw",
+            "format": "ttml",
+            "syncType": "richsync",
+            "lyrics": "<?xml version=\"1.0\" encoding=\"utf-8\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" xmlns:composer=\"https://composer.betterlyrics.org/ttml\" itunes:timing=\"Word\"><head><metadata><composer:meta key=\"songwriter\" value=\"Alice Writer\"/><composer:meta key=\"songwriter\" value=\"Bob Writer\"/></metadata></head><body><div><p begin=\"0:01.000\" end=\"0:02.500\"><span begin=\"0:01.000\" end=\"0:01.500\">Hello</span> <span begin=\"0:01.600\" end=\"0:02.500\">world</span></p></div></body></tt>",
+            "submitter": {
+              "keyId": "deadbeef",
+              "displayName": "omnyx",
+              "avatarUrl": "https://cdn.example/avatar.png"
+            }
+          }
+        }
+      },
+      "expected": {
+        "hit": true,
+        "source": "Unison",
+        "provider_id": "unison",
+        "timing": "Syllable",
+        "syllables": 2,
+        "attribution": {
+          "provider": "unison",
+          "provider_label": "Unison",
+          "url": "https://unison.betterlyrics.org/song/J7p4bzqLvCw",
+          "submitter_name": "omnyx",
+          "submitter_url": "https://unison.betterlyrics.org/curator/deadbeef",
+          "songwriters": ["Alice Writer", "Bob Writer"]
+        }
+      }
+    },
+    {
+      "id": "unison_etag_304_revalidation",
+      "provider": "unison",
+      "query": { "title": "Song", "artist": "Artist" },
+      "http": {
+        "status": 304,
+        "headers": { "ETag": "W/\"abc\"" },
+        "body_text": ""
+      },
+      "cached_entry": {
+        "lines": [
+          { "startTimeMs": 1000.0, "endTimeMs": 2000.0, "text": "Hi", "words": [], "isBackground": false }
+        ],
+        "etag": "W/\"abc\"",
+        "syllables": 0,
+        "attribution": {
+          "provider": "unison",
+          "provider_label": "Unison",
+          "url": "https://unison.betterlyrics.org/song/vid1"
+        }
+      },
+      "expected": {
+        "hit": true,
+        "provider_id": "unison",
+        "etag": "W/\"abc\"",
+        "expect_if_none_match": "W/\"abc\"",
+        "line_texts": ["Hi"]
+      }
+    },
+    {
+      "id": "unison_lookup_pending_503_no_cooldown",
+      "provider": "unison",
+      "query": { "title": "Song", "artist": "Artist" },
+      "http": {
+        "status": 503,
+        "headers": { "Retry-After": "30" },
+        "body_json": { "success": false, "error": "Lookup in progress", "code": "LOOKUP_PENDING" }
+      },
+      "expected": {
+        "hit": false,
+        "cooldown": false
+      }
+    },
+    {
+      "id": "netease_yrc_hit",
+      "provider": "netease_yrc",
+      "query": { "title": "Hello", "artist": "Artist", "duration_ms": 200000 },
+      "http_post": {
+        "status": 200,
+        "headers": {},
+        "body_json": {
+          "result": {
+            "songs": [
+              { "id": 42, "name": "Hello", "dt": 200000, "ar": [{ "name": "Artist" }] }
+            ]
+          }
+        }
+      },
+      "http": {
+        "status": 200,
+        "headers": {},
+        "body_json": {
+          "yrc": { "lyric": "[1000,1000](1000,400,0)Hel(1400,400,0)lo" }
+        }
+      },
+      "expected": {
+        "hit": true,
+        "source": "NetEase (YRC)",
+        "provider_id": "netease",
+        "syllables": 2,
+        "line_texts": ["Hello"]
+      }
+    },
+    {
+      "id": "netease_403_trips_cooldown",
+      "provider": "netease_yrc",
+      "query": { "title": "Hello", "artist": "Artist", "duration_ms": 200000 },
+      "http_post": {
+        "status": 403,
+        "headers": {},
+        "body_text": "forbidden"
+      },
+      "expected": {
+        "hit": false,
+        "cooldown": true
+      }
+    },
+    {
+      "id": "binilyrics_kpoetools_word_grouping",
+      "provider": "binilyrics",
+      "query": { "title": "Song", "artist": "Artist", "isrc": "USUG11904206" },
+      "http": {
+        "status": 200,
+        "headers": {},
+        "body_json": {
+          "type": "Word",
+          "metadata": {
+            "source": "apple",
+            "sourceUrl": "https://lrc.red/s/USUG11904206",
+            "songWriters": ["Writer One"]
+          },
+          "lyrics": [
+            {
+              "time": 1000,
+              "duration": 1500,
+              "text": "scary gargoyle",
+              "syllabus": [
+                { "time": 1000, "duration": 300, "text": "sc" },
+                { "time": 1300, "duration": 400, "text": "ary " },
+                { "time": 1700, "duration": 400, "text": "gar" },
+                { "time": 2100, "duration": 400, "text": "goyle" }
+              ],
+              "element": { "singer": "v1" }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "hit": true,
+        "provider_id": "binilyrics",
+        "timing": "Syllable",
+        "words_first_line": ["scary", "gargoyle"],
+        "attribution": {
+          "songwriters": ["Writer One"]
+        }
+      }
+    },
+    {
+      "id": "better_lyrics_ttml_hit",
+      "provider": "better_lyrics",
+      "query": { "title": "Song", "artist": "Artist", "duration_ms": 180000 },
+      "http": {
+        "status": 200,
+        "headers": {},
+        "body_json": {
+          "ttml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Word\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"><body><div><p begin=\"0:01.000\" end=\"0:02.000\"><span begin=\"0:01.000\" end=\"0:02.000\">Hello</span></p></div></body></tt>"
+        }
+      },
+      "expected": {
+        "hit": true,
+        "provider_id": "better_lyrics",
+        "timing": "Syllable",
+        "line_texts": ["Hello"]
+      }
+    },
+    {
+      "id": "better_lyrics_portato_qrc_hit",
+      "provider": "better_lyrics_portato",
+      "query": { "title": "Song", "artist": "Artist" },
+      "http": {
+        "status": 200,
+        "headers": {},
+        "body_json": {
+          "qrc": "[0,1000]Hello(0,500) world(500,500)\n"
+        }
+      },
+      "expected": {
+        "hit": true,
+        "provider_id": "better_lyrics_portato",
+        "line_texts": ["Hello world"]
+      }
+    },
+    {
+      "id": "spicy_lyrics_body_syllables_and_bg",
+      "provider": "spicy_body",
+      "body_json": {
+        "Content": [
+          {
+            "Type": "Vocal",
+            "Lead": {
+              "Text": "hello world",
+              "Syllables": [
+                { "Text": "hel", "StartTime": 1.0, "EndTime": 1.5, "IsPartOfWord": true },
+                { "Text": "lo", "StartTime": 1.5, "EndTime": 2.0, "IsPartOfWord": false },
+                { "Text": "world", "StartTime": 2.0, "EndTime": 3.0, "IsPartOfWord": false }
+              ]
+            },
+            "Background": {
+              "Text": "echo",
+              "Syllables": [
+                { "Text": "echo", "StartTime": 2.2, "EndTime": 2.9, "IsPartOfWord": false }
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "hit": true,
+        "syllables": 4,
+        "line_texts": ["hello world", "echo"],
+        "bg_flags": [false, true],
+        "words_first_line": ["hello", "world"],
+        "first_start_ms": 1000.0
+      }
+    },
+    {
+      "id": "lrclib_synced_normalization",
+      "provider": "lrclib_parse",
+      "body_json": {
+        "syncedLyrics": "[00:01.00]First line\n[00:03.50]Second line\n"
+      },
+      "expected": {
+        "hit": true,
+        "line_texts": ["First line", "Second line"],
+        "first_start_ms": 1000.0
+      }
+    }
+  ]
+}
