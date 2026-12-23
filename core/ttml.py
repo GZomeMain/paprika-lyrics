@@ -330,18 +330,62 @@ def _syllables_from_leaves(leaves, line_begin, line_end, explicit_word_spaces: b
             "isPartOfWord": _part_of_word(leaf, pieces, i),
         })
 
-    # When the caller declares that word boundaries are marked explicitly by
-    # whitespace between spans (e.g. Unison / Better Lyrics Composer TTML:
-    # `<span>sc</span><span>ary</span> <span>gar</span><span>goyle</span>`),
-    # adjacent spans with NO whitespace between them belong to the same word.
-    if explicit_word_spaces and len(syllables) > 1 and any(
-        s["rawText"].endswith((" ", "\t")) for s in syllables[:-1]
-    ):
+    # When word boundaries are marked explicitly by whitespace between spans
+    # (e.g. AMLL / Spicy Lyrics TTML Tool / Unison exports:
+    # `<span>fa</span><span>ther,</span> <span>bro</span><span>ther</span>`),
+    # adjacent spans with NO trailing whitespace belong to the same word —
+    # including single-word lines like `<span>Oh-</span><span>oh-</span><span>oh</span>`.
+    if explicit_word_spaces and len(syllables) > 1:
         for s in syllables[:-1]:
             if s["isPartOfWord"] is None and not s["rawText"].endswith((" ", "\t")):
                 s["isPartOfWord"] = True
 
     return syllables
+
+
+def _detect_explicit_word_spaces(containers) -> bool:
+    """
+    Detect whether a TTML document uses explicit inter-span whitespace to mark
+    word boundaries (e.g. AMLL / Spicy Lyrics TTML Tool exports).
+
+    Returns True only when the document contains BOTH:
+    - at least one inline space-only tail (spaces/tabs without newlines)
+      between sibling `<span>` elements, AND
+    - at least one adjacent non-empty `<span></span>` pair with no tail and no
+      trailing whitespace inside the first span.
+
+    Pure newline-indented pretty-printed XML and zero-space legacy files return
+    False so they keep falling back to heuristic grouping.
+    """
+    has_space_tail = False
+    has_adjacent_no_space = False
+
+    def _scan(parent) -> None:
+        nonlocal has_space_tail, has_adjacent_no_space
+        children = [c for c in list(parent) if _local(c.tag) == "span"]
+        for i, child in enumerate(children):
+            text = "".join(child.itertext())
+            tail = child.tail or ""
+            if i + 1 < len(children):
+                if tail:
+                    if not tail.strip() and "\n" not in tail and "\r" not in tail:
+                        has_space_tail = True
+                elif text.strip() and not text[-1].isspace():
+                    has_adjacent_no_space = True
+            if has_space_tail and has_adjacent_no_space:
+                return
+            if len(child):
+                _scan(child)
+                if has_space_tail and has_adjacent_no_space:
+                    return
+
+    for p in containers.iter():
+        if _local(p.tag) != "p":
+            continue
+        _scan(p)
+        if has_space_tail and has_adjacent_no_space:
+            return True
+    return False
 
 
 def _part_of_word(piece, pieces, index) -> bool | None:
@@ -560,6 +604,7 @@ def parse_ttml(
     lines: list[dict] = []
     word_timed = False
     containers = body if body is not None else root
+    use_explicit_spaces = explicit_word_spaces or _detect_explicit_word_spaces(containers)
     for p in containers.iter():
         if _local(p.tag) != "p":
             continue
@@ -600,7 +645,7 @@ def parse_ttml(
 
         if lead:
             syllables = _syllables_from_leaves(
-                lead, begin, end, explicit_word_spaces=explicit_word_spaces
+                lead, begin, end, explicit_word_spaces=use_explicit_spaces
             )
             words = _words_for(syllables, line_text)
         else:
@@ -630,7 +675,7 @@ def parse_ttml(
             if bg_end is None or bg_end <= bg_begin:
                 bg_end = bg_begin + 400.0
             bg_syllables = _syllables_from_leaves(
-                bg, bg_begin, bg_end, explicit_word_spaces=explicit_word_spaces
+                bg, bg_begin, bg_end, explicit_word_spaces=use_explicit_spaces
             )
             bg_raw_text = _norm_ws(" ".join(lf["text"] for lf in bg))
             bg_words = _words_for(bg_syllables, bg_raw_text)

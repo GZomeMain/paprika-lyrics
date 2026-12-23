@@ -135,6 +135,55 @@ class WordTimedTest(unittest.TestCase):
         self.assertEqual(len(words[0]["syllables"]), 3)
         self.assertEqual(words[0]["syllables"][1]["startTimeMs"], 1500)
 
+    def test_amll_explicit_word_spaces_autodetected_across_lines(self):
+        # Cage The Elephant AMLL / Spicy Lyrics TTML Tool export style:
+        # space-only tails mark word boundaries, adjacent <span></span> pairs
+        # are syllables of one word — including a single-word hyphenated line
+        # that has no spaces of its own.
+        doc = _doc(
+            root_attrs='xml:lang="en" itunes:timing="Word"',
+            body=(
+                '<p begin="00:10.000" end="00:13.000">'
+                '<span begin="00:10.000" end="00:10.300">Oh</span> '
+                '<span begin="00:10.400" end="00:10.700">fa</span>'
+                '<span begin="00:10.700" end="00:11.100">ther,</span> '
+                '<span begin="00:11.200" end="00:11.500">bro</span>'
+                '<span begin="00:11.500" end="00:11.900">ther</span> '
+                '<span begin="00:12.000" end="00:12.300">un</span>'
+                '<span begin="00:12.300" end="00:12.600">der</span>'
+                '<span begin="00:12.600" end="00:13.000">stand</span>'
+                '</p>'
+                '<p begin="00:14.000" end="00:16.000">'
+                '<span begin="00:14.000" end="00:14.600">Oh-</span>'
+                '<span begin="00:14.600" end="00:15.200">oh-</span>'
+                '<span begin="00:15.200" end="00:16.000">oh</span>'
+                '</p>'
+            ),
+        )
+        lines, meta = parse_ttml(doc)
+        self.assertEqual(meta["timing"], "Word")
+        self.assertEqual(
+            [w["text"] for w in lines[0]["words"]],
+            ["Oh", "father,", "brother", "understand"],
+        )
+        self.assertEqual(
+            [w["text"] for w in lines[1]["words"]],
+            ["Oh-oh-oh"],
+        )
+        self.assertEqual(len(lines[1]["words"][0]["syllables"]), 3)
+
+    def test_pretty_printed_newline_tails_do_not_force_explicit_word_spaces(self):
+        doc = _doc(
+            body=(
+                '<p begin="00:01.000" end="00:03.000">\n'
+                '  <span begin="00:01.000" end="00:02.000">one</span>\n'
+                '  <span begin="00:02.000" end="00:03.000">two</span>\n'
+                '</p>'
+            )
+        )
+        lines, _meta = parse_ttml(doc)
+        self.assertEqual([w["text"] for w in lines[0]["words"]], ["one", "two"])
+
 
 class RoleTest(unittest.TestCase):
     """Translations, transliterations and background vocals."""
