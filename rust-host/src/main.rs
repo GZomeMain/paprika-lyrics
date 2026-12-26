@@ -737,12 +737,14 @@ fn main() {
                                     fullscreen = true;
                                 } else {
                                     window.set_resizable(true);
+                                    win32_win::apply_window_frame(hwnd, false);
                                 }
                             } else {
                                 if let Some(state) = saved_fullscreen.take() {
                                     win32_win::restore_windowed(hwnd, state);
                                 }
                                 window.set_resizable(true);
+                                win32_win::apply_window_frame(hwnd, false);
                                 fullscreen = false;
                             }
                             if current_alpha < 0.999 {
@@ -801,6 +803,9 @@ fn main() {
                             visible = !hidden;
                             audio.set_hidden(hidden);
                             window.set_visible(visible);
+                            if visible {
+                                win32_win::apply_window_frame(hwnd, fullscreen);
+                            }
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
                             }
@@ -809,6 +814,7 @@ fn main() {
                             visible = true;
                             audio.set_hidden(false);
                             window.set_visible(true);
+                            win32_win::apply_window_frame(hwnd, fullscreen);
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
                             }
@@ -825,6 +831,9 @@ fn main() {
                             visible = !visible;
                             audio.set_hidden(!visible);
                             window.set_visible(visible);
+                            if visible {
+                                win32_win::apply_window_frame(hwnd, fullscreen);
+                            }
                             if let Some(ref t) = tray_opt {
                                 t.sync_state(visible, click_through, mini_mode, always_on_top);
                             }
@@ -1238,6 +1247,9 @@ fn main() {
                         TrayAction::ToggleVisible => {
                             visible = !visible;
                             window.set_visible(visible);
+                            if visible {
+                                win32_win::apply_window_frame(hwnd, fullscreen);
+                            }
                         }
                         TrayAction::ToggleClickThrough => {
                             if hk_bindings.click_through_bound || click_through {
@@ -1267,6 +1279,7 @@ fn main() {
                         TrayAction::OpenSettings => {
                             visible = true;
                             window.set_visible(true);
+                            win32_win::apply_window_frame(hwnd, fullscreen);
                             let _ = webview.evaluate_script(&js_open_settings());
                         }
                         TrayAction::Quit => {
