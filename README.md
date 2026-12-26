@@ -52,11 +52,9 @@ https://github.com/user-attachments/assets/966caaf1-7d9f-40b9-8aa6-39bd481f4a17
 | **Spotify** (Desktop) | Full Syllable Sync | Reads timeline and track metadata via GSMTC |
 | **Web Browsers** (Chrome, Edge, Firefox, Brave) | Full Syllable Sync | Works with YouTube, YouTube Music, SoundCloud, Bandcamp |
 | **Apple Music & Tidal** (Windows Apps) | Full Syllable Sync | Native Windows media session support |
-| **VLC Media Player** | Full Sync | Native GSMTC |
-| **Foobar2000 & Groove** | Full Sync | Seamless GSMTC integration |
-| **SimpMusic** | Full Sync | Native GSMTC |
+| **Other GSMTC Players** | Full Sync | Works with any Windows app that reports media progress via SMTC |
 
-*Note: SimpMusic bidirectional docking, VLC Lua HTTP polling, and Windows autostart are Python-host legacy features and are not included in the Rust host.*
+*Note: Apps that do not publish playback position/progress updates via Windows SMTC will not support automatic lyric syncing. (SimpMusic docking, VLC Lua HTTP polling, and Windows autostart are not included in the Rust host.)*
 
 ---
 
