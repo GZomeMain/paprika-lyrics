@@ -18,38 +18,51 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
 
-      - name: Install dependencies
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-host
+
+      - name: Install UI build dependencies and build UI
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          npm ci --no-audit --no-fund
+          npm run build:ui
 
-      - name: Run test suite
-        run: python -m unittest discover -s tests -v
-
-      - name: Build standalone executable
-        run: python -m PyInstaller PaprikaLyrics.spec --noconfirm
-
-      # The same spec, one setting changed: a single self-contained exe as a
-      # second download. The folder build is the better experience and the one
-      # the README recommends, but "just give me the exe" is a real request and
-      # a bare exe lifted out of the folder build cannot start without the
-      # _internal/ folder beside it, so a zip-only release cannot answer it.
-      - name: Build single-file executable
+      - name: Run Rust host tests and build release binary
+        working-directory: rust-host
         env:
-          PL_ONEFILE: '1'
-        run: python -m PyInstaller PaprikaLyrics.spec --noconfirm --distpath dist-onefile
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo test --release
+          cargo build --release
 
-      - name: Create release zip
+      - name: Create portable release zip
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/PaprikaLyrics/* -DestinationPath dist/PaprikaLyrics-windows-x64.zip
+          $stage = "dist-portable"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Path "$stage\ui" | Out-Null
+          New-Item -ItemType Directory -Path "$stage\assets" | Out-Null
+          Copy-Item "rust-host\target\release\paprika-lyrics.exe" "$stage\paprika-lyrics.exe"
+          Copy-Item "ui\*" "$stage\ui\" -Recurse
+          Copy-Item "assets\icon.ico" "$stage\assets\icon.ico"
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\PaprikaLyrics-windows-x64.zip" -Force
 
       - name: Build Inno Setup installer and Winget manifests
         shell: pwsh
@@ -58,7 +71,12 @@ jobs:
           if ($rawTag -match '^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)') {
             $version = $Matches[1]
           } else {
-            $version = python -c "import config; print(config.APP_VERSION)"
+            $cargoToml = Get-Content "rust-host\Cargo.toml" -Raw
+            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $version = $Matches[1]
+            } else {
+              throw "Could not parse version from rust-host/Cargo.toml"
+            }
           }
           $tag = if ($rawTag -match '^v') { $rawTag } else { "v$version" }
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
@@ -71,22 +89,20 @@ jobs:
               $iscc = if (Test-Path $defaultPath) { $defaultPath } else { (Get-Command ISCC.exe).Source }
             }
           }
-          & $iscc "/DAppVersion=$version" installer\PaprikaLyrics.iss
+          & $iscc "/DAppVersion=$version" "installer\PaprikaLyrics.iss"
           $installerUrl = "https://github.com/GZomeMain/paprika-lyrics/releases/download/$tag/PaprikaLyrics-Setup-windows-x64.exe"
           python tools/generate_winget_manifest.py --version $version --installer dist/PaprikaLyrics-Setup-windows-x64.exe --url $installerUrl --out dist/winget
 
-      # A tag with a suffix (`v0.2.2-rc1`) is published as a GitHub PRE-release, a
-      # plain one (`v0.2.2`) as a normal release — so a build for people to try
-      # before it is the release is a naming decision rather than a second
-      # workflow. The tag check keeps a manual `workflow_dispatch` run on a
-      # branch (where ref_name is a branch, and dashes are common) out of it.
+      # A tag with a suffix (`v0.4.0-rc1`) is published as a GitHub PRE-release, a
+      # plain one (`v0.4.0`) as a normal release.
+      # Note: never upload a bare paprika-lyrics.exe — it loads ui/ and assets/icon.ico
+      # from disk beside the executable.
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/PaprikaLyrics-windows-x64.zip
-            dist-onefile/PaprikaLyrics.exe
             dist/PaprikaLyrics-Setup-windows-x64.exe
+            dist/PaprikaLyrics-windows-x64.zip
             dist/winget/*.yaml
           draft: false
           prerelease: ${{ startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-') }}

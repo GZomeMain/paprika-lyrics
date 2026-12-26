@@ -116,3 +116,26 @@ jobs:
       # WebSocket), so this needs no install step.
       - name: Run the UI preview regression checks
         run: node tools/run-ui-preview-regression.mjs
+
+  rust-host:
+    name: Rust host (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust-host
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-host
+
+      - name: Run Rust host tests (release)
+        run: cargo test --release
+
+      - name: Build Rust host (release)
+        run: cargo build --release

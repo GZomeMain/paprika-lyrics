@@ -15,7 +15,7 @@ Bring an Apple Music-style animated lyrics overlay to whatever your PC is playin
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%20%E2%80%93%203.13-blue.svg)](https://www.python.org/)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#quick-start)
 
-[**⬇️ Download Latest Release (v0.3.5)**](https://github.com/GZomeMain/paprika-lyrics/releases/latest) · [Features](#-features) · [Supported Players](#-supported-players) · [Quick Start](#-quick-start) · [Controls](#️-controls--shortcuts) · [FAQ](#-faq--troubleshooting)
+[**⬇️ Download Latest Release (v0.4.0)**](https://github.com/GZomeMain/paprika-lyrics/releases/latest) · [Features](#-features) · [Supported Players](#-supported-players) · [Quick Start](#-quick-start) · [Controls](#️-controls--shortcuts) · [FAQ](#-faq--troubleshooting)
 
 <br>
 
@@ -51,9 +51,9 @@ https://github.com/user-attachments/assets/966caaf1-7d9f-40b9-8aa6-39bd481f4a17
 | **Spotify** (Desktop) | Full Syllable Sync | Reads timeline and track metadata via GSMTC |
 | **Web Browsers** (Chrome, Edge, Firefox, Brave) | Full Syllable Sync | Works with YouTube, YouTube Music, SoundCloud, Bandcamp |
 | **Apple Music & Tidal** (Windows Apps) | Full Syllable Sync | Native Windows media session support |
-| **VLC Media Player** | Full Sync | Supports GSMTC and VLC Lua HTTP polling |
+| **VLC Media Player** | Full Sync | Native GSMTC *(Lua HTTP polling is a Python-host legacy feature)* |
 | **Foobar2000 & Groove** | Full Sync | Seamless GSMTC integration |
-| **SimpMusic** | Full Sync & Docking | Built-in bridge with bidirectional sync and window docking |
+| **SimpMusic** | Full Sync | Native GSMTC *(bidirectional bridge & docking are Python-host legacy features)* |
 
 ---
 
@@ -65,22 +65,29 @@ Download either package from [**Releases**](https://github.com/GZomeMain/paprika
 
 | Package | Format | Best For |
 | :--- | :--- | :--- |
-| **`PaprikaLyrics-windows-x64.zip`** | Portable Folder *(Recommended)* | Instant launch, easy access to `fonts/` and `ttml/` |
-| **`PaprikaLyrics.exe`** | Single Executable | Zero setup; unpacks to temp on launch (2–3 s startup) |
+| **`PaprikaLyrics-Setup-windows-x64.exe`** | Inno Setup Installer *(Recommended)* | Easy per-user install, Start Menu shortcut, clean uninstall |
+| **`PaprikaLyrics-windows-x64.zip`** | Portable Folder | Instant launch (`paprika-lyrics.exe` + `ui/` + `assets/`), easy access to `fonts/` and `ttml/` |
 
-1. Extract `PaprikaLyrics-windows-x64.zip` (e.g., to `C:\Apps\PaprikaLyrics`) or place `PaprikaLyrics.exe` anywhere.
-2. Double-click `PaprikaLyrics.exe` and play music in any supported player.
+1. Run `PaprikaLyrics-Setup-windows-x64.exe`, **or** extract `PaprikaLyrics-windows-x64.zip` (keep `paprika-lyrics.exe`, `ui/`, and `assets/` together in the same folder).
+2. Launch `Paprika Lyrics` (`paprika-lyrics.exe`) and play music in any supported player.
 
 > [!TIP]
 > **Windows SmartScreen:** Because binaries are unsigned, SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** to proceed.
 
 ### Option B: Run from Source
 
-**Requirements:** Windows 10 (1809+) or Windows 11 (64-bit) with Microsoft Edge WebView2 (preinstalled on Windows 11 and modern Windows 10) and Python 3.10–3.13.
+**Requirements:** Windows 10 (1809+) or Windows 11 (64-bit) with Microsoft Edge WebView2 (preinstalled on Windows 11 and modern Windows 10), Node.js 22+ (for building `ui/app.js`), and either stable Rust (for the native host) or Python 3.10–3.13 (parity host).
 
 ```bash
 git clone https://github.com/GZomeMain/paprika-lyrics.git
 cd paprika-lyrics
+npm ci
+npm run build:ui
+
+# Native Rust host (recommended)
+cd rust-host && cargo run --release
+
+# Or legacy Python parity host
 pip install -r requirements.txt
 python paprika_app.py
 ```
@@ -163,17 +170,17 @@ paprika_app.py (pywebview host, Win32 windowing, global hotkeys)
 
 ### Building Binaries
 
+Starting with `v0.4.0`, releases are built with the native **Rust host** (`rust-host/` — `wry` + `tao` + `windows-rs`, ~6.3 MB binary, ~4.9 MB Inno Setup installer). The Python host (`core/`, `paprika_app.py`) remains in the repo as the parity test harness.
+
 ```bash
-pip install pyinstaller
+# Build UI bundle, Rust release binary, and Inno Setup installer (if ISCC.exe is installed)
+npm run build:rust
 
-# Standard portable folder build (dist/PaprikaLyrics/)
-python -m PyInstaller PaprikaLyrics.spec --noconfirm
-
-# Single-file executable (dist-onefile/PaprikaLyrics.exe)
-PL_ONEFILE=1 python -m PyInstaller PaprikaLyrics.spec --noconfirm --distpath dist-onefile
+# Or build the Rust host binary directly
+cd rust-host && cargo build --release
 ```
 
-> **Automated Releases:** Pushing a `v*` tag (e.g. `git tag v0.3.5 && git push origin v0.3.5`) runs tests, builds both packages, and publishes a GitHub Release.
+> **Automated Releases:** Pushing a `v*` tag (e.g. `git tag v0.4.0 && git push origin v0.4.0`) runs tests, builds the installer and portable zip, generates Winget manifests, and publishes a GitHub Release.
 
 </details>
 
