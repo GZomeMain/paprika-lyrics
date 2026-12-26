@@ -192,10 +192,27 @@ impl TtmlLibrary {
     }
 
     pub fn scan(&mut self, store: &mut UserStateStore, force: bool) -> HashMap<String, TtmlEntry> {
-        let mut index: HashMap<String, TtmlEntry> = store
-            .get_ttml_files()
-            .into_iter()
-            .filter_map(|(k, v)| serde_json::from_value::<TtmlEntry>(v).ok().map(|e| (k, e)))
+        let files_snap = store.get_ttml_files();
+        let (index, seen, updated_files) = self.scan_from_snapshot(&files_snap, force);
+        store.prune_ttml_bindings(&seen);
+        if let Some(map) = updated_files {
+            store.set_ttml_files(map);
+        }
+        index
+    }
+
+    pub fn scan_from_snapshot(
+        &mut self,
+        files_snap: &serde_json::Map<String, Value>,
+        force: bool,
+    ) -> (
+        HashMap<String, TtmlEntry>,
+        HashSet<String>,
+        Option<serde_json::Map<String, Value>>,
+    ) {
+        let mut index: HashMap<String, TtmlEntry> = files_snap
+            .iter()
+            .filter_map(|(k, v)| serde_json::from_value::<TtmlEntry>(v.clone()).ok().map(|e| (k.clone(), e)))
             .collect();
 
         let mut seen = HashSet::new();
@@ -255,15 +272,17 @@ impl TtmlLibrary {
             changed = true;
         }
 
-        store.prune_ttml_bindings(&seen);
-        if changed {
-            let map = index
-                .iter()
-                .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|jv| (k.clone(), jv)))
-                .collect();
-            store.set_ttml_files(map);
-        }
-        index
+        let updated_files = if changed {
+            Some(
+                index
+                    .iter()
+                    .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|jv| (k.clone(), jv)))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        (index, seen, updated_files)
     }
 
     fn load_lines(&mut self, rel: &str) -> Vec<LyricLine> {
@@ -293,11 +312,44 @@ impl TtmlLibrary {
         duration_ms: Option<f64>,
     ) -> Option<LocalMatch> {
         let index = self.scan(store, false);
+        let bindings = store.get_ttml_bindings();
+        self.lookup_in_index(&index, &bindings, title, artist, album, duration_ms)
+    }
+
+    /// Read-only lookup against snapshots taken on the UI thread. Returns any
+    /// scanned index/valid-file delta so the caller can commit it on the UI
+    /// thread without racing on `user_state.json`.
+    pub fn lookup_from_snapshot(
+        &mut self,
+        files_snap: &serde_json::Map<String, Value>,
+        bindings_snap: &serde_json::Map<String, Value>,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration_ms: Option<f64>,
+    ) -> (
+        Option<LocalMatch>,
+        HashSet<String>,
+        Option<serde_json::Map<String, Value>>,
+    ) {
+        let (index, seen, updated_files) = self.scan_from_snapshot(files_snap, false);
+        let hit = self.lookup_in_index(&index, bindings_snap, title, artist, album, duration_ms);
+        (hit, seen, updated_files)
+    }
+
+    fn lookup_in_index(
+        &mut self,
+        index: &HashMap<String, TtmlEntry>,
+        bindings: &serde_json::Map<String, Value>,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration_ms: Option<f64>,
+    ) -> Option<LocalMatch> {
         let keys = binding_keys(title, artist, album, duration_ms);
         if keys.is_empty() {
             return None;
         }
-        let bindings = store.get_ttml_bindings();
         for key in &keys {
             if let Some(val) = bindings.get(key) {
                 let enabled = val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);

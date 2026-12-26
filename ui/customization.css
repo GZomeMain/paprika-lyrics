@@ -14,7 +14,8 @@
   /* =========================================================================
      1. Lyrics Typography & Visual Styling Tokens (Canonical Schema)
      ========================================================================= */
-  --cust-lyrics-font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* --cust-lyrics-font-family is left unset by default so --lyric-font-family
+     (chosen in Settings -> Fonts) takes effect immediately. */
   --cust-lyrics-font-size-scale: 1.0;
   --cust-lyrics-font-weight: 700;
   --cust-lyrics-letter-spacing: 0px;
@@ -30,7 +31,7 @@
 
   /* Aliases & bridge to existing engine */
   --cust-lyric-font-size: calc(30px * var(--cust-lyrics-font-size-scale, 1.0));
-  --cust-lyric-font-family: var(--cust-lyrics-font-family);
+  --cust-lyric-font-family: var(--cust-lyrics-font-family, var(--lyric-font-family));
   --cust-lyric-font-weight: var(--cust-lyrics-font-weight);
   --cust-lyric-active-scale: var(--cust-lyrics-active-scale, 1.045);
   --cust-lyric-active-color: #ffffff;
@@ -1359,10 +1360,6 @@ html.reduce-motion #lyrics-container .line,
 
 body.in-breakdown-stasis .cover-art-blur {
   opacity: 0.58;
-  transition: opacity 2.4s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.moment-veil {
   transition: opacity 2.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
 

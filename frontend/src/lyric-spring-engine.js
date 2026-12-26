@@ -923,6 +923,7 @@ export function createLineCascadeEngine() {
         st.pendingTargetY = safeTarget;
         st.delayMs = delayMs;
       }
+      if (lDom.element.style) lDom.element.style.willChange = 'translate';
       active.add(lDom);
     }
   }
@@ -988,6 +989,7 @@ export function createLineCascadeEngine() {
           st.lastTranslate = '';
           el.style.translate = '';
         }
+        el.style.willChange = '';
         active.delete(lDom);
         continue;
       }
@@ -1017,6 +1019,7 @@ export function createLineCascadeEngine() {
       }
       if (lDom && lDom.element && lDom.element.style) {
         lDom.element.style.translate = '';
+        lDom.element.style.willChange = '';
       }
     }
     active.clear();

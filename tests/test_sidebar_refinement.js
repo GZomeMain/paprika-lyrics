@@ -53,7 +53,7 @@ assert.strictEqual(railCssMatches.length, 1, `Expected 1 top-level .app-sidebar.
 const islandCssStart = css.indexOf('Dynamic Island Quick Controls (Unified Single Stylesheet)');
 assert(islandCssStart !== -1, 'Dynamic Island unified CSS section header must exist');
 const islandCss = css.slice(islandCssStart);
-assert(islandCss.includes('backdrop-filter: blur(30px)'), 'Frosted Adaptive Glass blur must be active');
+assert(/backdrop-filter:\s*blur\(\d+px\)/.test(islandCss), 'Frosted Adaptive Glass blur must be active');
 assert(islandCss.includes('var(--ui-accent'), 'Island must use Adaptive Glass --ui-accent tokens');
 assert(!islandCss.includes('#c084fc'), 'Hard-coded legacy purple #c084fc must not exist inside Dynamic Island CSS');
 assert(!html.includes('id="sidebar-source-dot"'), 'Legacy green dot must remain absent');

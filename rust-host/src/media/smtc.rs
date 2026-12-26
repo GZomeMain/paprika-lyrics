@@ -2,11 +2,18 @@
 //!
 //! * Calls `CoInitializeEx(None, COINIT_MULTITHREADED)` on thread entry and
 //!   `CoUninitialize()` on exit.
+//! * Subscribes to both `CurrentSessionChanged` and `SessionsChanged` and scores
+//!   all sessions from `GetSessions()` (preferring actively `Playing` sessions
+//!   with metadata and published timelines).
+//! * Re-reads `Thumbnail()` on `MediaPropertiesChanged` / session switch even
+//!   when `(title, artist, album)` is unchanged, deduplicated by content hash.
 //! * `TypedEventHandler` callbacks only call `SyncSender::try_send` so WinRT
 //!   threads can never block or deadlock against the UI thread.
 //! * Tracks every `EventRegistrationToken` and revokes them on session switch
 //!   and shutdown.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,12 +23,13 @@ use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
-    PlaybackInfoChangedEventArgs, TimelinePropertiesChangedEventArgs,
+    PlaybackInfoChangedEventArgs, SessionsChangedEventArgs, TimelinePropertiesChangedEventArgs,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 const MAX_COVER_BYTES: usize = 2 * 1024 * 1024;
+const WINRT_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 
 #[derive(Debug, Clone)]
 pub struct SmtcSnapshot {
@@ -35,12 +43,15 @@ pub struct SmtcSnapshot {
     pub sample_age_ms: Option<f64>,
     pub rate: Option<f64>,
     pub published: bool,
-    pub cover: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
 pub enum SmtcEvent {
     Snapshot(SmtcSnapshot),
+    CoverUpdated {
+        sig: String,
+        cover: Option<(String, Vec<u8>)>,
+    },
     Cleared,
     SeekFailed,
 }
@@ -54,18 +65,15 @@ pub enum SmtcCommand {
     Shutdown,
 }
 
+#[derive(Debug, Clone, Copy)]
 enum WakeReason {
-    Changed,
+    MediaChanged,
+    Other,
 }
 
-/// Convert WinRT `TimeSpan.Duration` (100-ns ticks) to milliseconds.
 fn ticks_to_ms(ticks: i64) -> f64 {
     (ticks as f64) / 10_000.0
 }
-
-/// WinRT `DateTime.UniversalTime` is 100-ns intervals since 1601-01-01T00:00:00Z.
-/// Unix epoch offset in 100-ns intervals is 116_444_736_000_000_000.
-const WINRT_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 
 fn compute_sample_age_ms(universal_time: i64) -> Option<f64> {
     if universal_time <= 0 {
@@ -85,6 +93,66 @@ fn compute_sample_age_ms(universal_time: i64) -> Option<f64> {
         return None;
     }
     Some(age_ms.max(0.0))
+}
+
+fn hash_cover(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+fn sniff_image_mime(bytes: &[u8], stream_content_type: &str) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        let ct = stream_content_type.to_ascii_lowercase();
+        if ct.contains("png") {
+            "image/png"
+        } else if ct.contains("webp") {
+            "image/webp"
+        } else if ct.contains("jpeg") || ct.contains("jpg") {
+            "image/jpeg"
+        } else {
+            "image/jpeg"
+        }
+    }
+}
+
+fn read_thumbnail_bytes(thumb_ref: &IRandomAccessStreamReference) -> Option<(String, Vec<u8>)> {
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()? as usize;
+    if size == 0 || size > MAX_COVER_BYTES {
+        return None;
+    }
+    let content_type = stream
+        .ContentType()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+
+    let mut out = Vec::with_capacity(size);
+    let mut remaining = size;
+    while remaining > 0 {
+        let chunk = remaining.min(64 * 1024) as u32;
+        let loaded = reader.LoadAsync(chunk).ok()?.get().ok()? as usize;
+        if loaded == 0 {
+            break;
+        }
+        let mut tmp = vec![0u8; loaded];
+        reader.ReadBytes(&mut tmp).ok()?;
+        out.extend_from_slice(&tmp);
+        remaining = remaining.saturating_sub(loaded);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let mime = sniff_image_mime(&out, &content_type).to_string();
+    Some((mime, out))
 }
 
 struct SessionTokens {
@@ -112,7 +180,7 @@ fn attach_session_handlers(
             GlobalSystemMediaTransportControlsSession,
             MediaPropertiesChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx1.try_send(WakeReason::Changed);
+            let _ = tx1.try_send(WakeReason::MediaChanged);
             Ok(())
         }))
         .ok()?;
@@ -123,7 +191,7 @@ fn attach_session_handlers(
             GlobalSystemMediaTransportControlsSession,
             PlaybackInfoChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx2.try_send(WakeReason::Changed);
+            let _ = tx2.try_send(WakeReason::Other);
             Ok(())
         }))
         .ok()?;
@@ -134,7 +202,7 @@ fn attach_session_handlers(
             GlobalSystemMediaTransportControlsSession,
             TimelinePropertiesChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx3.try_send(WakeReason::Changed);
+            let _ = tx3.try_send(WakeReason::Other);
             Ok(())
         }))
         .ok()?;
@@ -147,40 +215,81 @@ fn attach_session_handlers(
     })
 }
 
-fn sniff_image_mime(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        "image/png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
-    } else {
-        "application/octet-stream"
-    }
+fn score_session(
+    sess: &GlobalSystemMediaTransportControlsSession,
+    current_aumid: &str,
+) -> (u8, u8, u8, u8) {
+    let playing = sess
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|info| info.PlaybackStatus().ok())
+        .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        .unwrap_or(false) as u8;
+
+    let has_meta = sess
+        .TryGetMediaPropertiesAsync()
+        .and_then(|op| op.get())
+        .map(|p| {
+            let t = p.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
+            let a = p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
+            (!t.trim().is_empty() || !a.trim().is_empty()) as u8
+        })
+        .unwrap_or(0);
+
+    let has_timeline = sess
+        .GetTimelineProperties()
+        .ok()
+        .map(|tl| {
+            let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
+            let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
+            let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
+            (end > start || pos > 0) as u8
+        })
+        .unwrap_or(0);
+
+    let is_current = sess
+        .SourceAppUserModelId()
+        .map(|s| !current_aumid.is_empty() && s.to_string_lossy() == current_aumid)
+        .unwrap_or(false) as u8;
+
+    (playing, has_meta, has_timeline, is_current)
 }
 
-fn read_thumbnail_bytes(thumb_ref: &IRandomAccessStreamReference) -> Option<(String, Vec<u8>)> {
-    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
-    let size = stream.Size().ok()? as usize;
-    if size == 0 || size > MAX_COVER_BYTES {
-        return None;
+fn select_best_session(
+    mgr: &GlobalSystemMediaTransportControlsSessionManager,
+) -> Option<GlobalSystemMediaTransportControlsSession> {
+    let current_aumid = mgr
+        .GetCurrentSession()
+        .ok()
+        .and_then(|s| s.SourceAppUserModelId().ok())
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+
+    let Ok(list) = mgr.GetSessions() else {
+        return mgr.GetCurrentSession().ok();
+    };
+    let count = list.Size().unwrap_or(0);
+    if count == 0 {
+        return mgr.GetCurrentSession().ok();
     }
-    let input = stream.GetInputStreamAt(0).ok()?;
-    let reader = DataReader::CreateDataReader(&input).ok()?;
-    let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()? as usize;
-    if loaded == 0 {
-        return None;
+
+    let mut best: Option<(GlobalSystemMediaTransportControlsSession, (u8, u8, u8, u8))> = None;
+    for i in 0..count {
+        let Ok(sess) = list.GetAt(i) else {
+            continue;
+        };
+        let sc = score_session(&sess, &current_aumid);
+        if best.as_ref().map(|(_, bs)| sc > *bs).unwrap_or(true) {
+            best = Some((sess, sc));
+        }
     }
-    let mut buf = vec![0u8; loaded];
-    reader.ReadBytes(&mut buf).ok()?;
-    let mime = sniff_image_mime(&buf).to_string();
-    Some((mime, buf))
+    best.map(|(s, _)| s)
 }
 
 fn read_snapshot(
     session: &GlobalSystemMediaTransportControlsSession,
-    fetch_cover: bool,
-) -> Option<SmtcSnapshot> {
+    read_thumb: bool,
+) -> Option<(SmtcSnapshot, Option<(String, Vec<u8>)>)> {
     let source_app_id = session
         .SourceAppUserModelId()
         .map(|s| s.to_string_lossy())
@@ -189,7 +298,7 @@ fn read_snapshot(
     let (title, artist, album, cover) =
         match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
             Ok(props) => {
-                let c = if fetch_cover {
+                let c = if read_thumb {
                     props.Thumbnail().ok().and_then(|t| read_thumbnail_bytes(&t))
                 } else {
                     None
@@ -213,16 +322,14 @@ fn read_snapshot(
                 .PlaybackStatus()
                 .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
                 .unwrap_or(false);
-            let r = info
-                .PlaybackRate()
-                .ok()
-                .and_then(|opt| opt.Value().ok());
+            let r = info.PlaybackRate().ok().and_then(|opt| opt.Value().ok());
             (is_playing, r)
         }
         Err(_) => (false, None),
     };
 
-    let (position_ms, duration_ms, sample_age_ms, published) = match session.GetTimelineProperties() {
+    let (position_ms, duration_ms, sample_age_ms, published) = match session.GetTimelineProperties()
+    {
         Ok(tl) => {
             let start = tl.StartTime().map(|t| ticks_to_ms(t.Duration)).unwrap_or(0.0);
             let end = tl.EndTime().map(|t| ticks_to_ms(t.Duration)).unwrap_or(0.0);
@@ -247,19 +354,21 @@ fn read_snapshot(
         return None;
     }
 
-    Some(SmtcSnapshot {
-        title,
-        artist,
-        album,
-        source_app_id,
-        playing,
-        position_ms,
-        duration_ms,
-        sample_age_ms,
-        rate,
-        published,
+    Some((
+        SmtcSnapshot {
+            title,
+            artist,
+            album,
+            source_app_id,
+            playing,
+            position_ms,
+            duration_ms,
+            sample_age_ms,
+            rate,
+            published,
+        },
         cover,
-    })
+    ))
 }
 
 pub struct SmtcService {
@@ -324,13 +433,24 @@ where
         }
     };
 
-    let wake_for_mgr = wake_tx.clone();
-    let mgr_token = manager
+    let wake_for_cur = wake_tx.clone();
+    let cur_token = manager
         .CurrentSessionChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSessionManager,
             CurrentSessionChangedEventArgs,
         >::new(move |_, _| {
-            let _ = wake_for_mgr.try_send(WakeReason::Changed);
+            let _ = wake_for_cur.try_send(WakeReason::MediaChanged);
+            Ok(())
+        }))
+        .ok();
+
+    let wake_for_sess = wake_tx.clone();
+    let sess_token = manager
+        .SessionsChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSessionManager,
+            SessionsChangedEventArgs,
+        >::new(move |_, _| {
+            let _ = wake_for_sess.try_send(WakeReason::MediaChanged);
             Ok(())
         }))
         .ok();
@@ -339,41 +459,14 @@ where
     let mut current_session: Option<GlobalSystemMediaTransportControlsSession> = None;
     let mut current_aumid = String::new();
     let mut last_track_sig = String::new();
+    let mut last_cover_hash: Option<u64> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(10);
-
-    let refresh_session =
-        |mgr: &GlobalSystemMediaTransportControlsSessionManager,
-         active_tokens: &mut Option<SessionTokens>,
-         current_session: &mut Option<GlobalSystemMediaTransportControlsSession>,
-         current_aumid: &mut String| {
-            let next = mgr.GetCurrentSession().ok();
-            let next_aumid = next
-                .as_ref()
-                .and_then(|s| s.SourceAppUserModelId().ok())
-                .map(|s| s.to_string_lossy())
-                .unwrap_or_default();
-
-            let changed = match (&*current_session, &next) {
-                (None, None) => false,
-                (Some(_), None) | (None, Some(_)) => true,
-                (Some(_), Some(_)) => next_aumid != *current_aumid,
-            };
-
-            if changed {
-                if let Some(old) = active_tokens.take() {
-                    old.revoke();
-                }
-                if let Some(ref sess) = next {
-                    *active_tokens = attach_session_handlers(sess, &wake_tx);
-                }
-                *current_session = next;
-                *current_aumid = next_aumid;
-            }
-        };
+    let mut last_cover_retry = Instant::now() - Duration::from_secs(10);
 
     loop {
         let mut shutdown = false;
         let mut woke = false;
+        let mut media_changed = false;
 
         loop {
             match cmd_rx.try_recv() {
@@ -422,39 +515,94 @@ where
             break;
         }
 
-        while wake_rx.try_recv().is_ok() {
+        while let Ok(reason) = wake_rx.try_recv() {
             woke = true;
+            if matches!(reason, WakeReason::MediaChanged) {
+                media_changed = true;
+            }
         }
 
         if woke || last_poll.elapsed() >= Duration::from_millis(500) {
             last_poll = Instant::now();
-            refresh_session(
-                &manager,
-                &mut active_tokens,
-                &mut current_session,
-                &mut current_aumid,
-            );
-            match current_session.as_ref().and_then(|s| read_snapshot(s, false)) {
-                Some(mut snap) => {
+            let next = select_best_session(&manager);
+            let next_aumid = next
+                .as_ref()
+                .and_then(|s| s.SourceAppUserModelId().ok())
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+
+            let session_changed = match (&current_session, &next) {
+                (None, None) => false,
+                (Some(_), None) | (None, Some(_)) => true,
+                (Some(_), Some(_)) => next_aumid != current_aumid,
+            };
+
+            if session_changed {
+                if let Some(old) = active_tokens.take() {
+                    old.revoke();
+                }
+                if let Some(ref sess) = next {
+                    active_tokens = attach_session_handlers(sess, &wake_tx);
+                }
+                current_session = next;
+                current_aumid = next_aumid;
+                media_changed = true;
+            }
+
+            // Retry thumbnail every ~1.5s if we still don't have one for the active track
+            let retry_missing_cover = last_cover_hash.is_none()
+                && last_cover_retry.elapsed() >= Duration::from_millis(1500);
+            let want_thumb = media_changed || retry_missing_cover;
+
+            match current_session.as_ref().and_then(|s| read_snapshot(s, want_thumb)) {
+                Some((snap, cover_opt)) => {
                     let sig = format!("{}|{}|{}", snap.title, snap.artist, snap.album);
-                    if sig != last_track_sig {
-                        last_track_sig = sig;
-                        if let Some(ref sess) = current_session {
-                            if let Ok(props) =
-                                sess.TryGetMediaPropertiesAsync().and_then(|op| op.get())
-                            {
-                                snap.cover = props
-                                    .Thumbnail()
+                    let track_changed = sig != last_track_sig;
+                    if track_changed {
+                        last_track_sig = sig.clone();
+                        last_cover_hash = None;
+                        if !want_thumb {
+                            // Ensure we read thumbnail immediately on track change even if no event fired
+                            if let Some(ref sess) = current_session {
+                                let late_cover = sess
+                                    .TryGetMediaPropertiesAsync()
+                                    .and_then(|op| op.get())
                                     .ok()
+                                    .and_then(|p| p.Thumbnail().ok())
                                     .and_then(|t| read_thumbnail_bytes(&t));
+                                last_cover_retry = Instant::now();
+                                let new_hash = late_cover.as_ref().map(|(_, b)| hash_cover(b));
+                                last_cover_hash = new_hash;
+                                on_event(SmtcEvent::Snapshot(snap));
+                                on_event(SmtcEvent::CoverUpdated {
+                                    sig,
+                                    cover: late_cover,
+                                });
+                                continue;
                             }
                         }
                     }
+
                     on_event(SmtcEvent::Snapshot(snap));
+
+                    if want_thumb {
+                        last_cover_retry = Instant::now();
+                        let new_hash = cover_opt.as_ref().map(|(_, b)| hash_cover(b));
+                        if track_changed || new_hash != last_cover_hash {
+                            last_cover_hash = new_hash;
+                            on_event(SmtcEvent::CoverUpdated {
+                                sig,
+                                cover: cover_opt,
+                            });
+                        }
+                    }
                 }
                 None => {
-                    last_track_sig.clear();
-                    on_event(SmtcEvent::Cleared);
+                    if !last_track_sig.is_empty() {
+                        last_track_sig.clear();
+                        last_cover_hash = None;
+                        on_event(SmtcEvent::Cleared);
+                    }
                 }
             }
         }
@@ -465,8 +613,11 @@ where
     if let Some(tokens) = active_tokens.take() {
         tokens.revoke();
     }
-    if let Some(tok) = mgr_token {
+    if let Some(tok) = cur_token {
         let _ = manager.RemoveCurrentSessionChanged(tok);
+    }
+    if let Some(tok) = sess_token {
+        let _ = manager.RemoveSessionsChanged(tok);
     }
     drop(manager);
 

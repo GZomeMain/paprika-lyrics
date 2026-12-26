@@ -350,7 +350,7 @@ function fontEntries() {
 // the family "Georgia" too, and without the rest of the name the list shows the
 // same row four times with only the file name underneath to tell them apart.
 function faceDisplayName(entry) {
-  const family = String((entry && entry.label) || "");
+  const family = String((entry && (entry.label || entry.family || entry.name)) || "");
   const sub = String((entry && entry.subfamily) || "").trim();
   if (!sub) return family;
   const lowered = sub.toLowerCase();
@@ -359,37 +359,67 @@ function faceDisplayName(entry) {
   return family ? family + " " + sub : sub;
 }
 
-// Every face the overlay can draw in: the stock ones, then the folder.
+let systemFontsList = [];
+let systemFontsLoaded = false;
+const FONT_SYS_PREFIX = 'sys:';
+
+function isSystemFontId(id) {
+  return typeof id === 'string' && id.startsWith(FONT_SYS_PREFIX);
+}
+
+function makeSystemFace(family) {
+  const clean = String(family || '').trim();
+  return {
+    id: FONT_SYS_PREFIX + clean,
+    label: clean,
+    builtin: true,
+    system: true,
+    lyricId: FONT_SYS_PREFIX + clean,
+    uiId: FONT_SYS_PREFIX + clean,
+    weight: 400,
+    stack: customStackFor(clean),
+    roles: { lyrics: true, interface: true, secondary: true },
+  };
+}
+
+// Every face the overlay can draw in: the stock ones, then imports, then system fonts.
 function fontCatalog() {
   const faces = BUILTIN_FACES.map((face) => ({
     id: face.id, label: face.label, builtin: true,
-    // The table ids travel with the face: they are how its stack and weight are
-    // looked up, and a face that lost them would silently draw in the default.
     lyricId: face.lyricId, uiId: face.uiId,
-    roles: { lyrics: !!face.lyricId, interface: !!face.uiId },
+    roles: { lyrics: !!face.lyricId, interface: !!face.uiId, secondary: true },
   }));
   for (const entry of fontEntries()) {
-    faces.push({ id: entry.id, label: faceDisplayName(entry), builtin: false,
+    const id = entry.id || entry.file || entry.name;
+    if (!id) continue;
+    faces.push({ id, label: faceDisplayName(entry), builtin: false,
                  file: entry.file, entry,
-                 roles: { lyrics: true, interface: true } });
+                 roles: { lyrics: true, interface: true, secondary: true } });
+  }
+  for (const family of systemFontsList) {
+    faces.push(makeSystemFace(family));
   }
   return faces;
 }
 
 function faceById(id) {
   if (!id) return null;
-  return fontCatalog().find((f) => f.id === id) || null;
+  const found = fontCatalog().find((f) => f.id === id);
+  if (found) return found;
+  if (isSystemFontId(id)) return makeSystemFace(id.slice(FONT_SYS_PREFIX.length));
+  return null;
 }
 
 function fontEntry(id) {
-  return fontEntries().find((e) => e.id === id) || null;
+  return fontEntries().find((e) => (e.id || e.file || e.name) === id) || null;
 }
 
 // The stack a face is drawn with for one job. Built-ins come from the tables
-// (they are also what the rest of the overlay reads), imports from their own id,
+// (they are also what the rest of the overlay reads), imports/system from their own family,
 // with a real face after them so a font missing a glyph still reads.
 function faceStack(face, role) {
   if (!face) return '';
+  if (face.system && face.stack) return face.stack;
   if (!face.builtin) return customStackFor(face.id);
   const tableId = role === 'lyrics' ? face.lyricId : face.uiId;
   const table = role === 'lyrics' ? LYRIC_FONTS : UI_FONTS;
@@ -397,25 +427,25 @@ function faceStack(face, role) {
   return found ? found.stack : '';
 }
 
-// Fetches and registers one folder font. Once per face per window: the bytes are
-// megabytes, they are not cached anywhere local, and a row preview asks for the
-// same one the row's buttons will apply.
+// Fetches and registers one folder font. Accepts both data: URLs and
+// https://paprika.localhost/fonts/... URLs served by the Rust host.
 function ensureFontFace(id) {
+  if (isSystemFontId(id)) return Promise.resolve(true);
   if (fontFaceState.get(id) === 'ready') return Promise.resolve(true);
   const pending = fontFacePromises.get(id);
   if (pending) return pending;
   const entry = fontEntry(id);
   if (!entry) return Promise.resolve(false);
-  const promise = fontBridge('font_data', entry.file).then((dataUrl) => {
-    if (!dataUrl || String(dataUrl).indexOf('data:') !== 0) throw new Error('no font data');
+  const promise = fontBridge('font_data', entry.file).then((fontUrl) => {
+    const src = String(fontUrl || entry.url || '');
+    if (!src || !(src.startsWith('data:') || src.startsWith('https://') || src.startsWith('http://') || src.startsWith('/'))) {
+      throw new Error('no font data');
+    }
     const weight = String(entry.weight || 400);
-    const face = new FontFace(id, `url(${dataUrl})`,
+    const face = new FontFace(id, `url("${src}")`,
       { weight, style: entry.style === 'italic' ? 'italic' : 'normal' });
     return face.load().then(() => {
       document.fonts.add(face);
-      // The tables are how the rest of the overlay asks for a face, so an import
-      // joins them the moment it is registered — with the weight the file itself
-      // declares, so a regular face is drawn rather than synthesized bold.
       if (!LYRIC_FONTS.some((f) => f.id === id)) {
         LYRIC_FONTS.push({ id, label: faceDisplayName(entry), weight,
                            stack: customStackFor(id), custom: true });
@@ -469,12 +499,30 @@ function applyFontSnapshot(snapshot, status) {
   renderFontPanel();
 }
 
-// Reads the folder. A missing bridge (this page opened in a plain browser) is not
+function refreshSystemFonts() {
+  if (systemFontsLoaded) return Promise.resolve(systemFontsList);
+  return fontBridge('font_system_list')
+    .then((res) => {
+      if (res && Array.isArray(res.fonts)) {
+        systemFontsList = res.fonts.filter((f) => typeof f === 'string' && f.trim().length > 0);
+        systemFontsLoaded = true;
+      }
+    })
+    .catch(() => {})
+    .then(() => {
+      fontListSig = "";
+      renderFontPanel();
+      return systemFontsList;
+    });
+}
+
+// Reads the folder + system fonts. A missing bridge (this page opened in a plain browser) is not
 // an error: the sheet then shows the stock faces and the import rows say so.
 function refreshFonts() {
   return fontBridge('font_list')
     .then((snapshot) => { applyFontSnapshot(snapshot, ""); })
     .catch(() => {})
+    .then(() => refreshSystemFonts())
     .then(() => { fontsReady = true; renderFontPanel(); });
 }
 
@@ -551,9 +599,10 @@ window.flashOptionFeedback = flashOptionFeedback;
 // Applies a face to one job, registering its bytes first when it is an import.
 function chooseFace(face, role) {
   if (!face) return Promise.resolve();
-  const apply = role === 'lyrics' ? applyFont : applyUiFont;
-  const row = document.getElementById(role === 'lyrics' ? 'qp-font-dd-lyrics' : 'qp-font-dd-interface');
-  if (face.builtin || fontFaceState.get(face.id) === 'ready') {
+  const apply = role === 'lyrics' ? applyFont : (role === 'secondary' ? applySecondaryFont : applyUiFont);
+  const rowId = role === 'lyrics' ? 'qp-font-dd-lyrics' : (role === 'secondary' ? 'qp-font-dd-secondary' : 'qp-font-dd-interface');
+  const row = document.getElementById(rowId);
+  if (face.id === 'inherit' || face.builtin || fontFaceState.get(face.id) === 'ready') {
     apply(face.id);
     flashOptionFeedback(row, 'heal');
     return Promise.resolve();
@@ -588,6 +637,7 @@ function removeFace(face) {
     // a family whose bytes are gone.
     if (lyricFontName === id) applyFont(DEFAULT_LYRIC_FACE);
     if (uiFontName === id) applyUiFont(DEFAULT_UI_FACE);
+    if (secondaryFontName === id) applySecondaryFont('inherit');
     renderFontPanel();
   });
 }
@@ -648,8 +698,11 @@ if (!window._fontDdGlobalBound) {
 
 function buildFontDropdown(mount, role) {
   if (!mount) return;
-  const activeId = role === 'lyrics' ? lyricFontName : uiFontName;
-  const faces = fontCatalog().filter((f) => f.roles[role]);
+  const activeId = role === 'lyrics' ? lyricFontName : (role === 'secondary' ? secondaryFontName : uiFontName);
+  const baseFaces = fontCatalog().filter((f) => f.roles[role]);
+  const faces = role === 'secondary'
+    ? [{ id: 'inherit', label: 'Match Lyrics', builtin: true, inherit: true, roles: { secondary: true } }, ...baseFaces]
+    : baseFaces;
   const activeFace = faces.find((f) => f.id === activeId) || faces[0];
   const prevMenu = mount.querySelector('.font-dd-menu');
   const wasOpen = prevMenu && !prevMenu.hidden;
@@ -696,18 +749,101 @@ function buildFontDropdown(mount, role) {
   menu.setAttribute('role', 'listbox');
   menu.hidden = !wasOpen;
 
-  const builtins = faces.filter((f) => f.builtin);
+  const builtins = faces.filter((f) => f.builtin && !f.system);
   const imports = faces.filter((f) => !f.builtin);
+  const systems = faces.filter((f) => f.system);
   const optEls = [];
 
-  const appendGroup = (labelText, list) => {
+  let activeFilter = mount._fontFilter || 'all';
+  let searchQuery = mount._fontSearch || '';
+  let currentPage = mount._fontPage || 0;
+  const SYSTEM_PAGE_SIZE = 50;
+
+  const controls = document.createElement('div');
+  controls.className = 'font-dd-controls';
+  controls.addEventListener('click', (e) => e.stopPropagation());
+
+  const searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.className = 'font-dd-search';
+  searchInput.placeholder = systems.length
+    ? `Search ${builtins.length + imports.length + systems.length} fonts…`
+    : 'Search fonts…';
+  searchInput.value = searchQuery;
+  searchInput.setAttribute('aria-label', 'Search fonts');
+  controls.appendChild(searchInput);
+
+  const pillsBar = document.createElement('div');
+  pillsBar.className = 'font-dd-pills';
+  const pillDefs = [
+    { key: 'all', label: 'All' },
+    { key: 'builtin', label: 'Built-in' },
+    { key: 'imported', label: `Custom${imports.length ? ' (' + imports.length + ')' : ''}` },
+    { key: 'system', label: `System${systems.length ? ' (' + systems.length + ')' : ''}` },
+  ];
+  const pillBtns = [];
+  pillDefs.forEach((pd) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'font-dd-pill' + (activeFilter === pd.key ? ' active' : '');
+    btn.textContent = pd.label;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      activeFilter = pd.key;
+      mount._fontFilter = activeFilter;
+      currentPage = 0;
+      mount._fontPage = 0;
+      pillBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      renderFilteredList();
+      listWrap.scrollTop = 0;
+    });
+    pillBtns.push(btn);
+    pillsBar.appendChild(btn);
+  });
+  controls.appendChild(pillsBar);
+
+  const listWrap = document.createElement('div');
+  listWrap.className = 'font-dd-list';
+
+  // Dedicated sticky pager separated from the font rows to prevent misclicks.
+  const pager = document.createElement('div');
+  pager.className = 'font-dd-pager';
+  pager.hidden = true;
+  pager.addEventListener('click', (e) => e.stopPropagation());
+  pager.addEventListener('mousedown', (e) => e.stopPropagation());
+
+  const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
+  prevBtn.className = 'font-dd-page-btn';
+  prevBtn.textContent = '‹ Prev';
+  prevBtn.setAttribute('aria-label', 'Previous page of system fonts');
+
+  const pageInfo = document.createElement('span');
+  pageInfo.className = 'font-dd-page-info';
+
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'font-dd-page-btn';
+  nextBtn.textContent = 'Next ›';
+  nextBtn.setAttribute('aria-label', 'Next page of system fonts');
+
+  pager.appendChild(prevBtn);
+  pager.appendChild(pageInfo);
+  pager.appendChild(nextBtn);
+
+  menu.appendChild(controls);
+  menu.appendChild(listWrap);
+  menu.appendChild(pager);
+
+  const previewStrip = document.getElementById('qp-font-preview-strip');
+  let prevStripFamily = '';
+
+  const renderGroup = (labelText, list) => {
     if (!list.length) return;
-    if (builtins.length && imports.length) {
-      const gl = document.createElement('div');
-      gl.className = 'font-dd-group-label';
-      gl.textContent = labelText;
-      menu.appendChild(gl);
-    }
+    const gl = document.createElement('div');
+    gl.className = 'font-dd-group-label';
+    gl.textContent = labelText;
+    listWrap.appendChild(gl);
     list.forEach((face) => {
       const selected = face.id === activeId;
       const opt = document.createElement('div');
@@ -723,9 +859,7 @@ function buildFontDropdown(mount, role) {
       name.className = 'font-dd-opt-name';
       name.textContent = face.label;
       const stack = faceStack(face, role);
-      if (face.builtin && stack) {
-        name.style.fontFamily = stack;
-      } else if (fontFaceState.get(face.id) === 'ready' && stack) {
+      if ((face.builtin || fontFaceState.get(face.id) === 'ready') && stack) {
         name.style.fontFamily = stack;
       } else if (fontFaceState.get(face.id) === 'failed') {
         name.classList.add('is-unreadable');
@@ -743,6 +877,13 @@ function buildFontDropdown(mount, role) {
 
       const right = document.createElement('div');
       right.className = 'font-dd-opt-right';
+      const sample = document.createElement('span');
+      sample.className = 'font-dd-sample';
+      sample.textContent = 'AaBb';
+      if ((face.builtin || fontFaceState.get(face.id) === 'ready') && stack) {
+        sample.style.fontFamily = stack;
+      }
+      right.appendChild(sample);
       if (!face.builtin) {
         const rm = document.createElement('button');
         rm.type = 'button';
@@ -765,8 +906,16 @@ function buildFontDropdown(mount, role) {
       opt.appendChild(main);
       opt.appendChild(right);
 
+      opt.addEventListener('mouseenter', () => {
+        if (previewStrip && stack) {
+          if (!prevStripFamily) prevStripFamily = previewStrip.style.fontFamily || '';
+          previewStrip.style.fontFamily = stack;
+        }
+      });
+
       opt.addEventListener('click', (e) => {
         e.stopPropagation();
+        prevStripFamily = '';
         closeAllFontDropdowns();
         chooseFace(face, role);
         trigger.focus();
@@ -775,18 +924,109 @@ function buildFontDropdown(mount, role) {
       opt._loadPreview = () => {
         if (face.builtin || fontFaceState.get(face.id) === 'ready' || fontFaceState.get(face.id) === 'failed') return;
         ensureFontFace(face.id).then((ok) => {
-          if (ok && stack) name.style.fontFamily = stack;
-          else name.classList.add('is-unreadable');
+          if (ok && stack) {
+            name.style.fontFamily = stack;
+            sample.style.fontFamily = stack;
+          } else {
+            name.classList.add('is-unreadable');
+          }
         });
       };
 
       optEls.push(opt);
-      menu.appendChild(opt);
+      listWrap.appendChild(opt);
     });
   };
 
-  appendGroup('Built-in', builtins);
-  appendGroup('Imported', imports);
+  let totalSysPages = 1;
+  const goToPage = (p) => {
+    const clamped = Math.max(0, Math.min(totalSysPages - 1, p));
+    if (clamped === currentPage) return;
+    currentPage = clamped;
+    mount._fontPage = currentPage;
+    renderFilteredList();
+    listWrap.scrollTop = 0;
+  };
+  prevBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    goToPage(currentPage - 1);
+  });
+  nextBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    goToPage(currentPage + 1);
+  });
+
+  const renderFilteredList = () => {
+    optEls.length = 0;
+    listWrap.replaceChildren();
+    const q = searchQuery.trim().toLowerCase();
+    const match = (f) => !q || String(f.label || '').toLowerCase().includes(q);
+    if (activeFilter === 'all' || activeFilter === 'builtin') {
+      renderGroup('Built-in', builtins.filter(match));
+    }
+    if (activeFilter === 'all' || activeFilter === 'imported') {
+      renderGroup('Custom Imported', imports.filter(match));
+    }
+    if (activeFilter === 'all' || activeFilter === 'system') {
+      const matchedSys = systems.filter(match);
+      totalSysPages = Math.max(1, Math.ceil(matchedSys.length / SYSTEM_PAGE_SIZE));
+      if (currentPage >= totalSysPages) {
+        currentPage = totalSysPages - 1;
+        mount._fontPage = currentPage;
+      }
+      const start = currentPage * SYSTEM_PAGE_SIZE;
+      const end = Math.min(matchedSys.length, start + SYSTEM_PAGE_SIZE);
+      const pageSlice = matchedSys.slice(start, end);
+      const label = totalSysPages > 1
+        ? `System Fonts (${start + 1}–${end} of ${matchedSys.length})`
+        : 'System Fonts';
+      renderGroup(label, pageSlice);
+      if (totalSysPages > 1) {
+        pager.hidden = false;
+        prevBtn.disabled = currentPage === 0;
+        nextBtn.disabled = currentPage >= totalSysPages - 1;
+        pageInfo.textContent = `Page ${currentPage + 1} of ${totalSysPages} · ${start + 1}–${end}`;
+      } else {
+        pager.hidden = true;
+      }
+    } else {
+      totalSysPages = 1;
+      pager.hidden = true;
+    }
+    if (!optEls.length) {
+      const empty = document.createElement('div');
+      empty.className = 'font-dd-empty';
+      empty.textContent = q ? `No fonts matching "${searchQuery}"` : 'No fonts in this category';
+      listWrap.appendChild(empty);
+    }
+    if (!menu.hidden) {
+      optEls.forEach((o) => o._loadPreview && o._loadPreview());
+    }
+  };
+
+  listWrap.addEventListener('mouseleave', () => {
+    if (previewStrip && prevStripFamily !== '') {
+      previewStrip.style.fontFamily = prevStripFamily;
+      prevStripFamily = '';
+    }
+  });
+
+  searchInput.addEventListener('input', () => {
+    searchQuery = searchInput.value;
+    mount._fontSearch = searchQuery;
+    currentPage = 0;
+    mount._fontPage = 0;
+    renderFilteredList();
+    listWrap.scrollTop = 0;
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeAllFontDropdowns(menu);
+    }
+  });
+
+  renderFilteredList();
 
   const loadAllPreviews = () => optEls.forEach((o) => o._loadPreview && o._loadPreview());
 
@@ -804,10 +1044,12 @@ function buildFontDropdown(mount, role) {
     trigger.classList.toggle('active', willOpen);
     trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     if (willOpen) {
+      if (!systemFontsLoaded) refreshSystemFonts();
       loadAllPreviews();
       const idx = Math.max(0, optEls.findIndex((o) => o.classList.contains('selected')));
       optEls.forEach((o, i) => o.classList.toggle('is-focused', i === idx));
       if (optEls[idx]) optEls[idx].scrollIntoView({ block: 'nearest' });
+      setTimeout(() => searchInput.focus(), 20);
     }
   });
 
@@ -846,17 +1088,19 @@ function renderFontPanel() {
 
   const lyricsMount = document.getElementById('qp-font-dd-lyrics');
   const uiMount = document.getElementById('qp-font-dd-interface');
-  if (!lyricsMount && !uiMount) return;
+  const secondaryMount = document.getElementById('qp-font-dd-secondary');
+  if (!lyricsMount && !uiMount && !secondaryMount) return;
 
   const faces = fontCatalog();
   const signature = JSON.stringify([fontBusy, fontRemoveArmed, fontStatusText,
-    lyricFontName, uiFontName,
+    lyricFontName, uiFontName, secondaryFontName,
     faces.map((f) => [f.id, f.label, f.builtin ? 1 : 0])]);
   if (signature === fontListSig) return;
   fontListSig = signature;
 
   buildFontDropdown(lyricsMount, 'lyrics');
   buildFontDropdown(uiMount, 'interface');
+  buildFontDropdown(secondaryMount, 'secondary');
 }
 
 
@@ -889,10 +1133,15 @@ function applyFont(name) {
 }
 
 function paintLyricFace(face) {
-  const font = fontById(LYRIC_FONTS, face.builtin ? face.lyricId : face.id, 'apple');
+  const font = face.system
+    ? { stack: face.stack, weight: face.weight || 400 }
+    : fontById(LYRIC_FONTS, face.builtin ? face.lyricId : face.id, 'apple');
   lyricFontName = face.id;
   document.documentElement.style.setProperty('--lyric-font-family', font.stack);
+  document.documentElement.style.setProperty('--cust-lyrics-font-family', font.stack);
   document.documentElement.style.setProperty('--lyric-font-weight', font.weight);
+  const previewStrip = document.getElementById('qp-font-preview-strip');
+  if (previewStrip) previewStrip.style.fontFamily = font.stack;
   Settings.set('font', lyricFontName);
   // Glyph widths change with the family, so the sweep distances must be remeasured —
   // and with them whether a line still fits the column.
@@ -926,10 +1175,47 @@ function applyUiFont(name) {
 }
 
 function paintUiFace(face) {
-  const font = fontById(UI_FONTS, face.builtin ? face.uiId : face.id, 'inter');
+  const font = face.system
+    ? { stack: face.stack }
+    : fontById(UI_FONTS, face.builtin ? face.uiId : face.id, 'inter');
   uiFontName = face.id;
   document.documentElement.style.setProperty('--ui-font', font.stack);
   Settings.set('uiFont', uiFontName);
+  syncSettingsPanel();
+}
+
+let secondaryFontName = 'inherit';
+
+function applySecondaryFont(name) {
+  if (!name || name === 'inherit') {
+    secondaryFontName = 'inherit';
+    document.documentElement.style.setProperty('--cust-lyrics-font-family-secondary', 'inherit');
+    document.documentElement.style.setProperty('--cust-lyrics-font-family-adlib', 'inherit');
+    Settings.set('secondaryFont', 'inherit');
+    syncSettingsPanel();
+    return;
+  }
+  const face = faceById(name);
+  if (face && (face.builtin || fontFaceState.get(face.id) === 'ready')) {
+    paintSecondaryFace(face);
+    return;
+  }
+  if (face) {
+    ensureFontFace(face.id).then((ok) => applySecondaryFont(ok ? face.id : 'inherit'));
+    return;
+  }
+  if (!fontsReady) return;
+  applySecondaryFont('inherit');
+}
+
+function paintSecondaryFace(face) {
+  const stack = faceStack(face, 'lyrics') || faceStack(face, 'interface') || 'inherit';
+  secondaryFontName = face.id;
+  document.documentElement.style.setProperty('--cust-lyrics-font-family-secondary', stack);
+  document.documentElement.style.setProperty('--cust-lyrics-font-family-adlib', stack);
+  Settings.set('secondaryFont', secondaryFontName);
+  rebuildLineMotion();
+  fitLyricLines();
   syncSettingsPanel();
 }
 
@@ -1024,6 +1310,16 @@ function syncLyricsClearance() {
   const listTop = container.getBoundingClientRect().top;
   const fade = Math.max(BASE_FADE_TOP, Math.ceil(cardBottom - listTop) + FADE_CLEARANCE_MARGIN);
   container.style.setProperty('--lyrics-fade-top', `${fade}px`);
+}
+
+if (typeof ResizeObserver === 'function') {
+  const _floatElForRo = document.getElementById('track-float');
+  if (_floatElForRo) {
+    const _floatRo = new ResizeObserver(() => {
+      syncLyricsClearance();
+    });
+    _floatRo.observe(_floatElForRo);
+  }
 }
 
 // =========================================================
@@ -7328,6 +7624,8 @@ try {
   if (savedFont) lyricFontName = savedFont;
   const savedUiFont = Settings.get('uiFont', null);
   if (savedUiFont) uiFontName = savedUiFont;
+  const savedSecondaryFont = Settings.get('secondaryFont', null);
+  if (savedSecondaryFont) secondaryFontName = savedSecondaryFont;
   showSecondary = Settings.get('secondary', '1') !== '0';
   audioReactiveMode = Settings.get('audio_mode', 'lyric-onset') === 'audio-reactive'
     ? 'audio-reactive'
@@ -7386,6 +7684,7 @@ if (document.fonts && document.fonts.ready) {
 }
 applyFont(lyricFontName);
 applyUiFont(uiFontName);
+applySecondaryFont(secondaryFontName);
 applyLyricAlign();
 applySecondaryVisibility();
 applyMotionPreference();
@@ -9996,7 +10295,17 @@ function scrollToActiveCluster(indices) {
   } else {
     const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
     const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
-    const rawTargetY = Math.max(0, lineCenterY - (container.clientHeight * 0.32));
+    let anchorY = container.clientHeight * 0.32;
+    const floatEl = document.getElementById('track-float');
+    if (floatEl && getComputedStyle(floatEl).display !== 'none') {
+      const fadeTop = parseFloat(getComputedStyle(container).getPropertyValue('--lyrics-fade-top')) || 0;
+      const minAnchorY = fadeTop + lineHeight * 0.5 + 4;
+      const maxAnchorY = container.clientHeight * 0.72;
+      if (minAnchorY > anchorY) {
+        anchorY = Math.min(minAnchorY, maxAnchorY);
+      }
+    }
+    const rawTargetY = Math.max(0, lineCenterY - anchorY);
     const maxScroll = container.scrollHeight > 0
       ? Math.max(0, container.scrollHeight - (container.clientHeight || 0))
       : Infinity;
@@ -10199,7 +10508,10 @@ function tick() {
 
     springSettled = updateSpringScroll(delta);
     const syllableSpringsSettled = lyricSpringEngine ? lyricSpringEngine.step(delta) : true;
-    const actualScrollY = container ? container.scrollTop : currentScrollY;
+    // Use the cached sub-pixel scroll offset instead of reading container.scrollTop,
+    // which forces a synchronous layout flush right after updateSpringScroll writes it
+    // and introduces integer-pixel rounding jitter during cascade scrolling.
+    const actualScrollY = lastWrittenScrollTop >= 0 ? lastWrittenScrollTop : currentScrollY;
     const lineCascadeSettled = lineCascadeEngine ? lineCascadeEngine.step(delta, actualScrollY) : true;
     const beatEnvSettled = updateBeatEnvelope(delta);
     const beatSpringSettled = updateBeatSprings(delta);

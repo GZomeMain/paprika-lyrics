@@ -98,9 +98,27 @@ function resolveRustIpc(id, ok, payload) {
  * @param {Window} targetWindow
  */
 export function installRustIpcResolver(targetWindow) {
-  if (targetWindow && typeof targetWindow === 'object') {
-    targetWindow.__paprikaIpcResolve = resolveRustIpc;
+  if (!targetWindow || typeof targetWindow !== 'object') return;
+  /** @type {((id: string | number, ok: boolean, payload?: unknown) => void) & { __paprikaChained?: boolean } | undefined} */
+  const existing = targetWindow.__paprikaIpcResolve;
+  if (typeof existing === 'function' && existing.__paprikaChained) {
+    return;
   }
+  const previous = typeof existing === 'function' ? existing : null;
+  /** @type {((id: string | number, ok: boolean, payload?: unknown) => void) & { __paprikaChained?: boolean }} */
+  const chainedResolver = function (id, ok, payload) {
+    if (_pendingIpc.has(id)) {
+      resolveRustIpc(id, ok, payload);
+      return;
+    }
+    if (previous) {
+      previous(id, ok, payload);
+      return;
+    }
+    resolveRustIpc(id, ok, payload);
+  };
+  chainedResolver.__paprikaChained = true;
+  targetWindow.__paprikaIpcResolve = chainedResolver;
 }
 
 /**

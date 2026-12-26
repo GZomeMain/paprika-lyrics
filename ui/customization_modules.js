@@ -1181,6 +1181,13 @@
                 el.style.opacity = bloomOp;
                 target._lastBloomOp = bloomOp;
               }
+            } else if (target.id === 'album-art' && typeof document !== 'undefined' && document.body && document.body.classList && document.body.classList.contains('is-fullscreen')) {
+              // Fullscreen #float-art-wrap owns transform: scale(0.32) -> scale(1) on hover;
+              // overwriting it with scale(1.02) on beats blows the sleeve up 3x.
+              if (target._lastTf !== '') {
+                el.style.transform = '';
+                target._lastTf = '';
+              }
             } else {
               let tf = '';
               if (hasScale && Math.abs(target.scaleDisp) > 0.0001) {

@@ -68,6 +68,9 @@ pub const PYWEBVIEW_SHIM_SCRIPT: &str = r#"(function () {
   function fireReady() {
     try { window.dispatchEvent(new Event('pywebviewready')); } catch (_) {}
   }
+  document.addEventListener('contextmenu', function (e) {
+    e.preventDefault();
+  }, true);
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', fireReady, { once: true });
   } else {
@@ -110,6 +113,7 @@ pub enum HostAction {
     ReloadLyrics,
     SetAudioReactive(bool),
     CheckForUpdates,
+    ImportFonts,
 }
 
 #[derive(Debug)]
@@ -117,6 +121,7 @@ pub struct RpcOutcome {
     pub ok: bool,
     pub payload: Value,
     pub actions: Vec<HostAction>,
+    pub deferred: bool,
 }
 
 impl RpcOutcome {
@@ -125,6 +130,7 @@ impl RpcOutcome {
             ok: true,
             payload,
             actions: Vec::new(),
+            deferred: false,
         }
     }
 
@@ -133,6 +139,16 @@ impl RpcOutcome {
             ok: true,
             payload,
             actions: vec![action],
+            deferred: false,
+        }
+    }
+
+    fn deferred(action: HostAction) -> Self {
+        Self {
+            ok: true,
+            payload: Value::Null,
+            actions: vec![action],
+            deferred: true,
         }
     }
 
@@ -141,6 +157,7 @@ impl RpcOutcome {
             ok: false,
             payload: json!(msg.into()),
             actions: Vec::new(),
+            deferred: false,
         }
     }
 }
@@ -177,7 +194,7 @@ fn arg_str<'a>(args: &'a [Value], idx: usize) -> &'a str {
 
 pub struct DispatchCtx<'a> {
     pub store: &'a mut UserStateStore,
-    pub ttml_lib: &'a mut TtmlLibrary,
+    pub ttml_lib: &'a Arc<Mutex<TtmlLibrary>>,
     pub font_lib: &'a Arc<FontLibrary>,
     pub lyrics_cache: &'a Arc<Mutex<LyricsCache>>,
     pub locked_source: &'a mut Option<String>,
@@ -373,7 +390,11 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             let artist = arg_str(args, 1);
             let album = args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             let dur = args.get(3).and_then(|v| v.as_f64());
-            let snap = ctx.ttml_lib.snapshot(store, title, artist, album, dur);
+            let snap = ctx
+                .ttml_lib
+                .lock()
+                .map(|mut lib| lib.snapshot(store, title, artist, album, dur))
+                .unwrap_or_else(|_| json!({ "entries": [], "count": 0 }));
             RpcOutcome::ok(snap)
         }
         "ttml_import" => {
@@ -381,12 +402,21 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             let artist = arg_str(args, 1);
             let album = args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             let dur = args.get(3).and_then(|v| v.as_f64());
-            let snap = ctx.ttml_lib.snapshot(store, title, artist, album, dur);
+            let snap = ctx
+                .ttml_lib
+                .lock()
+                .map(|mut lib| lib.snapshot(store, title, artist, album, dur))
+                .unwrap_or_else(|_| json!({ "entries": [], "count": 0 }));
             RpcOutcome::ok(json!({ "ok": true, "snapshot": snap, "report": { "added": [], "skipped": [], "failed": [] } }))
         }
         "ttml_reveal" => {
             let file = arg_str(args, 0);
-            RpcOutcome::ok(json!(ctx.ttml_lib.reveal(file)))
+            let ok = ctx
+                .ttml_lib
+                .lock()
+                .map(|lib| lib.reveal(file))
+                .unwrap_or(false);
+            RpcOutcome::ok(json!(ok))
         }
         "ttml_bind" => {
             let file = arg_str(args, 0);
@@ -394,7 +424,11 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             let artist = arg_str(args, 2);
             let album = args.get(3).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             let dur = args.get(4).and_then(|v| v.as_f64());
-            let res = ctx.ttml_lib.bind(store, file, title, artist, album, dur);
+            let res = ctx
+                .ttml_lib
+                .lock()
+                .map(|mut lib| lib.bind(store, file, title, artist, album, dur))
+                .unwrap_or_else(|_| json!({ "ok": false }));
             RpcOutcome::ok_with(res, HostAction::ReloadLyrics)
         }
         "ttml_set_enabled" => {
@@ -403,12 +437,20 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             let artist = arg_str(args, 2);
             let album = args.get(3).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             let dur = args.get(4).and_then(|v| v.as_f64());
-            let res = ctx.ttml_lib.set_enabled(store, title, artist, album, dur, enabled);
+            let res = ctx
+                .ttml_lib
+                .lock()
+                .map(|lib| lib.set_enabled(store, title, artist, album, dur, enabled))
+                .unwrap_or_else(|_| json!({ "ok": false }));
             RpcOutcome::ok_with(res, HostAction::ReloadLyrics)
         }
         "ttml_remove" => {
             let file = arg_str(args, 0);
-            let res = ctx.ttml_lib.remove_file(store, file);
+            let res = ctx
+                .ttml_lib
+                .lock()
+                .map(|mut lib| lib.remove_file(store, file))
+                .unwrap_or_else(|_| json!({ "ok": false }));
             RpcOutcome::ok_with(res, HostAction::ReloadLyrics)
         }
 
@@ -499,9 +541,11 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             "locked_source": *ctx.locked_source
         })),
 
-        // ---- Custom fonts ----
+        // ---- Custom & system fonts ----
         "font_list" => RpcOutcome::ok(ctx.font_lib.snapshot("")),
-        "font_import" | "font_adopt" => RpcOutcome::ok(ctx.font_lib.snapshot("Ready")),
+        "font_system_list" => RpcOutcome::ok(crate::fonts::system_fonts_snapshot()),
+        "font_import" => RpcOutcome::deferred(HostAction::ImportFonts),
+        "font_adopt" => RpcOutcome::ok(ctx.font_lib.snapshot("Ready")),
         "font_remove" => {
             let file = arg_str(args, 0);
             RpcOutcome::ok(ctx.font_lib.remove_file(file))
@@ -642,7 +686,7 @@ mod tests {
 
     fn temp_ctx_paths(
         label: &str,
-    ) -> (UserStateStore, TtmlLibrary, Arc<FontLibrary>, Arc<Mutex<LyricsCache>>) {
+    ) -> (UserStateStore, Arc<Mutex<TtmlLibrary>>, Arc<FontLibrary>, Arc<Mutex<LyricsCache>>) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -651,7 +695,7 @@ mod tests {
             .join(format!("paprika_ipc_{label}_{}_{nanos}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let store = UserStateStore::load(dir.join("user_state.json"));
-        let ttml = TtmlLibrary::new(dir.join("ttml"));
+        let ttml = Arc::new(Mutex::new(TtmlLibrary::new(dir.join("ttml"))));
         let fonts = Arc::new(FontLibrary::new(dir.join("fonts")));
         let lcache = Arc::new(Mutex::new(LyricsCache::load(dir.join("lyrics_cache.json"))));
         (store, ttml, fonts, lcache)
@@ -667,7 +711,7 @@ mod tests {
 
     #[test]
     fn dispatch_save_latency_and_hotkey_binding() {
-        let (mut store, mut ttml, fonts, lcache) = temp_ctx_paths("latency");
+        let (mut store, ttml, fonts, lcache) = temp_ctx_paths("latency");
         let mut locked = None;
         let b = bindings();
         let upd = UpdateStatus::idle("0.1.0");
@@ -684,7 +728,7 @@ mod tests {
         };
         let mut ctx = DispatchCtx {
             store: &mut store,
-            ttml_lib: &mut ttml,
+            ttml_lib: &ttml,
             font_lib: &fonts,
             lyrics_cache: &lcache,
             locked_source: &mut locked,
@@ -715,7 +759,7 @@ mod tests {
 
     #[test]
     fn dispatch_phase3_ipc_and_unknown_method() {
-        let (mut store, mut ttml, fonts, lcache) = temp_ctx_paths("stub");
+        let (mut store, ttml, fonts, lcache) = temp_ctx_paths("stub");
         let mut locked = None;
         let b = bindings();
         let upd = UpdateStatus::idle("0.1.0");
@@ -732,7 +776,7 @@ mod tests {
         };
         let mut ctx = DispatchCtx {
             store: &mut store,
-            ttml_lib: &mut ttml,
+            ttml_lib: &ttml,
             font_lib: &fonts,
             lyrics_cache: &lcache,
             locked_source: &mut locked,
@@ -781,7 +825,7 @@ mod tests {
 
     #[test]
     fn click_through_refused_when_escape_hotkey_unbound() {
-        let (mut store, mut ttml, fonts, lcache) = temp_ctx_paths("ct");
+        let (mut store, ttml, fonts, lcache) = temp_ctx_paths("ct");
         let mut locked = None;
         let b = HotkeyBindings {
             sync_bound: true,
@@ -802,7 +846,7 @@ mod tests {
         };
         let mut ctx = DispatchCtx {
             store: &mut store,
-            ttml_lib: &mut ttml,
+            ttml_lib: &ttml,
             font_lib: &fonts,
             lyrics_cache: &lcache,
             locked_source: &mut locked,
