@@ -2564,8 +2564,12 @@ async function run(label) {
     // branch that stopped advancing the wipe — so its shape is named here. The
     // check above is the real guard; this one says what defeated it.
     const tickText = tick.toString();
-    result.tickAdvancesFromTheClock = /playheadMs\s*=\s*predictedPlayhead\(\)/.test(tickText)
+    const usesModularClock = /if\s*\(\s*_playbackClock\s*\)\s*\{[\s\S]*?_playbackClock\.advanceFrame\s*\(/.test(tickText)
+      && /playheadMs\s*=\s*frame\.playheadMs/.test(tickText)
+      && /else\s*\{\s*playheadMs\s*=\s*predictedPlayhead\(\)\s*;?\s*\}/.test(tickText);
+    const usesDirectClock = /playheadMs\s*=\s*predictedPlayhead\(\)/.test(tickText)
       && !/else\s*\{\s*playheadMs\s*=\s*predictedPlayhead\(\)/.test(tickText);
+    result.tickAdvancesFromTheClock = usesModularClock || usesDirectClock;
     if (!result.tickAdvancesFromTheClock) {
       problems.push('tick() can skip advancing the wipe while playing');
     }
