@@ -86,6 +86,7 @@
     'lyrics.scrollInertiaMode': 'lyrics.scroll_inertia_mode',
     'lyrics.scroll_inertia_mode': 'lyrics.scroll_inertia_mode',
     'lyrics.mainAnimationStyle': 'lyrics.main_animation_style',
+    'lyrics.highlightReveal': 'lyrics.highlight_reveal',
     'lyrics.syllableSettleMs': 'lyrics.syllable_settle_ms',
     'lyrics.wordMotionIntensity': 'lyrics.word_motion_intensity',
     'lyrics.secondaryScale': 'lyrics.secondary_scale',
@@ -684,6 +685,14 @@
         label: 'Main Lyric Animation Style',
         tags: ['lyrics', 'animation', 'motion']
       });
+      this.registerProperty('lyrics', 'highlight_reveal', {
+        type: 'select',
+        options: ['dynamic', 'sweep', 'pop'],
+        default: 'dynamic',
+        cssVar: '--cust-lyrics-highlight-reveal',
+        label: 'Highlight Reveal Mode',
+        tags: ['lyrics', 'animation', 'motion']
+      });
       this.registerProperty('lyrics', 'syllable_settle_ms', {
         type: 'number',
         default: 520,
@@ -1260,6 +1269,10 @@
           } else if (varName === '--cust-main-anim-style') {
             if (canSetAttr) {
               rootEl.setAttribute('data-main-anim-style', val || 'apple_flow');
+            }
+          } else if (varName === '--cust-lyrics-highlight-reveal') {
+            if (canSetAttr) {
+              rootEl.setAttribute('data-highlight-reveal', val || 'dynamic');
             }
           } else if (varName === '--cust-lyrics-bevel') {
             if (canSetAttr) {
@@ -2729,6 +2742,7 @@
 
     setElemValue('cust-scroll-inertia', engine.get('lyrics.scroll_inertia_mode') || 'springy');
     setElemValue('cust-main-anim-style', engine.get('lyrics.main_animation_style') || 'apple_flow');
+    setElemValue('cust-highlight-reveal', engine.get('lyrics.highlight_reveal') || 'dynamic');
 
     const settleMs = Math.round(getNum('lyrics.syllable_settle_ms', 520));
     setElemValue('slider-cust-syllable-settle', settleMs);

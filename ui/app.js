@@ -2139,7 +2139,7 @@
       yRestRatio: -0.055,
       yHeldRatio: -0.095,
       onsetImpulseRatio: 0,
-      sNormal: 1.018,
+      sNormal: 1.038,
       sPassedActive: 1.012,
       sPeakMax: 1.06
     },
@@ -2150,7 +2150,7 @@
       yRestRatio: -0.045,
       yHeldRatio: -0.08,
       onsetImpulseRatio: 0,
-      sNormal: 1.014,
+      sNormal: 1.028,
       sPassedActive: 1.012,
       sPeakMax: 1.045
     },
@@ -2161,7 +2161,7 @@
       yRestRatio: -0.07,
       yHeldRatio: -0.115,
       onsetImpulseRatio: 0.25,
-      sNormal: 1.024,
+      sNormal: 1.042,
       sPassedActive: 1.012,
       sPeakMax: 1.08
     },
@@ -2224,6 +2224,146 @@
     weighted_rise: { id: "weighted_rise", liftMult: 1.25, scaleMult: 1.1, speedMult: 1.3, glowMult: 1.05, xRatio: 0 }
   };
   var HOLD_EFFECT_IDS = ["wave_glide", "center_bloom", "staircase_lift", "shimmer_swell"];
+  var WORD_REVEAL_MODES = ["sweep", "pop", "bloom", "letter-rise"];
+  var REVEAL_POP_SUSTAIN_GUARD_MS = 420;
+  var REVEAL_POP_ULTRA_FAST_MS = 160;
+  var REVEAL_POP_OPENER_MAX_MS = 220;
+  var REVEAL_POP_SHORT_WORD_MAX_CHARS = 3;
+  var REVEAL_POP_SHORT_WORD_MAX_DURATION_MS = 260;
+  var REVEAL_POP_HASH_SALT = 7;
+  var REVEAL_POP_HASH_PCT = 28;
+  var REVEAL_FAST_SWEEP_MAX_MS = 260;
+  var REVEAL_BLOOM_MIN_DURATION_MS = 340;
+  var REVEAL_BLOOM_MAX_DURATION_MS = 900;
+  var REVEAL_BLOOM_MIN_CHARS = 3;
+  var REVEAL_BLOOM_OPACITY_END = 0.68;
+  var REVEAL_LETTER_RISE_MIN_DURATION_MS = 900;
+  var REVEAL_LETTER_RISE_MIN_CHARS = 5;
+  var REVEAL_LETTER_RISE_MEDIAN_MULT = 1.45;
+  var REVEAL_LETTER_RISE_SHORT_LINE_MIN_MS = 1400;
+  var REVEAL_LETTER_RISE_STAGGER = 0.62;
+  var REVEAL_LETTER_RISE_WINDOW = 0.32;
+  var POP_ATTACK_SPEED_MULT = 1.45;
+  var POP_VEL_NUDGE = 5.5;
+  var POP_ENERGY_VEL_NUDGE = 4;
+  var BLOOM_ATTACK_SPEED_MULT = 1.28;
+  var BLOOM_SETTLE_MULT = 1.1;
+  var BLOOM_VEL_NUDGE = 6.5;
+  var BLOOM_ENERGY_VEL_NUDGE = 8.5;
+  var SWEEP_VEL_NUDGE = 10;
+  var SWEEP_ENERGY_VEL_NUDGE = 6;
+  var MAX_POP_SCALE = 1.052;
+  var MAX_POP_LIFT_RATIO = -0.07;
+  var MAX_BLOOM_SCALE = 1.072;
+  var MAX_NORMAL_SCALE = 1.055;
+  var MAX_NORMAL_LIFT_RATIO = -0.085;
+  var MAX_X_OFFSET_RATIO = 0.045;
+  var LETTER_RISE_PRESET_MULT = {
+    silk_glide: 0.78,
+    apple_flow: 1,
+    kinetic_bounce: 1.28,
+    minimal_fade: 0
+  };
+  function pickWordRevealMode(opts = {}) {
+    if (opts.reducedMotion || opts.isLineSync || opts.hasLetters) return "sweep";
+    const override = opts.highlightReveal || "dynamic";
+    if (override === "sweep") return "sweep";
+    if (override === "pop") return "pop";
+    const style = opts.mainAnimationStyle || "apple_flow";
+    if (style === "minimal_fade" || style === "classic_vibrato") return "sweep";
+    const dur = typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) ? opts.durationMs : 250;
+    const numChars = typeof opts.numChars === "number" && Number.isFinite(opts.numChars) ? opts.numChars : 0;
+    const notBackToBack = opts.prevRevealMode !== "letter-rise" && opts.prevRevealMode !== "bloom";
+    const isShortLine = typeof opts.lineSylCount === "number" && opts.lineSylCount > 0 && opts.lineSylCount <= 2;
+    const minDur = isShortLine ? REVEAL_LETTER_RISE_SHORT_LINE_MIN_MS : typeof opts.lineMedianDurMs === "number" && Number.isFinite(opts.lineMedianDurMs) && opts.lineMedianDurMs > 0 ? Math.max(REVEAL_LETTER_RISE_MIN_DURATION_MS, opts.lineMedianDurMs * REVEAL_LETTER_RISE_MEDIAN_MULT) : REVEAL_LETTER_RISE_MIN_DURATION_MS;
+    if (notBackToBack && dur >= minDur && numChars >= REVEAL_LETTER_RISE_MIN_CHARS) {
+      return "letter-rise";
+    }
+    const hasWordPos = Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx);
+    const hashHit = hasWordPos && hashWordKey(
+      /** @type {number} */
+      opts.lineIdx,
+      /** @type {number} */
+      opts.wordIdx,
+      REVEAL_POP_HASH_SALT
+    ) % 100 < REVEAL_POP_HASH_PCT;
+    if (numChars === 1 && dur < REVEAL_POP_SUSTAIN_GUARD_MS || dur <= REVEAL_POP_ULTRA_FAST_MS && opts.prevRevealMode !== "pop" || opts.wordIdx === 0 && dur <= REVEAL_POP_OPENER_MAX_MS || dur <= REVEAL_POP_SHORT_WORD_MAX_DURATION_MS && numChars > 0 && numChars <= REVEAL_POP_SHORT_WORD_MAX_CHARS && opts.prevRevealMode !== "pop" && (Boolean(opts.isAccented) || hashHit)) {
+      return "pop";
+    }
+    const bloomAllowed = opts.prevRevealMode !== "bloom" && opts.prevRevealMode !== "letter-rise";
+    const isBloomWindow = dur >= REVEAL_BLOOM_MIN_DURATION_MS && dur <= REVEAL_BLOOM_MAX_DURATION_MS && numChars >= REVEAL_BLOOM_MIN_CHARS;
+    const prevDur = typeof opts.prevDurationMs === "number" && Number.isFinite(opts.prevDurationMs) ? opts.prevDurationMs : null;
+    const isBloomEmphasis = opts.prevRevealMode === "pop" || prevDur !== null && prevDur <= REVEAL_FAST_SWEEP_MAX_MS || Boolean(opts.isPhraseEnd) || Boolean(opts.isAccented);
+    if (bloomAllowed && isBloomWindow && isBloomEmphasis) {
+      return "bloom";
+    }
+    return "sweep";
+  }
+  function computeWordPopOpacity(progress) {
+    const p = clamp2(typeof progress === "number" && Number.isFinite(progress) ? progress : 0, 0, 1);
+    if (p <= 0) return 0;
+    if (p >= 0.7) return 1;
+    const t = p / 0.7;
+    const inv = 1 - t;
+    return 1 - inv * inv * inv;
+  }
+  function computeWordBloomOpacity(progress) {
+    const p = clamp2(typeof progress === "number" && Number.isFinite(progress) ? progress : 0, 0, 1);
+    if (p <= 0) return 0;
+    if (p >= REVEAL_BLOOM_OPACITY_END) return 1;
+    return 0.22 + 0.78 * smoothstep2(0, REVEAL_BLOOM_OPACITY_END, p);
+  }
+  function computeLetterRevealProgress(charIdx, numChars, progress) {
+    if (!Number.isFinite(numChars) || numChars <= 0) return 0;
+    const p = clamp2(typeof progress === "number" && Number.isFinite(progress) ? progress : 0, 0, 1);
+    if (p <= 0) return 0;
+    if (p >= 1) return 1;
+    if (numChars === 1) return smoothstep2(0, 0.35, p);
+    const u = clamp2(charIdx / (numChars - 1), 0, 1);
+    const onset = u * REVEAL_LETTER_RISE_STAGGER;
+    return smoothstep2(onset, onset + REVEAL_LETTER_RISE_WINDOW, p);
+  }
+  function computeLetterRevealLift(charIdx, numChars, progress, fontSizePx = DEFAULT_FONT_SIZE_PX, intensity = 1, mainAnimationStyle = "apple_flow", lineIdx = 0, wordIdx = 0) {
+    if (!Number.isFinite(numChars) || numChars <= 0) return { y: 0, s: 1 };
+    const p = clamp2(typeof progress === "number" && Number.isFinite(progress) ? progress : 0, 0, 1);
+    if (p <= 0 || p >= 0.94) return { y: 0, s: 1 };
+    const safeInt = typeof intensity === "number" && Number.isFinite(intensity) ? clamp2(intensity, 0, 2) : 1;
+    if (safeInt <= 0) return { y: 0, s: 1 };
+    const styleMult = Object.prototype.hasOwnProperty.call(LETTER_RISE_PRESET_MULT, mainAnimationStyle) ? LETTER_RISE_PRESET_MULT[mainAnimationStyle] : 1;
+    if (styleMult <= 0) return { y: 0, s: 1 };
+    const u = numChars === 1 ? 0.5 : clamp2(charIdx / (numChars - 1), 0, 1);
+    const wordHash = hashWordKey(lineIdx, wordIdx, 31);
+    const contour = wordHash & 3;
+    let contourMult = 1;
+    if (contour === 0) {
+      const t = 2 * u - 1;
+      contourMult = 0.82 + 0.36 * (1 - t * t);
+    } else if (contour === 1) {
+      contourMult = 0.84 + 0.24 * u + 0.1 * Math.sin(u * Math.PI);
+    } else if (contour === 2) {
+      contourMult = 1.14 - 0.32 * u;
+    } else {
+      contourMult = 0.9 + 0.22 * Math.sin(u * Math.PI);
+    }
+    const halfWidth = 0.26 + (wordHash >>> 4) % 9 * 0.01;
+    const charHash = hashWordKey(lineIdx, wordIdx, 73 + (charIdx | 0));
+    const charAmp = 0.76 + charHash % 45 / 100;
+    const phaseJitter = ((charHash >>> 8) % 7 - 3) * 0.01;
+    const crest = clamp2(u * REVEAL_LETTER_RISE_STAGGER + REVEAL_LETTER_RISE_WINDOW * 0.45 + phaseJitter, 0.06, 0.88);
+    const dist = Math.abs(p - crest);
+    if (dist >= halfWidth) return { y: 0, s: 1 };
+    const bell = 0.5 * (1 + Math.cos(Math.PI * dist / halfWidth));
+    const sinP = Math.sin(p * Math.PI);
+    const env = sinP * sinP;
+    const tail = 1 - smoothstep2(0.84, 0.94, p);
+    const w = bell * env * tail * safeInt * styleMult * contourMult * charAmp;
+    if (w <= 0) return { y: 0, s: 1 };
+    const fontSize = safeFontSize(fontSizePx);
+    return {
+      y: -0.075 * fontSize * w || 0,
+      s: 1 + 0.042 * w
+    };
+  }
   function hashWordKey(lineIdx, wordIdx, salt = 0) {
     const l = typeof lineIdx === "number" && Number.isFinite(lineIdx) ? lineIdx | 0 : 0;
     const w = typeof wordIdx === "number" && Number.isFinite(wordIdx) ? wordIdx | 0 : 0;
@@ -2308,7 +2448,7 @@
       };
     }
     const safeSettle = typeof settleMs === "number" && Number.isFinite(settleMs) && settleMs > 0 ? settleMs : BASELINE_SETTLE_MS;
-    const baseF = clamp2(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+    const baseF = clamp2(BASELINE_SETTLE_MS / safeSettle, 0.25, 3.5);
     const fastWeight = typeof durationMs === "number" && Number.isFinite(durationMs) ? computeFastWeight(durationMs) : 0;
     const speedMult = 1 + 0.45 * fastWeight;
     const f = baseF * speedMult;
@@ -2372,21 +2512,41 @@
     const glowMult = accent ? accent.glowMult : 1;
     const xRatio = accent ? accent.xRatio : 0;
     const chorusBoost = !accent && opts.isChorus ? CHORUS_SWELL_BOOST : 1;
+    if (opts.revealMode === "pop" && popEnabled) {
+      return {
+        xTarget: clamp2(xRatio * fontSize * intensity || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
+        yTarget: clamp2(preset.yRestRatio * 1.15 * fontSize * intensity * liftMult || 0, MAX_POP_LIFT_RATIO * fontSize, 0),
+        sTarget: clamp2(1 + (preset.sNormal - 1) * 1.25 * intensity * scaleMult, 1, MAX_POP_SCALE),
+        eTarget: clamp2(1 * glowMult, 0, 1)
+      };
+    }
+    if (opts.revealMode === "bloom") {
+      const pBloom = clamp2(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
+      const bloomEnv = 0.62 + 0.38 * smoothstep2(0, 0.38, pBloom);
+      const liftTarget = popEnabled ? clamp2(preset.yRestRatio * 1.1 * fontSize * intensity * liftMult * bloomEnv || 0, MAX_NORMAL_LIFT_RATIO * fontSize, 0) : 0;
+      const scaleTarget = popEnabled || stretchEnabled ? clamp2(1 + (preset.sPeakMax - 1) * 1.22 * intensity * scaleMult * bloomEnv, 1, MAX_BLOOM_SCALE) : 1;
+      return {
+        xTarget: 0,
+        yTarget: liftTarget,
+        sTarget: scaleTarget,
+        eTarget: clamp2(1 * glowMult, 0, 1)
+      };
+    }
     const p = clamp2(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
     const fastWeight = computeFastWeight(dur);
     const sustainWeight = computeSustainWeight(dur);
-    const rampEnd = 0.45 - 0.2 * fastWeight;
-    const rise = smoothstep2(0, rampEnd, p);
+    const rampEnd = 0.24 - 0.12 * fastWeight;
+    const rise = p > 0 ? Math.max(fastWeight * 0.45, smoothstep2(0, rampEnd, p)) : 0;
     let xTarget = popEnabled ? xRatio * fontSize * intensity * rise : 0;
     const restY = popEnabled ? preset.yRestRatio * fontSize * intensity * liftMult : 0;
     let yTarget = restY * rise || 0;
     const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity * scaleMult : 1;
     let sTarget = 1 + (normalScale - 1) * rise;
-    let eTarget = clamp2((0.35 + 0.65 * rise) * glowMult, 0, 1);
+    let eTarget = clamp2((0.75 + 0.25 * Math.max(rise, fastWeight)) * glowMult, 0, 1);
     if (stretchEnabled && sustainWeight > 0) {
       let heldEnv = 1;
       if (p < 0.35) heldEnv = smoothstep2(0, 0.35, p);
-      else if (p > 0.7) heldEnv = 1 - smoothstep2(0.7, 1, p);
+      else if (p > 0.7) heldEnv = 1 - 0.55 * smoothstep2(0.7, 1, p);
       if (popEnabled) {
         const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity * liftMult;
         yTarget += heldExtraY * heldEnv;
@@ -2396,12 +2556,12 @@
       sTarget = Math.max(sTarget, sustainScale);
       eTarget = clamp2(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
     }
-    if (p > 0.7 && opts.isLineActive) {
-      const tail = smoothstep2(0.7, 1, p);
-      sTarget = sTarget + (1 - sTarget) * tail;
-      xTarget = xTarget * (1 - tail);
-    }
-    return { xTarget: xTarget || 0, yTarget, sTarget, eTarget };
+    return {
+      xTarget: clamp2(xTarget || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
+      yTarget: clamp2(yTarget, MAX_NORMAL_LIFT_RATIO * fontSize, 0),
+      sTarget: clamp2(sTarget, 1, MAX_NORMAL_SCALE),
+      eTarget
+    };
   }
   function computeCharWaveBump(charIdx, numChars, progress, durationMs) {
     if (numChars <= 1) return 0;
@@ -2535,10 +2695,23 @@
         }
       }
       const st = ensureState(sylDom);
-      const preset = resolveSyllablePreset(style, opts.syllableSettleMs, opts.durationMs);
+      const dur = typeof opts.durationMs === "number" && Number.isFinite(opts.durationMs) ? opts.durationMs : 250;
+      const safeSettle = typeof opts.syllableSettleMs === "number" && Number.isFinite(opts.syllableSettleMs) && opts.syllableSettleMs > 0 ? opts.syllableSettleMs : BASELINE_SETTLE_MS;
+      const isPopSinging = state === "singing" && opts.revealMode === "pop";
+      const isBloomSinging = state === "singing" && opts.revealMode === "bloom";
+      const wasBloom = st.lastRevealMode === "bloom" || opts.revealMode === "bloom";
+      const passedSettle = safeSettle * (1 + 0.35 * computeSustainWeight(dur)) * (wasBloom ? BLOOM_SETTLE_MULT : 1);
+      const preset = state === "passed" ? resolveSyllablePreset(style, passedSettle) : isPopSinging ? resolveSyllablePreset(style, BASELINE_SETTLE_MS, opts.durationMs) : resolveSyllablePreset(style, Math.min(safeSettle, BASELINE_SETTLE_MS), opts.durationMs);
       let speedMult = 1;
+      const isFastSweep = state === "singing" && opts.revealMode === "sweep" && dur <= REVEAL_FAST_SWEEP_MAX_MS;
       if (state === "passed") {
-        speedMult = 0.8;
+        speedMult = wasBloom ? 0.78 : 0.8;
+      } else if (isPopSinging) {
+        speedMult = POP_ATTACK_SPEED_MULT;
+      } else if (isBloomSinging) {
+        speedMult = BLOOM_ATTACK_SPEED_MULT;
+      } else if (isFastSweep) {
+        speedMult = 1.25;
       } else if (Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx)) {
         const accent = pickWordAccent(
           /** @type {number} */
@@ -2555,6 +2728,11 @@
         speedMult = accent.speedMult;
       }
       const prevState = st.prevState;
+      if (state === "singing") {
+        st.lastRevealMode = opts.revealMode || st.lastRevealMode;
+      } else if (state === "future") {
+        st.lastRevealMode = void 0;
+      }
       st.k = preset.k * speedMult * speedMult;
       st.c = preset.c * speedMult;
       st.fontSizePx = fontSize;
@@ -2562,7 +2740,23 @@
       st.yTarget = yTarget;
       st.sTarget = sTarget;
       st.eTarget = eTarget;
-      if (preset.onsetImpulseRatio > 0 && prevState !== "singing" && state === "singing" && opts.syllablePopEnabled !== false) {
+      const progress = typeof opts.progress === "number" && Number.isFinite(opts.progress) ? clamp2(opts.progress, 0, 1) : 0;
+      if (isPopSinging && prevState !== "singing" && opts.syllablePopEnabled !== false && intensity > 0) {
+        st.vy -= Math.abs(yTarget) * POP_VEL_NUDGE;
+        st.vs += (sTarget - 1) * POP_VEL_NUDGE;
+        st.ve = Math.max(st.ve, (eTarget - st.e) * POP_ENERGY_VEL_NUDGE);
+      } else if (isBloomSinging && prevState !== "singing" && (opts.syllablePopEnabled !== false || opts.syllableStretchEnabled !== false) && intensity > 0) {
+        st.e = Math.max(st.e, 0.55);
+        st.vy -= Math.abs(yTarget) * BLOOM_VEL_NUDGE;
+        st.vs += (sTarget - 1) * BLOOM_VEL_NUDGE;
+        st.ve = Math.max(st.ve, (eTarget - st.e) * BLOOM_ENERGY_VEL_NUDGE);
+      } else if (state === "singing" && prevState !== "singing" && opts.syllablePopEnabled !== false && intensity > 0 && progress > 0) {
+        const restLift = Math.abs(clamp2(preset.yRestRatio * fontSize * intensity, MAX_NORMAL_LIFT_RATIO * fontSize, 0));
+        const normalBonus = clamp2((preset.sNormal - 1) * intensity, 0, MAX_NORMAL_SCALE - 1);
+        st.vy -= restLift * SWEEP_VEL_NUDGE;
+        st.vs += normalBonus * SWEEP_VEL_NUDGE;
+        st.ve = Math.max(st.ve, (eTarget - st.e) * SWEEP_ENERGY_VEL_NUDGE);
+      } else if (preset.onsetImpulseRatio > 0 && prevState !== "singing" && state === "singing" && opts.syllablePopEnabled !== false) {
         st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
       }
       st.prevState = state;
@@ -2609,7 +2803,9 @@
           const as = -k * (st.s - st.sTarget) - c * st.vs;
           st.vs += as * h;
           st.s += st.vs * h;
-          const ae = -k * (st.e - st.eTarget) - c * st.ve;
+          const ke = st.eTarget > st.e ? k * 3 : k;
+          const ce = st.eTarget > st.e ? c * Math.SQRT2 * 1.22474487139 : c;
+          const ae = -ke * (st.e - st.eTarget) - ce * st.ve;
           st.ve += ae * h;
           st.e += st.ve * h;
         }
@@ -3302,6 +3498,12 @@
       resolveSyllablePreset,
       computeSyllableTarget,
       LINE_CASCADE_PRESETS,
+      WORD_REVEAL_MODES,
+      pickWordRevealMode,
+      computeWordPopOpacity,
+      computeWordBloomOpacity,
+      computeLetterRevealProgress,
+      computeLetterRevealLift,
       MOTION_VARIANTS,
       QUIET_FALLBACKS,
       variantPoolFor,
@@ -3436,6 +3638,11 @@
   var computeCharHoldTransformFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeCharHoldTransform === "function" ? window.__paprikaModules.computeCharHoldTransform : null;
   var pickHoldEffectFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.pickHoldEffect === "function" ? window.__paprikaModules.pickHoldEffect : null;
   var computeSustainWeightFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeSustainWeight === "function" ? window.__paprikaModules.computeSustainWeight : null;
+  var pickWordRevealModeFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.pickWordRevealMode === "function" ? window.__paprikaModules.pickWordRevealMode : null;
+  var computeWordPopOpacityFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeWordPopOpacity === "function" ? window.__paprikaModules.computeWordPopOpacity : null;
+  var computeWordBloomOpacityFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeWordBloomOpacity === "function" ? window.__paprikaModules.computeWordBloomOpacity : null;
+  var computeLetterRevealProgressFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeLetterRevealProgress === "function" ? window.__paprikaModules.computeLetterRevealProgress : null;
+  var computeLetterRevealLiftFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.computeLetterRevealLift === "function" ? window.__paprikaModules.computeLetterRevealLift : null;
   var applyLegacySyllableMotionFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.applyLegacySyllableMotion === "function" ? window.__paprikaModules.applyLegacySyllableMotion : null;
   var clearLegacySyllableTransformsFn = typeof window !== "undefined" && window.__paprikaModules && typeof window.__paprikaModules.clearLegacySyllableTransforms === "function" ? window.__paprikaModules.clearLegacySyllableTransforms : null;
   var activeLineIdx = -1;
@@ -5030,12 +5237,15 @@
   }
   var reducedMotion = false;
   function clearCharWaveTransforms(sDom) {
-    if (!sDom || !sDom._hasCharWave) return;
-    sDom._hasCharWave = false;
-    for (let c = 0; c < (sDom.numChars || 0); c++) {
-      if (sDom.baseChars && sDom.baseChars[c]) sDom.baseChars[c].style.transform = "";
-      if (sDom.highlightChars && sDom.highlightChars[c]) sDom.highlightChars[c].style.transform = "";
+    if (!sDom) return;
+    if (sDom._hasCharWave) {
+      sDom._hasCharWave = false;
+      for (let c = 0; c < (sDom.numChars || 0); c++) {
+        if (sDom.baseChars && sDom.baseChars[c]) sDom.baseChars[c].style.transform = "";
+        if (sDom.highlightChars && sDom.highlightChars[c]) sDom.highlightChars[c].style.transform = "";
+      }
     }
+    clearRevealInlineStyles(sDom);
   }
   function clearSwayTransforms() {
     if (lyricSpringEngine) lyricSpringEngine.clearAll();
@@ -8355,7 +8565,7 @@
       }
     } else {
       badge.textContent = "Not configured";
-      status.textContent = "Using LRCLIB line fallback";
+      status.textContent = "Using keyless lyric providers";
       if (!input.dataset.editing) {
         input.value = "";
       }
@@ -8950,6 +9160,10 @@
     const mainAnimSelect = document.getElementById("cust-main-anim-style");
     if (mainAnimSelect) {
       mainAnimSelect.value = cust.get("lyrics.main_animation_style") || "apple_flow";
+    }
+    const revealSelect = document.getElementById("cust-highlight-reveal");
+    if (revealSelect) {
+      revealSelect.value = cust.get("lyrics.highlight_reveal") || "dynamic";
     }
     const settleSlider = document.getElementById("slider-cust-syllable-settle");
     const settleBadge = document.getElementById("badge-cust-syllable-settle");
@@ -12196,6 +12410,48 @@
       fills[idx] = f;
     }
   }
+  function setWordPopOpacity(sylDom, opacity) {
+    const he = sylDom && sylDom.highlightEl;
+    if (!he || !he.style) return;
+    const o = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 0));
+    const prev = sylDom.lastPopOpacity;
+    if (prev === void 0 || (o === 0 || o === 1) && prev !== o || Math.abs(o - prev) >= 0.02) {
+      he.style.opacity = o.toFixed(2);
+      sylDom.lastPopOpacity = o;
+    }
+  }
+  function setCharRevealOpacity(sylDom, idx, opacity) {
+    const hc = sylDom && sylDom.highlightChars && sylDom.highlightChars[idx];
+    if (!hc || !hc.style) return;
+    const o = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 0));
+    const ops = sylDom.charRevealOpacities || (sylDom.charRevealOpacities = []);
+    const prev = ops[idx];
+    if (prev === void 0 || (o === 0 || o === 1) && prev !== o || Math.abs(o - prev) >= 0.02) {
+      hc.style.opacity = o.toFixed(2);
+      ops[idx] = o;
+      sylDom._hasCharRevealOpacity = true;
+    }
+  }
+  function clearRevealInlineStyles(sylDom) {
+    if (!sylDom) return;
+    if (sylDom.lastPopOpacity !== void 0) {
+      sylDom.lastPopOpacity = void 0;
+      if (sylDom.highlightEl && sylDom.highlightEl.style) {
+        sylDom.highlightEl.style.opacity = "";
+      }
+    }
+    if (sylDom._hasCharRevealOpacity) {
+      sylDom._hasCharRevealOpacity = false;
+      const ops = sylDom.charRevealOpacities;
+      if (ops) ops.length = 0;
+      const hChars = sylDom.highlightChars;
+      if (hChars) {
+        for (let c = 0; c < hChars.length; c++) {
+          if (hChars[c] && hChars[c].style) hChars[c].style.opacity = "";
+        }
+      }
+    }
+  }
   function buildLineMotion(lDom) {
     if (!lDom || !lDom.words) {
       if (lDom) lDom.motion = null;
@@ -12319,11 +12575,32 @@
   function hydrateLine(lDom) {
     if (!lDom || lDom.hydrated) return;
     lDom.hydrated = true;
+    const durs = [];
+    let prevSyl = null;
     for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
       const wDom = lDom.words[wIdx];
       for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
-        hydrateSyllable(wDom.syllables[sIdx]);
+        const sDom = wDom.syllables[sIdx];
+        hydrateSyllable(sDom);
+        sDom.prevSyl = prevSyl;
+        const rawText = (sDom.text || sDom.element && sDom.element.textContent || "").trim();
+        sDom.isPhraseEnd = /[.,?!;:—…]$/.test(rawText);
+        prevSyl = sDom;
+        if (Number.isFinite(sDom.durationMs) && sDom.durationMs > 0) {
+          durs.push(sDom.durationMs);
+        }
       }
+    }
+    if (prevSyl) {
+      prevSyl.isPhraseEnd = true;
+    }
+    lDom.lineSylCount = durs.length;
+    if (durs.length > 0) {
+      durs.sort((a, b) => a - b);
+      const mid = durs.length >> 1;
+      lDom.lineMedianDurMs = (durs.length & 1) === 1 ? durs[mid] : (durs[mid - 1] + durs[mid]) / 2;
+    } else {
+      lDom.lineMedianDurMs = 0;
     }
     buildLineMotion(lDom);
   }
@@ -12453,6 +12730,7 @@
   function getSyllableSpringOpts(sylDom, progress, lDom, isLineActive = false) {
     const cust = typeof window !== "undefined" && window.customization && typeof window.customization.get === "function" ? window.customization : null;
     const mainAnimationStyle = cust ? cust.get("lyrics.main_animation_style") || "apple_flow" : "apple_flow";
+    const highlightReveal = cust ? cust.get("lyrics.highlight_reveal") || "dynamic" : "dynamic";
     const rawIntensity = cust ? cust.get("lyrics.word_motion_intensity") : 1;
     const wordMotionIntensity = rawIntensity !== void 0 && rawIntensity !== null ? Number(rawIntensity) : 1;
     const rawSettle = cust ? cust.get("lyrics.syllable_settle_ms") : 520;
@@ -12473,6 +12751,7 @@
       isAdlib: Boolean(lDom && lDom.isAdlib),
       isLineActive: Boolean(isLineActive),
       mainAnimationStyle,
+      highlightReveal,
       wordMotionIntensity,
       syllableSettleMs,
       syllablePopEnabled,
@@ -12487,13 +12766,92 @@
       sylDom.element.classList.toggle("has-letters", Boolean(sylDom.hasLetters));
       sylDom.state = state;
     }
-    if (fillPct !== null) {
+    const springOpts = getSyllableSpringOpts(sylDom, progress, lDom, isLineActive);
+    const revealMode = pickWordRevealModeFn ? pickWordRevealModeFn({
+      durationMs: sylDom.durationMs,
+      numChars: sylDom.numChars,
+      highlightReveal: springOpts.highlightReveal,
+      mainAnimationStyle: springOpts.mainAnimationStyle,
+      reducedMotion,
+      hasLetters: Boolean(sylDom.hasLetters),
+      isLineSync: lineSyncActive,
+      isPhraseEnd: Boolean(sylDom.isPhraseEnd),
+      lineIdx: springOpts.lineIdx,
+      wordIdx: springOpts.wordIdx,
+      prevDurationMs: sylDom.prevSyl ? sylDom.prevSyl.durationMs : void 0,
+      lineMedianDurMs: lDom ? lDom.lineMedianDurMs : void 0,
+      lineSylCount: lDom ? lDom.lineSylCount : void 0,
+      prevRevealMode: sylDom.prevSyl ? sylDom.prevSyl.revealMode : void 0
+    }) : "sweep";
+    springOpts.revealMode = revealMode;
+    if (sylDom.revealMode !== revealMode) {
+      if (sylDom.revealMode === "letter-rise" && sylDom._hasCharWave) {
+        clearCharWaveTransforms(sylDom);
+      } else {
+        clearRevealInlineStyles(sylDom);
+      }
+      sylDom.element.setAttribute("data-reveal", revealMode);
+      sylDom.revealMode = revealMode;
+    }
+    if (revealMode === "sweep" && fillPct !== null) {
       const fill = Math.max(0, Math.min(1, fillPct / 100));
       const prevFill = sylDom.fill;
       if (prevFill === void 0 || (fill === 0 || fill === 1) && prevFill !== fill || Math.abs(fill - prevFill) >= 5e-3) {
         const fillStr = fill.toFixed(4);
         sylDom.highlightEl.style.setProperty("--fill", fillStr);
         sylDom.fill = fill;
+      }
+    } else if (revealMode === "pop") {
+      if (state === "singing") {
+        const p = progress !== null ? progress : springOpts.progress;
+        const popOp = computeWordPopOpacityFn ? computeWordPopOpacityFn(p) : 1;
+        setWordPopOpacity(sylDom, popOp);
+      } else if (sylDom.lastPopOpacity !== void 0) {
+        sylDom.lastPopOpacity = void 0;
+        if (sylDom.highlightEl && sylDom.highlightEl.style) {
+          sylDom.highlightEl.style.opacity = "";
+        }
+      }
+    } else if (revealMode === "bloom") {
+      if (state === "singing") {
+        const p = progress !== null ? progress : springOpts.progress;
+        const bloomOp = computeWordBloomOpacityFn ? computeWordBloomOpacityFn(p) : 1;
+        setWordPopOpacity(sylDom, bloomOp);
+      } else if (sylDom.lastPopOpacity !== void 0) {
+        sylDom.lastPopOpacity = void 0;
+        if (sylDom.highlightEl && sylDom.highlightEl.style) {
+          sylDom.highlightEl.style.opacity = "";
+        }
+      }
+    } else if (revealMode === "letter-rise") {
+      if (state === "singing") {
+        const p = progress !== null ? progress : springOpts.progress;
+        const intensity = Math.max(0, Math.min(2, springOpts.wordMotionIntensity));
+        sylDom._hasCharWave = true;
+        for (let c = 0; c < sylDom.numChars; c++) {
+          const lp = computeLetterRevealProgressFn ? computeLetterRevealProgressFn(c, sylDom.numChars, p) : p;
+          setCharRevealOpacity(sylDom, c, lp);
+          if (computeLetterRevealLiftFn && intensity > 0 && springOpts.syllableStretchEnabled !== false) {
+            const { y, s } = computeLetterRevealLiftFn(
+              c,
+              sylDom.numChars,
+              p,
+              springOpts.fontSizePx,
+              intensity,
+              springOpts.mainAnimationStyle,
+              springOpts.lineIdx ?? 0,
+              springOpts.wordIdx ?? 0
+            );
+            const tf = Math.abs(y) > 0.05 || Math.abs(s - 1) > 5e-4 ? `translate3d(0, ${y.toFixed(2)}px, 0) scale(${s.toFixed(4)})` : "";
+            if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = tf;
+            if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = tf;
+          } else if (sylDom._hasCharWave) {
+            if (sylDom.baseChars && sylDom.baseChars[c]) sylDom.baseChars[c].style.transform = "";
+            if (sylDom.highlightChars && sylDom.highlightChars[c]) sylDom.highlightChars[c].style.transform = "";
+          }
+        }
+      } else if (sylDom._hasCharRevealOpacity || sylDom._hasCharWave) {
+        clearCharWaveTransforms(sylDom);
       }
     }
     if (state === "singing" && sylDom.durationMs >= 400 && !sylDom._rippleEmitted && typeof window !== "undefined" && window.customizationModules && window.customizationModules.visuals && window.customizationModules.visuals.options.particleType === "ripples" && typeof window.customizationModules.visuals.emitSustainedNoteRipple === "function") {
@@ -12524,10 +12882,9 @@
         }
       }
     }
-    const springOpts = getSyllableSpringOpts(sylDom, progress, lDom, isLineActive);
     if (springOpts.mainAnimationStyle === "classic_vibrato" && !reducedMotion && applyLegacySyllableMotionFn) {
       if (lyricSpringEngine) lyricSpringEngine.clearOne(sylDom);
-      if (sylDom._hasCharWave) clearCharWaveTransforms(sylDom);
+      if (sylDom._hasCharWave || sylDom._hasCharRevealOpacity) clearCharWaveTransforms(sylDom);
       applyLegacySyllableMotionFn(sylDom, state, {
         progress: progress !== null ? progress : springOpts.progress,
         ms,
@@ -12543,6 +12900,7 @@
     if (lyricSpringEngine) {
       lyricSpringEngine.setTarget(sylDom, state, springOpts);
     }
+    if (revealMode === "letter-rise" || revealMode === "bloom") return;
     const sustainWeight = computeSustainWeightFn ? computeSustainWeightFn(sylDom.durationMs) : sylDom.durationMs >= 650 ? 1 : 0;
     if (state === "singing" && !reducedMotion && computeCharHoldTransformFn && sustainWeight > 0.05 && sylDom.numChars > 1 && springOpts.mainAnimationStyle !== "minimal_fade" && springOpts.mainAnimationStyle !== "classic_vibrato" && springOpts.wordMotionIntensity > 0) {
       sylDom._hasCharWave = true;
@@ -12758,6 +13116,7 @@
   }
   function resetLineToFuture(lDom) {
     if (!lDom) return;
+    if (lDom.element && lDom.element.classList) lDom.element.classList.remove("is-settling");
     if (lDom.isFuture && !lDom.isPassed) return;
     lDom.isPassed = false;
     lDom.isFuture = true;
@@ -12816,7 +13175,8 @@
       activeScale = Number(window.customization.get("lyrics.active_scale") || 1.08);
       activeOffsetX = Number(window.customization.get("lyrics.active_offset_x") || 2);
     } else if (typeof document !== "undefined") {
-      const scaleCss = getComputedStyle(document.documentElement).getPropertyValue("--cust-lyric-active-scale");
+      const rootStyle = getComputedStyle(document.documentElement);
+      const scaleCss = rootStyle.getPropertyValue("--cust-lyrics-active-scale") || rootStyle.getPropertyValue("--cust-lyric-active-scale");
       if (scaleCss) {
         const parsedScale = parseFloat(scaleCss);
         if (parsedScale > 0) activeScale = parsedScale;
@@ -13518,6 +13878,7 @@
     }
     for (let lIdx = 0; lIdx < renderStart; lIdx++) {
       const lDom = lyricDom[lIdx];
+      if (lDom && lDom.element && lDom.element.classList) lDom.element.classList.remove("is-settling");
       if (!lDom.isPassed) {
         lDom.isFuture = false;
         for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
@@ -13535,6 +13896,7 @@
       if (!lDom) continue;
       const isLineActive = currentActiveIndices.includes(lIdx);
       if (isLineActive) {
+        if (lDom.element && lDom.element.classList) lDom.element.classList.remove("is-settling");
         lDom.isPassed = false;
         lDom.isFuture = false;
         const p = lDom.motion ? lineDistanceAt(lDom.motion, ms) : null;
@@ -13563,6 +13925,10 @@
           }
         }
       } else if (ms >= line.endTimeMs) {
+        const keepSettling = activeLineIdx >= 0 && lIdx === activeLineIdx - 1;
+        if (lDom.element && lDom.element.classList) {
+          lDom.element.classList.toggle("is-settling", keepSettling);
+        }
         if (!lDom.isPassed) {
           lDom.isFuture = false;
           for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {

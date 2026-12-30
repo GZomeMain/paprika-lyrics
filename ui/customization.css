@@ -96,7 +96,7 @@
 #lyrics-container .line,
 .line {
   box-sizing: border-box;
-  max-width: 100%;
+  max-width: calc((100% - max(4px, 2 * var(--cust-lyrics-active-offset-x, 2px))) / (max(1, var(--cust-lyrics-active-scale, 1.05)) * 1.055));
   word-break: normal;
   overflow-wrap: break-word;
   font-family: var(--cust-lyrics-font-family, var(--lyric-font-family));
@@ -129,6 +129,7 @@ body.align-left #lyrics-container .line {
 [data-lyrics-align="center"] #lyrics-container .line,
 body.align-center #lyrics-container .line {
   text-align: center;
+  margin-inline: auto;
   transform-origin: center center;
 }
 
@@ -140,6 +141,7 @@ body.align-center #lyrics-container .line {
 [data-lyrics-align="right"] #lyrics-container .line,
 body.align-right #lyrics-container .line {
   text-align: right;
+  margin-left: auto;
   transform-origin: right center;
 }
 
@@ -247,9 +249,9 @@ body.beat-live .cover-art-wrap {
   translate: var(--cust-lyrics-offset-x, 0px) var(--cust-lyrics-offset-y, 0px);
 }
 
-/* Keep wrapped word-groups within the pre-scale column so active-line scale never clips */
+/* .line already reserves pre-scale headroom; keep wrapped word-groups at 100% so they don't double-shrink */
 #lyrics-container .line .word-group.is-wrapped {
-  max-width: calc(100% / max(1, var(--cust-lyrics-active-scale, 1.08)));
+  max-width: 100%;
 }
 
 /* Show/Hide Album Art */
@@ -1229,7 +1231,7 @@ body.beat-live .cover-art-wrap {
 }
 
 /* Optional Leading-Edge Bloom Pointer (glyph-only, zero ::after orb; symmetrical center 65% anchor) */
-html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable-highlight {
+html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable:not([data-reveal="pop"]):not([data-reveal="bloom"]):not([data-reveal="letter-rise"]) .syllable-highlight {
   --_leb-edge: calc(24px + (100% - 38px) * var(--fill, 0) - 10px);
   -webkit-mask-image: linear-gradient(
     to right,
@@ -1249,7 +1251,7 @@ html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-sty
   );
 }
 
-html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable.singing .syllable-highlight {
+html[data-leading-edge-bloom="true"]:not(.reduce-motion):not([data-main-anim-style="minimal_fade"]) #lyrics-container .line.is-active .syllable.singing:not([data-reveal="bloom"]) .syllable-highlight {
   --_leb-glow: min(1.4, max(0.35, calc(var(--cust-lyric-glow-strength, 0.4) * 2.8)));
   --_leb-e: calc(0.65 + 0.35 * var(--syl-energy, 0));
   text-shadow:

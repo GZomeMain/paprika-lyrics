@@ -20,7 +20,7 @@ export const SYLLABLE_SPRING_PRESETS = {
     yRestRatio: -0.055,
     yHeldRatio: -0.095,
     onsetImpulseRatio: 0,
-    sNormal: 1.018,
+    sNormal: 1.038,
     sPassedActive: 1.012,
     sPeakMax: 1.06,
   },
@@ -30,7 +30,7 @@ export const SYLLABLE_SPRING_PRESETS = {
     yRestRatio: -0.045,
     yHeldRatio: -0.08,
     onsetImpulseRatio: 0,
-    sNormal: 1.014,
+    sNormal: 1.028,
     sPassedActive: 1.012,
     sPeakMax: 1.045,
   },
@@ -40,7 +40,7 @@ export const SYLLABLE_SPRING_PRESETS = {
     yRestRatio: -0.07,
     yHeldRatio: -0.115,
     onsetImpulseRatio: 0.25,
-    sNormal: 1.024,
+    sNormal: 1.042,
     sPassedActive: 1.012,
     sPeakMax: 1.08,
   },
@@ -106,6 +106,264 @@ export const WORD_ACCENTS = {
 };
 
 export const HOLD_EFFECT_IDS = ['wave_glide', 'center_bloom', 'staircase_lift', 'shimmer_swell'];
+
+export const WORD_REVEAL_MODES = ['sweep', 'pop', 'bloom', 'letter-rise'];
+export const REVEAL_POP_MAX_DURATION_MS = 220;
+export const REVEAL_POP_MAX_CHARS = 2;
+export const REVEAL_POP_SUSTAIN_GUARD_MS = 420;
+export const REVEAL_POP_ULTRA_FAST_MS = 160;
+export const REVEAL_POP_OPENER_MAX_MS = 220;
+export const REVEAL_POP_SHORT_WORD_MAX_CHARS = 3;
+export const REVEAL_POP_SHORT_WORD_MAX_DURATION_MS = 260;
+export const REVEAL_POP_HASH_SALT = 7;
+export const REVEAL_POP_HASH_PCT = 28;
+export const REVEAL_FAST_SWEEP_MAX_MS = 260;
+export const REVEAL_BLOOM_MIN_DURATION_MS = 340;
+export const REVEAL_BLOOM_MAX_DURATION_MS = 900;
+export const REVEAL_BLOOM_MIN_CHARS = 3;
+export const REVEAL_BLOOM_OPACITY_END = 0.68;
+export const REVEAL_LETTER_RISE_MIN_DURATION_MS = 900;
+export const REVEAL_LETTER_RISE_MIN_CHARS = 5;
+export const REVEAL_LETTER_RISE_MEDIAN_MULT = 1.45;
+export const REVEAL_LETTER_RISE_SHORT_LINE_MIN_MS = 1400;
+export const REVEAL_LETTER_RISE_STAGGER = 0.62;
+export const REVEAL_LETTER_RISE_WINDOW = 0.32;
+export const REVEAL_LETTER_RISE_HALF_WIDTH = 0.30;
+
+export const POP_ATTACK_SPEED_MULT = 1.45;
+export const POP_VEL_NUDGE = 5.5;
+export const POP_ENERGY_VEL_NUDGE = 4.0;
+export const BLOOM_ATTACK_SPEED_MULT = 1.28;
+export const BLOOM_SETTLE_MULT = 1.10;
+export const BLOOM_VEL_NUDGE = 6.5;
+export const BLOOM_ENERGY_VEL_NUDGE = 8.5;
+export const SWEEP_VEL_NUDGE = 10.0;
+export const SWEEP_ENERGY_VEL_NUDGE = 6.0;
+export const MAX_POP_SCALE = 1.052;
+export const MAX_POP_LIFT_RATIO = -0.070;
+export const MAX_BLOOM_SCALE = 1.072;
+export const MAX_NORMAL_SCALE = 1.055;
+export const MAX_NORMAL_LIFT_RATIO = -0.085;
+export const MAX_X_OFFSET_RATIO = 0.045;
+
+const LETTER_RISE_PRESET_MULT = {
+  silk_glide: 0.78,
+  apple_flow: 1.0,
+  kinetic_bounce: 1.28,
+  minimal_fade: 0.0,
+};
+
+/**
+ * Classifies a syllable into one of 4 reveal modes based on pacing, length,
+ * active style, and user override:
+ * - `'pop'`: short or fast punchy words (crisp whole-word opacity pop)
+ * - `'bloom'`: emphasized medium-to-slow words (after a fast `pop` word, accented, or phrase end)
+ * - `'letter-rise'`: sustained multi-char words (per-letter wave rise & highlight)
+ * - `'sweep'`: medium words, payload letter-timing, minimal_fade, classic_vibrato, line-sync
+ * @param {object} [opts]
+ * @param {number} [opts.durationMs=250]
+ * @param {number} [opts.numChars=0]
+ * @param {string} [opts.highlightReveal='dynamic'] - 'dynamic' | 'sweep' | 'pop'
+ * @param {string} [opts.mainAnimationStyle='apple_flow']
+ * @param {boolean} [opts.reducedMotion=false]
+ * @param {boolean} [opts.hasLetters=false]
+ * @param {boolean} [opts.isLineSync=false]
+ * @param {boolean} [opts.isAccented=false]
+ * @param {boolean} [opts.isPhraseEnd=false]
+ * @param {number} [opts.lineIdx]
+ * @param {number} [opts.wordIdx]
+ * @param {number} [opts.prevDurationMs]
+ * @param {number} [opts.lineMedianDurMs]
+ * @param {number} [opts.lineSylCount]
+ * @param {string} [opts.prevRevealMode]
+ * @returns {'sweep' | 'pop' | 'bloom' | 'letter-rise'}
+ */
+export function pickWordRevealMode(opts = {}) {
+  if (opts.reducedMotion || opts.isLineSync || opts.hasLetters) return 'sweep';
+
+  const override = opts.highlightReveal || 'dynamic';
+  if (override === 'sweep') return 'sweep';
+  if (override === 'pop') return 'pop';
+
+  const style = opts.mainAnimationStyle || 'apple_flow';
+  if (style === 'minimal_fade' || style === 'classic_vibrato') return 'sweep';
+
+  const dur = (typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs))
+    ? opts.durationMs
+    : 250;
+  const numChars = (typeof opts.numChars === 'number' && Number.isFinite(opts.numChars))
+    ? opts.numChars
+    : 0;
+
+  const notBackToBack = opts.prevRevealMode !== 'letter-rise' && opts.prevRevealMode !== 'bloom';
+  const isShortLine = typeof opts.lineSylCount === 'number' && opts.lineSylCount > 0 && opts.lineSylCount <= 2;
+  const minDur = isShortLine
+    ? REVEAL_LETTER_RISE_SHORT_LINE_MIN_MS
+    : (typeof opts.lineMedianDurMs === 'number' && Number.isFinite(opts.lineMedianDurMs) && opts.lineMedianDurMs > 0
+        ? Math.max(REVEAL_LETTER_RISE_MIN_DURATION_MS, opts.lineMedianDurMs * REVEAL_LETTER_RISE_MEDIAN_MULT)
+        : REVEAL_LETTER_RISE_MIN_DURATION_MS);
+
+  if (notBackToBack && dur >= minDur && numChars >= REVEAL_LETTER_RISE_MIN_CHARS) {
+    return 'letter-rise';
+  }
+  const hasWordPos = Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx);
+  const hashHit = hasWordPos && (hashWordKey(
+    /** @type {number} */ (opts.lineIdx),
+    /** @type {number} */ (opts.wordIdx),
+    REVEAL_POP_HASH_SALT
+  ) % 100 < REVEAL_POP_HASH_PCT);
+  if (
+    (numChars === 1 && dur < REVEAL_POP_SUSTAIN_GUARD_MS) ||
+    (dur <= REVEAL_POP_ULTRA_FAST_MS && opts.prevRevealMode !== 'pop') ||
+    (opts.wordIdx === 0 && dur <= REVEAL_POP_OPENER_MAX_MS) ||
+    (dur <= REVEAL_POP_SHORT_WORD_MAX_DURATION_MS &&
+      numChars > 0 &&
+      numChars <= REVEAL_POP_SHORT_WORD_MAX_CHARS &&
+      opts.prevRevealMode !== 'pop' &&
+      (Boolean(opts.isAccented) || hashHit))
+  ) {
+    return 'pop';
+  }
+  const bloomAllowed = opts.prevRevealMode !== 'bloom' && opts.prevRevealMode !== 'letter-rise';
+  const isBloomWindow = dur >= REVEAL_BLOOM_MIN_DURATION_MS &&
+    dur <= REVEAL_BLOOM_MAX_DURATION_MS &&
+    numChars >= REVEAL_BLOOM_MIN_CHARS;
+  const prevDur = (typeof opts.prevDurationMs === 'number' && Number.isFinite(opts.prevDurationMs))
+    ? opts.prevDurationMs
+    : null;
+  const isBloomEmphasis = opts.prevRevealMode === 'pop' ||
+    (prevDur !== null && prevDur <= REVEAL_FAST_SWEEP_MAX_MS) ||
+    Boolean(opts.isPhraseEnd) ||
+    Boolean(opts.isAccented);
+  if (bloomAllowed && isBloomWindow && isBloomEmphasis) {
+    return 'bloom';
+  }
+  return 'sweep';
+}
+
+/**
+ * Liquid cubic ease-out opacity curve for whole-word impact pop (`data-reveal="pop"`).
+ * Reaches full opacity at `progress = 0.70` so fast 140-220ms words don't strobe-flash.
+ * @param {number} progress
+ * @returns {number}
+ */
+export function computeWordPopOpacity(progress) {
+  const p = clamp(typeof progress === 'number' && Number.isFinite(progress) ? progress : 0, 0, 1);
+  if (p <= 0) return 0;
+  if (p >= 0.70) return 1;
+  const t = p / 0.70;
+  const inv = 1 - t;
+  return 1 - inv * inv * inv;
+}
+
+/**
+ * Silky Hermite smoothstep opacity curve for whole-word emphasis bloom (`data-reveal="bloom"`).
+ * Gentle onset (zero strobe flash), lush mid-word glow swell, full opacity at `0.80`.
+ * @param {number} progress
+ * @returns {number}
+ */
+export function computeWordBloomOpacity(progress) {
+  const p = clamp(typeof progress === 'number' && Number.isFinite(progress) ? progress : 0, 0, 1);
+  if (p <= 0) return 0;
+  if (p >= REVEAL_BLOOM_OPACITY_END) return 1;
+  return 0.22 + 0.78 * smoothstep(0, REVEAL_BLOOM_OPACITY_END, p);
+}
+
+/**
+ * Per-letter reveal progress (`0 -> 1`) synchronized left-to-right across a sustained word.
+ * Strictly zero at `progress = 0`, strictly monotonic, and settles at `1` by `progress = 0.94`.
+ * @param {number} charIdx
+ * @param {number} numChars
+ * @param {number} progress
+ * @returns {number}
+ */
+export function computeLetterRevealProgress(charIdx, numChars, progress) {
+  if (!Number.isFinite(numChars) || numChars <= 0) return 0;
+  const p = clamp(typeof progress === 'number' && Number.isFinite(progress) ? progress : 0, 0, 1);
+  if (p <= 0) return 0;
+  if (p >= 1) return 1;
+  if (numChars === 1) return smoothstep(0, 0.35, p);
+
+  const u = clamp(charIdx / (numChars - 1), 0, 1);
+  const onset = u * REVEAL_LETTER_RISE_STAGGER;
+  return smoothstep(onset, onset + REVEAL_LETTER_RISE_WINDOW, p);
+}
+
+/**
+ * Fluid raised-cosine traveling wave crest synchronized with `computeLetterRevealProgress`.
+ * Each letter glides up as its opacity crosses onset and rolls cleanly back down behind
+ * the crest (with a `sin(p * PI)^2` boundary envelope and zero tail by `p = 0.94`),
+ * with deterministic per-word and per-letter height/contour variation so hero words
+ * feel organic and vocal rather than rigidly uniform.
+ * @param {number} charIdx
+ * @param {number} numChars
+ * @param {number} progress
+ * @param {number} [fontSizePx=36]
+ * @param {number} [intensity=1.0]
+ * @param {string} [mainAnimationStyle='apple_flow']
+ * @param {number} [lineIdx=0]
+ * @param {number} [wordIdx=0]
+ * @returns {{ y: number, s: number }}
+ */
+export function computeLetterRevealLift(charIdx, numChars, progress, fontSizePx = DEFAULT_FONT_SIZE_PX, intensity = 1.0, mainAnimationStyle = 'apple_flow', lineIdx = 0, wordIdx = 0) {
+  if (!Number.isFinite(numChars) || numChars <= 0) return { y: 0, s: 1.0 };
+  const p = clamp(typeof progress === 'number' && Number.isFinite(progress) ? progress : 0, 0, 1);
+  if (p <= 0 || p >= 0.94) return { y: 0, s: 1.0 };
+  const safeInt = (typeof intensity === 'number' && Number.isFinite(intensity))
+    ? clamp(intensity, 0, 2.0)
+    : 1.0;
+  if (safeInt <= 0) return { y: 0, s: 1.0 };
+
+  const styleMult = Object.prototype.hasOwnProperty.call(LETTER_RISE_PRESET_MULT, mainAnimationStyle)
+    ? LETTER_RISE_PRESET_MULT[mainAnimationStyle]
+    : 1.0;
+  if (styleMult <= 0) return { y: 0, s: 1.0 };
+
+  const u = numChars === 1 ? 0.5 : clamp(charIdx / (numChars - 1), 0, 1);
+
+  // Deterministic per-word contour (0: arch, 1: crescendo, 2: front-peak, 3: even)
+  const wordHash = hashWordKey(lineIdx, wordIdx, 31);
+  const contour = wordHash & 3;
+  let contourMult = 1.0;
+  if (contour === 0) {
+    // Gentle center arch so middle letters soar slightly higher.
+    const t = 2 * u - 1;
+    contourMult = 0.82 + 0.36 * (1 - t * t);
+  } else if (contour === 1) {
+    // Rising vocal crescendo gently pulled slightly closer to center.
+    contourMult = 0.84 + 0.24 * u + 0.10 * Math.sin(u * Math.PI);
+  } else if (contour === 2) {
+    // Soft onset peak tapering gently across the word.
+    contourMult = 1.14 - 0.32 * u;
+  } else {
+    // Slight breathing swell across the word.
+    contourMult = 0.90 + 0.22 * Math.sin(u * Math.PI);
+  }
+
+  // Deterministic per-word width variation (0.26..0.34)
+  const halfWidth = 0.26 + ((wordHash >>> 4) % 9) * 0.01;
+  // Deterministic per-letter organic height (0.76..1.20) and subtle phase nudge (-0.03..+0.03)
+  const charHash = hashWordKey(lineIdx, wordIdx, 73 + (charIdx | 0));
+  const charAmp = 0.76 + (charHash % 45) / 100;
+  const phaseJitter = (((charHash >>> 8) % 7) - 3) * 0.01;
+
+  const crest = clamp(u * REVEAL_LETTER_RISE_STAGGER + REVEAL_LETTER_RISE_WINDOW * 0.45 + phaseJitter, 0.06, 0.88);
+  const dist = Math.abs(p - crest);
+  if (dist >= halfWidth) return { y: 0, s: 1.0 };
+
+  const bell = 0.5 * (1 + Math.cos(Math.PI * dist / halfWidth));
+  const sinP = Math.sin(p * Math.PI);
+  const env = sinP * sinP;
+  const tail = 1 - smoothstep(0.84, 0.94, p);
+  const w = bell * env * tail * safeInt * styleMult * contourMult * charAmp;
+  if (w <= 0) return { y: 0, s: 1.0 };
+
+  const fontSize = safeFontSize(fontSizePx);
+  return {
+    y: (-0.075 * fontSize * w) || 0,
+    s: 1.0 + 0.042 * w,
+  };
+}
 
 /**
  * Deterministic unsigned 32-bit hash for a `(lineIdx, wordIdx)` pair.
@@ -279,7 +537,7 @@ export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_
   const safeSettle = (typeof settleMs === 'number' && Number.isFinite(settleMs) && settleMs > 0)
     ? settleMs
     : BASELINE_SETTLE_MS;
-  const baseF = clamp(BASELINE_SETTLE_MS / safeSettle, 0.55, 1.8);
+  const baseF = clamp(BASELINE_SETTLE_MS / safeSettle, 0.25, 3.5);
   const fastWeight = (typeof durationMs === 'number' && Number.isFinite(durationMs))
     ? computeFastWeight(durationMs)
     : 0;
@@ -319,6 +577,7 @@ export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_
  * @param {number} [opts.syllableSettleMs=520]
  * @param {boolean} [opts.syllablePopEnabled=true] - gates elevation & normal scale
  * @param {boolean} [opts.syllableStretchEnabled=true] - gates sustained-note swell (>=550ms)
+ * @param {string} [opts.revealMode] - 'sweep' | 'pop' | 'bloom' | 'letter-rise'
  * @param {boolean} [opts.reducedMotion=false]
  * @returns {{ xTarget: number, yTarget: number, sTarget: number, eTarget: number }}
  */
@@ -372,12 +631,40 @@ export function computeSyllableTarget(state, opts = {}) {
   const xRatio = accent ? accent.xRatio : 0;
   const chorusBoost = (!accent && opts.isChorus) ? CHORUS_SWELL_BOOST : 1.0;
 
+  // state === 'singing': preset-aware liquid punch for `pop` words with collision-free caps.
+  if (opts.revealMode === 'pop' && popEnabled) {
+    return {
+      xTarget: clamp((xRatio * fontSize * intensity) || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
+      yTarget: clamp((preset.yRestRatio * 1.15 * fontSize * intensity * liftMult) || 0, MAX_POP_LIFT_RATIO * fontSize, 0),
+      sTarget: clamp(1.0 + (preset.sNormal - 1.0) * 1.25 * intensity * scaleMult, 1.0, MAX_POP_SCALE),
+      eTarget: clamp(1.0 * glowMult, 0, 1),
+    };
+  }
+
+  // state === 'singing': lush whole-word magnify & diffuse glow swell for `bloom` words.
+  if (opts.revealMode === 'bloom') {
+    const pBloom = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
+    const bloomEnv = 0.62 + 0.38 * smoothstep(0, 0.38, pBloom);
+    const liftTarget = popEnabled
+      ? clamp((preset.yRestRatio * 1.10 * fontSize * intensity * liftMult * bloomEnv) || 0, MAX_NORMAL_LIFT_RATIO * fontSize, 0)
+      : 0;
+    const scaleTarget = (popEnabled || stretchEnabled)
+      ? clamp(1.0 + (preset.sPeakMax - 1.0) * 1.22 * intensity * scaleMult * bloomEnv, 1.0, MAX_BLOOM_SCALE)
+      : 1.0;
+    return {
+      xTarget: 0,
+      yTarget: liftTarget,
+      sTarget: scaleTarget,
+      eTarget: clamp(1.0 * glowMult, 0, 1),
+    };
+  }
+
   // state === 'singing': continuous duration-blended onset & held-note wave.
   const p = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
   const fastWeight = computeFastWeight(dur);
   const sustainWeight = computeSustainWeight(dur);
-  const rampEnd = 0.45 - 0.20 * fastWeight;
-  const rise = smoothstep(0, rampEnd, p);
+  const rampEnd = 0.24 - 0.12 * fastWeight;
+  const rise = p > 0 ? Math.max(fastWeight * 0.45, smoothstep(0, rampEnd, p)) : 0;
 
   let xTarget = popEnabled ? (xRatio * fontSize * intensity * rise) : 0;
   const restY = popEnabled ? (preset.yRestRatio * fontSize * intensity * liftMult) : 0;
@@ -386,12 +673,12 @@ export function computeSyllableTarget(state, opts = {}) {
   const normalScale = popEnabled ? (1.0 + (preset.sNormal - 1.0) * intensity * scaleMult) : 1.0;
   let sTarget = 1.0 + (normalScale - 1.0) * rise;
 
-  let eTarget = clamp((0.35 + 0.65 * rise) * glowMult, 0, 1);
+  let eTarget = clamp((0.75 + 0.25 * Math.max(rise, fastWeight)) * glowMult, 0, 1);
 
   if (stretchEnabled && sustainWeight > 0) {
     let heldEnv = 1.0;
     if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
-    else if (p > 0.70) heldEnv = 1.0 - smoothstep(0.70, 1.0, p);
+    else if (p > 0.70) heldEnv = 1.0 - 0.55 * smoothstep(0.70, 1.0, p);
 
     if (popEnabled) {
       const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity * liftMult;
@@ -405,15 +692,12 @@ export function computeSyllableTarget(state, opts = {}) {
     eTarget = clamp(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
   }
 
-  // Smoothly blend held/normal targets into baseline x = 0, s = 1.0 over the final 30%
-  // so the transition into `passed` (xTarget = 0, yTarget = 0, sTarget = 1.0) is seamless.
-  if (p > 0.70 && opts.isLineActive) {
-    const tail = smoothstep(0.70, 1.0, p);
-    sTarget = sTarget + (1.0 - sTarget) * tail;
-    xTarget = xTarget * (1.0 - tail);
-  }
-
-  return { xTarget: xTarget || 0, yTarget, sTarget, eTarget };
+  return {
+    xTarget: clamp(xTarget || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
+    yTarget: clamp(yTarget, MAX_NORMAL_LIFT_RATIO * fontSize, 0),
+    sTarget: clamp(sTarget, 1.0, MAX_NORMAL_SCALE),
+    eTarget,
+  };
 }
 
 /**
@@ -618,10 +902,31 @@ export function createLyricSpringEngine() {
     }
 
     const st = ensureState(sylDom);
-    const preset = resolveSyllablePreset(style, opts.syllableSettleMs, opts.durationMs);
+    const dur = (typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs))
+      ? opts.durationMs
+      : 250;
+    const safeSettle = (typeof opts.syllableSettleMs === 'number' && Number.isFinite(opts.syllableSettleMs) && opts.syllableSettleMs > 0)
+      ? opts.syllableSettleMs
+      : BASELINE_SETTLE_MS;
+    const isPopSinging = state === 'singing' && opts.revealMode === 'pop';
+    const isBloomSinging = state === 'singing' && opts.revealMode === 'bloom';
+    const wasBloom = st.lastRevealMode === 'bloom' || opts.revealMode === 'bloom';
+    const passedSettle = safeSettle * (1 + 0.35 * computeSustainWeight(dur)) * (wasBloom ? BLOOM_SETTLE_MULT : 1.0);
+    const preset = state === 'passed'
+      ? resolveSyllablePreset(style, passedSettle)
+      : (isPopSinging
+          ? resolveSyllablePreset(style, BASELINE_SETTLE_MS, opts.durationMs)
+          : resolveSyllablePreset(style, Math.min(safeSettle, BASELINE_SETTLE_MS), opts.durationMs));
     let speedMult = 1.0;
+    const isFastSweep = state === 'singing' && opts.revealMode === 'sweep' && dur <= REVEAL_FAST_SWEEP_MAX_MS;
     if (state === 'passed') {
-      speedMult = 0.80;
+      speedMult = wasBloom ? 0.78 : 0.80;
+    } else if (isPopSinging) {
+      speedMult = POP_ATTACK_SPEED_MULT;
+    } else if (isBloomSinging) {
+      speedMult = BLOOM_ATTACK_SPEED_MULT;
+    } else if (isFastSweep) {
+      speedMult = 1.25;
     } else if (Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx)) {
       const accent = pickWordAccent(/** @type {number} */ (opts.lineIdx), /** @type {number} */ (opts.wordIdx), {
         isChorus: Boolean(opts.isChorus),
@@ -632,6 +937,11 @@ export function createLyricSpringEngine() {
       speedMult = accent.speedMult;
     }
     const prevState = st.prevState;
+    if (state === 'singing') {
+      st.lastRevealMode = opts.revealMode || st.lastRevealMode;
+    } else if (state === 'future') {
+      st.lastRevealMode = undefined;
+    }
     st.k = preset.k * speedMult * speedMult;
     st.c = preset.c * speedMult;
     st.fontSizePx = fontSize;
@@ -640,8 +950,25 @@ export function createLyricSpringEngine() {
     st.sTarget = sTarget;
     st.eTarget = eTarget;
 
-    // Onset velocity kick is 0 for apple_flow & silk_glide; tiny nudge only for kinetic_bounce.
-    if (preset.onsetImpulseRatio > 0 && prevState !== 'singing' && state === 'singing' && opts.syllablePopEnabled !== false) {
+    // Gentle critically-damped velocity nudge for `pop`, `bloom`, and `sweep`/`letter-rise` words (zero overshoot).
+    const progress = typeof opts.progress === 'number' && Number.isFinite(opts.progress) ? clamp(opts.progress, 0, 1) : 0;
+    if (isPopSinging && prevState !== 'singing' && opts.syllablePopEnabled !== false && intensity > 0) {
+      st.vy -= Math.abs(yTarget) * POP_VEL_NUDGE;
+      st.vs += (sTarget - 1.0) * POP_VEL_NUDGE;
+      st.ve = Math.max(st.ve, (eTarget - st.e) * POP_ENERGY_VEL_NUDGE);
+    } else if (isBloomSinging && prevState !== 'singing' && (opts.syllablePopEnabled !== false || opts.syllableStretchEnabled !== false) && intensity > 0) {
+      st.e = Math.max(st.e, 0.55);
+      st.vy -= Math.abs(yTarget) * BLOOM_VEL_NUDGE;
+      st.vs += (sTarget - 1.0) * BLOOM_VEL_NUDGE;
+      st.ve = Math.max(st.ve, (eTarget - st.e) * BLOOM_ENERGY_VEL_NUDGE);
+    } else if (state === 'singing' && prevState !== 'singing' && opts.syllablePopEnabled !== false && intensity > 0 && progress > 0) {
+      const restLift = Math.abs(clamp(preset.yRestRatio * fontSize * intensity, MAX_NORMAL_LIFT_RATIO * fontSize, 0));
+      const normalBonus = clamp((preset.sNormal - 1.0) * intensity, 0, MAX_NORMAL_SCALE - 1.0);
+      st.vy -= restLift * SWEEP_VEL_NUDGE;
+      st.vs += normalBonus * SWEEP_VEL_NUDGE;
+      st.ve = Math.max(st.ve, (eTarget - st.e) * SWEEP_ENERGY_VEL_NUDGE);
+    } else if (preset.onsetImpulseRatio > 0 && prevState !== 'singing' && state === 'singing' && opts.syllablePopEnabled !== false) {
+      // Onset velocity kick is 0 for apple_flow & silk_glide; tiny nudge only for kinetic_bounce.
       st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
     }
     st.prevState = state;
@@ -702,7 +1029,9 @@ export function createLyricSpringEngine() {
         st.vs += as * h;
         st.s += st.vs * h;
 
-        const ae = -k * (st.e - st.eTarget) - c * st.ve;
+        const ke = st.eTarget > st.e ? k * 3.0 : k;
+        const ce = st.eTarget > st.e ? c * Math.SQRT2 * 1.22474487139 : c; // sqrt(3) preserves exact zeta
+        const ae = -ke * (st.e - st.eTarget) - ce * st.ve;
         st.ve += ae * h;
         st.e += st.ve * h;
       }

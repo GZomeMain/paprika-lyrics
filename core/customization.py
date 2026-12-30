@@ -1002,6 +1002,16 @@ class CustomizationRegistry:
             ),
             OptionSpec(
                 domain="lyrics",
+                name="highlight_reveal",
+                type=OptionType.ENUM,
+                default="dynamic",
+                enum_values=["dynamic", "sweep", "pop"],
+                description="Word highlight reveal mode: dynamic pacing (pop/sweep/letter-rise), classic sweep, or whole-word pop",
+                css_var="--cust-lyrics-highlight-reveal",
+                tags=["typography", "animation", "motion"],
+            ),
+            OptionSpec(
+                domain="lyrics",
                 name="syllable_settle_ms",
                 type=OptionType.INT,
                 default=520,

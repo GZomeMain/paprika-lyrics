@@ -877,7 +877,7 @@
               <div class="spicy-key-card" id="spicy-key-card">
                 <div class="spicy-key-head">
                   <div class="spicy-badge" id="spicy-key-badge">Not configured</div>
-                  <div class="spicy-key-status" id="spicy-key-status">Using LRCLIB line fallback</div>
+                  <div class="spicy-key-status" id="spicy-key-status">Using keyless lyric providers</div>
                 </div>
                 <div class="spicy-input-wrap">
                   <input type="password" id="spicy-key-input" class="spicy-input"
@@ -1461,6 +1461,16 @@
                 </select>
               </div>
 
+              <!-- Highlight Reveal Mode Selector -->
+              <div class="qp-row qp-static">
+                <span class="qp-label">Highlight Reveal</span>
+                <select class="cust-select cust-select-sm" id="cust-highlight-reveal" onchange="onCustomizationSelectChange('lyrics.highlight_reveal', this.value)" aria-label="Highlight Reveal Mode">
+                  <option value="dynamic">Dynamic (Default)</option>
+                  <option value="sweep">Classic Sweep</option>
+                  <option value="pop">Whole-Word Pop</option>
+                </select>
+              </div>
+
               <!-- Word De-Magnify Settle Duration Slider -->
               <div class="sp-slider-card">
                 <div class="sp-slider-header">
@@ -2021,7 +2031,7 @@
                 <div class="sp-credits-head">
                   <div class="sp-credits-head-meta">
                     <span class="sp-credits-tag">CURRENT TRACK</span>
-                    <span class="sp-credits-badge" id="sp-credits-provider-badge">Spicy Lyrics</span>
+                    <span class="sp-credits-badge" id="sp-credits-provider-badge">Multi-Provider</span>
                   </div>
                 </div>
                 <div class="qp-row qp-static" id="sp-credits-writers-row">
@@ -2038,7 +2048,7 @@
                 </div>
                 <div class="sp-hint sp-credits-empty-hint" id="sp-credits-empty-hint" style="display: none;">No contributor metadata for this track.</div>
                 <div class="sp-credits-footer-links">
-                  <p class="sp-hint">Independent app using <a href="https://developers.spicylyrics.org" class="sp-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics API</a> &amp; LRCLIB.</p>
+                  <p class="sp-hint">Independent app using keyless multi-provider lyrics (BiniLyrics, Better Lyrics, Unison, AMLL, NetEase, LRCLIB) &amp; optional <a href="https://developers.spicylyrics.org" class="sp-link" onclick="openExternalUrl(this.href); return false;">Spicy Lyrics API</a>.</p>
                   <div class="sp-credits-actions">
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://spicylyrics.org');">Spicy Lyrics</button>
                     <button type="button" class="sp-action-btn" onclick="openExternalUrl('https://developers.spicylyrics.org');">API Portal</button>

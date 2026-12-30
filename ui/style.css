@@ -1142,16 +1142,16 @@ body.mini .fx-canvas,
   mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    transparent max(0px, calc(var(--lyrics-fade-top) - 28px)),
-    black var(--lyrics-fade-top),
+    transparent var(--lyrics-fade-top),
+    black calc(var(--lyrics-fade-top) + 36px),
     black calc(100% - 60px),
     transparent 100%
   );
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    transparent max(0px, calc(var(--lyrics-fade-top) - 28px)),
-    black var(--lyrics-fade-top),
+    transparent var(--lyrics-fade-top),
+    black calc(var(--lyrics-fade-top) + 36px),
     black calc(100% - 60px),
     transparent 100%
   );
@@ -1370,6 +1370,10 @@ body.mini .fx-canvas,
 .line {
   position: relative;
   z-index: 5;
+  box-sizing: border-box;
+  /* Reserve horizontal headroom so active-line scale * max syllable scale (1.055)
+     plus activeOffsetX never clips past #lyrics-container's right (or left) edge. */
+  max-width: calc((100% - max(4px, 2 * var(--cust-lyrics-active-offset-x, 2px))) / (max(1, var(--cust-lyrics-active-scale, 1.05)) * 1.055));
   font-family: var(--lyric-font-family, 'Barriecito', cursive, sans-serif);
   font-weight: var(--lyric-font-weight, 400); /* 400 avoids synthetic blurring for Barriecito */
   /* `--line-fit` is the line's own shrink factor (1 unless the line holds a run
@@ -1423,7 +1427,8 @@ body.mini .fx-canvas,
    flat cut across the top ("you"). The active line is already on screen and
    already composited, so opting it out of skipping keeps the optimisation for
    every other line while the glow spreads like the rest of the highlight. */
-#lyrics-container > .line.is-active {
+#lyrics-container > .line.is-active,
+#lyrics-container > .line.is-settling {
   content-visibility: visible;
 }
 
@@ -1465,12 +1470,14 @@ body.static-lyrics .syllable-base {
 body.align-center #lyrics-container .line,
 body.align-center #lyrics-container .line-secondary {
   text-align: center;
+  margin-inline: auto;
   transform-origin: center center;
 }
 
 body.align-right #lyrics-container .line,
 body.align-right #lyrics-container .line-secondary {
   text-align: right;
+  margin-left: auto;
   transform-origin: right center;
 }
 
@@ -1522,6 +1529,7 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
   display: inline-flex;
   white-space: pre;
   position: relative;
+  margin-inline: 0.025em;
 }
 
 .word-group.is-wrapped {
@@ -1555,7 +1563,8 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 /* Only lines near the viewport get a compositor hint. Applying will-change to
    every syllable globally hinted thousands of never-visible nodes on a long
    song — the layer churn the .char-glyph note warns against. */
-.line.is-active .syllable {
+.line.is-active .syllable,
+.line.is-settling .syllable {
   will-change: transform;
 }
 
@@ -1645,8 +1654,39 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 /* Actively singing syllable */
 .syllable.singing .syllable-highlight {
   display: inline-block !important;
-  opacity: 1 !important;
   visibility: visible !important;
+}
+
+.syllable.singing:not([data-reveal="pop"]):not([data-reveal="bloom"]) .syllable-highlight {
+  opacity: 1 !important;
+}
+
+/* =========================================================
+   4-Mode Reveal System: pop | bloom | sweep | letter-rise
+   - `sweep` (default) uses the feathered --fill mask above.
+   - `pop` disables the mask and snaps whole-word opacity (quantized in JS).
+   - `bloom` disables the mask for a slower whole-word fade + wide diffuse aura.
+   - `letter-rise` disables the word mask and reveals each .char-glyph in
+     lockstep with its staggered rise transform (no `will-change` on glyphs).
+   ========================================================= */
+.syllable[data-reveal="pop"] .syllable-highlight,
+.syllable[data-reveal="bloom"] .syllable-highlight,
+.syllable[data-reveal="letter-rise"] .syllable-highlight {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.syllable.singing[data-reveal="pop"] .syllable-highlight,
+.syllable.singing[data-reveal="bloom"] .syllable-highlight {
+  opacity: 0;
+}
+
+.syllable.singing[data-reveal="letter-rise"] .syllable-highlight .char-glyph {
+  opacity: 0;
+}
+
+.syllable.passed[data-reveal="letter-rise"] .syllable-highlight .char-glyph {
+  opacity: 1 !important;
 }
 
 /* =========================================================
@@ -1665,13 +1705,29 @@ body.align-right #lyrics-container .word-group { justify-content: flex-end; }
 /* Continuous bloom across singing & passed syllables on the live line,
    driven smoothly by the spring's --syl-energy (0..1) and --cust-lyric-glow-strength. */
 .line.is-active .syllable.singing .syllable-highlight,
-.line.is-active .syllable.passed .syllable-highlight {
+.line.is-active .syllable.passed .syllable-highlight,
+.line.is-settling .syllable.passed .syllable-highlight {
   --_glow-e: var(--syl-energy, 0);
   --_glow-s: min(1.3, max(0, calc(var(--cust-lyric-glow-strength, 0.4) * 2.5)));
   text-shadow:
     0 0 calc((2px + 4px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.45 + 0.50 * var(--_glow-e))),
     0 0 calc((6px + 10px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.24 + 0.54 * var(--_glow-e))),
     0 0 calc((14px + 18px * var(--_glow-e)) * var(--_glow-s)) rgb(255 255 255 / calc(0.10 + 0.32 * var(--_glow-e)));
+}
+
+/* Wide diffuse cloud halo for `data-reveal="bloom"` (pure text-shadow, zero blur filter).
+   Scoped across singing, passed, and settling so the soft aura decays smoothly with --syl-energy. */
+.line.is-active .syllable.singing[data-reveal="bloom"] .syllable-highlight,
+.line.is-active .syllable.passed[data-reveal="bloom"] .syllable-highlight,
+.line.is-settling .syllable.passed[data-reveal="bloom"] .syllable-highlight {
+  --_glow-e: var(--syl-energy, 0);
+  --_bloom-extra: max(0, calc((var(--_glow-e) - 0.42) / 0.58));
+  --_glow-s: min(1.3, max(0, calc(var(--cust-lyric-glow-strength, 0.4) * 2.5)));
+  text-shadow:
+    0 0 calc((2px + 4px * var(--_glow-e) + 4px * var(--_bloom-extra)) * var(--_glow-s)) rgb(255 255 255 / calc(0.45 + 0.50 * var(--_glow-e))),
+    0 0 calc((6px + 10px * var(--_glow-e) + 10px * var(--_bloom-extra)) * var(--_glow-s)) rgb(255 255 255 / calc(0.24 + 0.54 * var(--_glow-e))),
+    0 0 calc((14px + 18px * var(--_glow-e) + 16px * var(--_bloom-extra)) * var(--_glow-s)) rgb(255 255 255 / calc(0.10 + 0.32 * var(--_glow-e))),
+    0 0 calc((38px + 26px * var(--_bloom-extra)) * var(--_glow-s)) rgb(255 255 255 / calc(0.24 * var(--_bloom-extra)));
 }
 
 /* =========================================================
@@ -1696,6 +1752,10 @@ body.line-sync .line.is-active .syllable .syllable-highlight {
 body.line-sync .line.is-active .syllable .syllable-base {
   color: rgba(255, 255, 255, 0.30);
   text-shadow: none;
+}
+
+body.line-sync .line.is-active .syllable[data-reveal="letter-rise"] .syllable-highlight .char-glyph {
+  opacity: 1 !important;
 }
 
 /* Passed syllable: the intense glow gracefully decays into this soft settle
