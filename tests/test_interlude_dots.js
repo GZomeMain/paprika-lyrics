@@ -64,14 +64,20 @@ console.log('=== TEST SUITE: Apple Music / AMLL 3-Dot Interlude ===');
   assert.notStrictEqual(pausedPhase.breath, 1.0, 'Paused breathing at trough phase must not snap to 1.0');
   console.log('[PASS] Paused state freezes breathing at current elapsedMs phase');
 
-  // 4. reducedMotion pins scale to 1.0 and breath to 1.0 while keeping progressive opacity fill
+  // 4. reducedMotion pins scale to 1.0, y to 0, and breath to 1.0 while keeping progressive opacity fill
   const rm = computeInterludeDotsState({ progress: 0.5, elapsedMs: 800, remainingMs: 4000, isPlaying: true, reducedMotion: true }, out);
   assert.strictEqual(rm.breath, 1.0, 'reducedMotion must disable breathing oscillation');
   for (let i = 0; i < 3; i++) {
     assert.strictEqual(rm.dots[i].scale, 1.0, `reducedMotion must pin dot ${i} scale to 1.0`);
+    assert.strictEqual(rm.dots[i].y, 0, `reducedMotion must pin dot ${i} y to 0`);
   }
   assert(rm.dots[0].opacity > rm.dots[1].opacity && rm.dots[1].opacity > rm.dots[2].opacity, 'reducedMotion must keep progressive opacity fill');
-  console.log('[PASS] reducedMotion pins scale=1.0 and breath=1.0 while preserving opacity fill');
+
+  // 4b. Normal motion produces staggered traveling wave y and progressive halo glow
+  const anim = computeInterludeDotsState({ progress: 0.65, elapsedMs: 900, remainingMs: 3000, isPlaying: true, reducedMotion: false }, out);
+  assert(anim.dots[0].y !== anim.dots[1].y || anim.dots[1].y !== anim.dots[2].y, 'Dots must animate in staggered wave phase, not lockstep');
+  assert(anim.dots[0].glow > 0.4 && anim.dots[2].glow < anim.dots[0].glow, 'Filled dots must emit stronger halo glow than unfilled dots');
+  console.log('[PASS] reducedMotion pins scale=1.0/y=0 and normal mode drives staggered wave + halo glow');
 
   // 5. Gap threshold checks (intro vs mid-song vs short pause)
   const lyrics = [

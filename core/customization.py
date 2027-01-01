@@ -1045,7 +1045,7 @@ class CustomizationRegistry:
                 name="particle_type",
                 type=OptionType.ENUM,
                 default="motes",
-                enum_values=["motes", "stars", "ripples", "bokeh", "fireflies", "vinyl", "none"],
+                enum_values=["motes", "bokeh", "stars", "fireflies", "embers", "none"],
                 description="Pluggable atmospheric particle rendering style",
                 css_var="--cust-particle-type",
                 tags=["particles"],
@@ -1054,8 +1054,8 @@ class CustomizationRegistry:
                 domain="visuals",
                 name="particle_count",
                 type=OptionType.INT,
-                default=60,
-                bounds=(0, 500),
+                default=48,
+                bounds=(0, 150),
                 description="Maximum number of active particles in emitter pool",
                 css_var="--cust-particle-count",
                 tags=["particles", "performance"],
@@ -1648,7 +1648,7 @@ class CustomizationRegistry:
             "main_animation_style": "kinetic_bounce",
         })
         karaoke_state["visuals"].update({
-            "particle_type": "ripples",
+            "particle_type": "embers",
             "particle_count": 42,
             "particle_speed": 1.1,
             "particle_color": "#ff6b9d",

@@ -50,6 +50,15 @@ fn is_writable_dir(dir: &Path) -> bool {
     ok
 }
 
+/// Resolves a Windows system executable under `%SystemRoot%` (default `C:\Windows`)
+/// to prevent binary planting / CWD hijacking from bare executable names.
+pub fn system_binary_path(rel: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join(rel)
+}
+
 pub fn app_data_fallback_dir() -> PathBuf {
     if let Some(root) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")) {
         return PathBuf::from(root).join("PaprikaLyrics");
@@ -71,6 +80,7 @@ pub fn resolve_data_dir(preferred: &Path) -> PathBuf {
     preferred.to_path_buf()
 }
 
+#[allow(dead_code)]
 pub fn resolve_user_state_path(preferred_dir: &Path) -> PathBuf {
     resolve_data_dir(preferred_dir).join("user_state.json")
 }
@@ -132,7 +142,7 @@ pub fn save_atomic(target_path: &Path, raw_json: &str) -> io::Result<()> {
     }
 
     let _ = fs::remove_file(&tmp_path);
-    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::Other, "atomic rename failed")))
+    Err(last_err.unwrap_or_else(|| io::Error::other("atomic rename failed")))
 }
 
 pub struct UserStateStore {
@@ -239,9 +249,11 @@ impl UserStateStore {
     pub fn set_latency(&mut self, track_key: &str, offset_ms: i64) {
         let clamped = offset_ms.clamp(-3000, 3000);
         let map = self.ensure_obj_mut("latency_ms");
-        if !map.contains_key(track_key) && map.len() >= MAX_LATENCY_ENTRIES {
+        if map.contains_key(track_key) {
+            map.shift_remove(track_key);
+        } else if map.len() >= MAX_LATENCY_ENTRIES {
             if let Some(first_key) = map.keys().next().cloned() {
-                map.remove(&first_key);
+                map.shift_remove(&first_key);
             }
         }
         map.insert(track_key.to_string(), json!(clamped));
@@ -568,6 +580,23 @@ mod tests {
         assert!(bak.exists());
         assert_eq!(fs::read_to_string(&bak).unwrap(), "{ invalid json !!!");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latency_evicts_oldest_not_alphabetically_first() {
+        let dir = temp_dir("latency_lru");
+        let mut store = UserStateStore::load(dir.join("user_state.json"));
+        store.set_latency("zzz_oldest", 10);
+        for i in 0..(MAX_LATENCY_ENTRIES - 1) {
+            store.set_latency(&format!("aaa_{i:04}"), i as i64);
+        }
+        // Touching "zzz_oldest" moves it to the back so "aaa_0000" is now oldest.
+        store.set_latency("zzz_oldest", 20);
+        store.set_latency("mmm_new", 30);
+        assert_eq!(store.get_latency("zzz_oldest"), Some(20));
+        assert_eq!(store.get_latency("aaa_0000"), None);
+        assert_eq!(store.get_latency("mmm_new"), Some(30));
         let _ = fs::remove_dir_all(&dir);
     }
 }

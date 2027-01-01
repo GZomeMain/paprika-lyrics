@@ -128,7 +128,10 @@ console.log('[PASS] camelCase to snake_case property alias resolution verified')
 // Test 11: Schema parity (particle_type & pulse_strength)
 const particleTypeSpec = cust.registry.getProperty('visuals', 'particle_type');
 assert(particleTypeSpec.options.includes('fireflies'), 'particle_type must include fireflies');
-assert(particleTypeSpec.options.includes('vinyl'), 'particle_type must include vinyl');
+assert(particleTypeSpec.options.includes('bokeh'), 'particle_type must include bokeh');
+assert(particleTypeSpec.options.includes('embers'), 'particle_type must include embers');
+assert(!particleTypeSpec.options.includes('vinyl'), 'particle_type must exclude deprecated vinyl');
+assert(!particleTypeSpec.options.includes('ripples'), 'particle_type must exclude deprecated ripples');
 assert.strictEqual(cust.registry.getProperty('reactive', 'pulse_strength').default, 1.0);
 const expectedPulseStrength = {
   default: 1.0,

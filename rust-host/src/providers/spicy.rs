@@ -30,7 +30,7 @@ pub async fn fetch_http(
     let res = client
         .get(format!("{SPICY_API_BASE}/{tid}"))
         .header("User-Agent", user_agent())
-        .header("X-API-Key", key)
+        .header("Authorization", format!("Bearer {key}"))
         .timeout(Duration::from_secs(3))
         .send()
         .await

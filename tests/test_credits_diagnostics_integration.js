@@ -143,6 +143,7 @@ const mockElements = {
 
 const domContext = {
   console,
+  URL,
   document: {
     getElementById(id) { return mockElements[id] || null; },
     createElement(tag) {
@@ -167,6 +168,8 @@ vm.runInContext(`
   function escapeHtml(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+
+  ${js.slice(js.indexOf('function safeHttpUrl('), js.indexOf('function openExternalUrl('))}
 
   function formatCreditUsername(nameOrId) {
     if (!nameOrId) return '';

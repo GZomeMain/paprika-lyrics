@@ -66,8 +66,10 @@ jobs:
 
       - name: Build Inno Setup installer and Winget manifests
         shell: pwsh
+        env:
+          RAW_TAG: ${{ github.ref_name }}
         run: |
-          $rawTag = "${{ github.ref_name }}"
+          $rawTag = $env:RAW_TAG
           if ($rawTag -match '^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)') {
             $version = $Matches[1]
           } else {

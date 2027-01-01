@@ -41,12 +41,14 @@ pub const PYWEBVIEW_SHIM_SCRIPT: &str = r#"(function () {
     }
     const id = 'shim-' + (nextShimId++);
     return new Promise(function (resolve, reject) {
+      const m = String(method);
+      const timeoutMs = (m === 'font_import' || m === 'ttml_import') ? 300000 : 10000;
       const timer = setTimeout(function () {
-        if (pendingShim.delete(id)) reject(new Error('IPC timeout for ' + method));
-      }, 10000);
+        if (pendingShim.delete(id)) reject(new Error('IPC timeout for ' + m));
+      }, timeoutMs);
       pendingShim.set(id, { resolve, reject, timer });
       try {
-        window.ipc.postMessage(JSON.stringify({ id, method: String(method), args }));
+        window.ipc.postMessage(JSON.stringify({ id, method: m, args }));
       } catch (err) {
         if (pendingShim.delete(id)) {
           clearTimeout(timer);
@@ -104,6 +106,7 @@ pub enum HostAction {
     HideOverlay,
     ToggleOverlayVisible,
     SaveWindowSize(i32, i32),
+    FlushStoreDebounced,
     ResizeWindow(i32, i32, String),
     OpenExternalUrl(String),
     TogglePlayback,
@@ -111,9 +114,16 @@ pub enum HostAction {
     SkipPrevious,
     SeekPositionMs(i64),
     ReloadLyrics,
+    LockSource(Option<String>),
     SetAudioReactive(bool),
     CheckForUpdates,
     ImportFonts,
+    ImportTtml {
+        title: String,
+        artist: String,
+        album: Option<String>,
+        duration_ms: Option<f64>,
+    },
 }
 
 #[derive(Debug)]
@@ -169,6 +179,7 @@ pub struct RuntimeView<'a> {
     pub fullscreen: bool,
     pub visible: bool,
     pub locked_source: Option<&'a str>,
+    pub available_sources: &'a [Value],
     pub audio_status: &'a str,
     pub update_status: &'a UpdateStatus,
     pub bindings: &'a HotkeyBindings,
@@ -188,7 +199,28 @@ fn arg_i64(args: &[Value], idx: usize, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
-fn arg_str<'a>(args: &'a [Value], idx: usize) -> &'a str {
+pub fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'\\' | b'<' | b'>'))
+    {
+        return false;
+    }
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.split('@').next_back().unwrap_or("");
+    !host.is_empty() && !host.starts_with(':')
+}
+
+fn arg_str(args: &[Value], idx: usize) -> &str {
     args.get(idx).and_then(|v| v.as_str()).unwrap_or("")
 }
 
@@ -262,11 +294,17 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
         "save_window_size" => {
             let w = arg_i64(args, 0, 0) as i32;
             let h = arg_i64(args, 1, 0) as i32;
+            let mut actions = vec![HostAction::SaveWindowSize(w, h)];
             if w > 0 && h > 0 {
                 store.save_window_size(w, h);
-                let _ = store.flush();
+                actions.push(HostAction::FlushStoreDebounced);
             }
-            RpcOutcome::ok_with(Value::Null, HostAction::SaveWindowSize(w, h))
+            RpcOutcome {
+                ok: true,
+                payload: Value::Null,
+                actions,
+                deferred: false,
+            }
         }
         "resize_window" => {
             let w = arg_i64(args, 0, 0) as i32;
@@ -285,8 +323,8 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             "peek_label": "Ctrl+Shift+M"
         })),
         "open_external_url" => {
-            let url = arg_str(args, 0).to_string();
-            if url.starts_with("https://") || url.starts_with("http://") {
+            let url = arg_str(args, 0).trim().to_string();
+            if is_safe_http_url(&url) {
                 RpcOutcome::ok_with(json!(true), HostAction::OpenExternalUrl(url))
             } else {
                 RpcOutcome::ok(json!(false))
@@ -304,11 +342,13 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
         "save_latency" => {
             let track_key = arg_str(args, 0);
             let offset_ms = arg_i64(args, 1, 0);
+            let payload = json!({ "ok": true, "offset_ms": offset_ms.clamp(-3000, 3000) });
             if !track_key.is_empty() {
                 store.set_latency(track_key, offset_ms);
-                let _ = store.flush();
+                RpcOutcome::ok_with(payload, HostAction::FlushStoreDebounced)
+            } else {
+                RpcOutcome::ok(payload)
             }
-            RpcOutcome::ok(json!({ "ok": true, "offset_ms": offset_ms.clamp(-3000, 3000) }))
         }
 
         // ---- Profiles & customization (user_state.json) ----
@@ -326,8 +366,7 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
         "customization_save_state" => {
             let state = args.first().cloned().unwrap_or_else(|| json!({}));
             store.save_customization_state(state, None);
-            let _ = store.flush();
-            RpcOutcome::ok(json!({ "ok": true }))
+            RpcOutcome::ok_with(json!({ "ok": true }), HostAction::FlushStoreDebounced)
         }
         "customization_list_presets" => RpcOutcome::ok(json!({
             "presets": Value::Object(store.get_custom_presets()),
@@ -398,16 +437,20 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
             RpcOutcome::ok(snap)
         }
         "ttml_import" => {
-            let title = arg_str(args, 0);
-            let artist = arg_str(args, 1);
-            let album = args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-            let dur = args.get(3).and_then(|v| v.as_f64());
-            let snap = ctx
-                .ttml_lib
-                .lock()
-                .map(|mut lib| lib.snapshot(store, title, artist, album, dur))
-                .unwrap_or_else(|_| json!({ "entries": [], "count": 0 }));
-            RpcOutcome::ok(json!({ "ok": true, "snapshot": snap, "report": { "added": [], "skipped": [], "failed": [] } }))
+            let title = arg_str(args, 0).to_string();
+            let artist = arg_str(args, 1).to_string();
+            let album = args
+                .get(2)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let duration_ms = args.get(3).and_then(|v| v.as_f64());
+            RpcOutcome::deferred(HostAction::ImportTtml {
+                title,
+                artist,
+                album,
+                duration_ms,
+            })
         }
         "ttml_reveal" => {
             let file = arg_str(args, 0);
@@ -529,17 +572,21 @@ pub fn dispatch_rpc(req: &RpcRequest, ctx: &mut DispatchCtx<'_>) -> RpcOutcome {
         }
         "lock_source" => {
             let src = arg_str(args, 0).trim().to_string();
-            *ctx.locked_source = if src.is_empty() { None } else { Some(src.clone()) };
-            RpcOutcome::ok_with(json!({ "ok": true, "locked_source": *ctx.locked_source }), HostAction::ReloadLyrics)
+            let next = if src.is_empty() { None } else { Some(src) };
+            *ctx.locked_source = next.clone();
+            RpcOutcome::ok_with(
+                json!({ "ok": true, "locked_source_key": *ctx.locked_source }),
+                HostAction::LockSource(next),
+            )
         }
         "unlock_source" => {
             *ctx.locked_source = None;
-            RpcOutcome::ok_with(json!({ "ok": true, "locked_source": Value::Null }), HostAction::ReloadLyrics)
+            RpcOutcome::ok_with(
+                json!({ "ok": true, "locked_source_key": Value::Null }),
+                HostAction::LockSource(None),
+            )
         }
-        "get_available_sources" => RpcOutcome::ok(json!({
-            "sources": available_sources_meta(),
-            "locked_source": *ctx.locked_source
-        })),
+        "get_available_sources" => RpcOutcome::ok(Value::Array(view.available_sources.to_vec())),
 
         // ---- Custom & system fonts ----
         "font_list" => RpcOutcome::ok(ctx.font_lib.snapshot("")),
@@ -679,14 +726,24 @@ pub fn js_set_update_status(status: &UpdateStatus) -> String {
     format!("window.setUpdateStatus && window.setUpdateStatus({payload});")
 }
 
+pub fn js_set_transport_state(state: &Value) -> String {
+    let payload = serde_json::to_string(state).unwrap_or_else(|_| "{}".to_string());
+    format!("window.setTransportState && window.setTransportState({payload});")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_ctx_paths(
-        label: &str,
-    ) -> (UserStateStore, Arc<Mutex<TtmlLibrary>>, Arc<FontLibrary>, Arc<Mutex<LyricsCache>>) {
+    type TempCtx = (
+        UserStateStore,
+        Arc<Mutex<TtmlLibrary>>,
+        Arc<FontLibrary>,
+        Arc<Mutex<LyricsCache>>,
+    );
+
+    fn temp_ctx_paths(label: &str) -> TempCtx {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -722,6 +779,7 @@ mod tests {
             fullscreen: false,
             visible: true,
             locked_source: None,
+            available_sources: &[],
             audio_status: "off",
             update_status: &upd,
             bindings: &b,
@@ -770,6 +828,7 @@ mod tests {
             fullscreen: false,
             visible: true,
             locked_source: None,
+            available_sources: &[],
             audio_status: "off",
             update_status: &upd,
             bindings: &b,
@@ -840,6 +899,7 @@ mod tests {
             fullscreen: false,
             visible: true,
             locked_source: None,
+            available_sources: &[],
             audio_status: "off",
             update_status: &upd,
             bindings: &b,
@@ -860,6 +920,170 @@ mod tests {
         let out = dispatch_rpc(&req, &mut ctx);
         assert!(out.ok);
         assert_eq!(out.payload, json!(false));
+
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn high_frequency_mutations_request_debounced_flush() {
+        let (mut store, ttml, fonts, lcache) = temp_ctx_paths("debounce");
+        let mut locked = None;
+        let b = bindings();
+        let upd = UpdateStatus::idle("0.1.0");
+        let view = RuntimeView {
+            always_on_top: false,
+            click_through: false,
+            mini_mode: false,
+            fullscreen: false,
+            visible: true,
+            locked_source: None,
+            available_sources: &[],
+            audio_status: "off",
+            update_status: &upd,
+            bindings: &b,
+        };
+        let mut ctx = DispatchCtx {
+            store: &mut store,
+            ttml_lib: &ttml,
+            font_lib: &fonts,
+            lyrics_cache: &lcache,
+            locked_source: &mut locked,
+            view: &view,
+        };
+
+        let out_lat = dispatch_rpc(
+            &RpcRequest {
+                id: json!(1),
+                method: "save_latency".to_string(),
+                args: vec![json!("trk"), json!(100)],
+            },
+            &mut ctx,
+        );
+        assert!(out_lat.ok);
+        assert!(matches!(out_lat.actions.as_slice(), [HostAction::FlushStoreDebounced]));
+
+        let out_size = dispatch_rpc(
+            &RpcRequest {
+                id: json!(2),
+                method: "save_window_size".to_string(),
+                args: vec![json!(900), json!(600)],
+            },
+            &mut ctx,
+        );
+        assert!(out_size.ok);
+        assert!(matches!(
+            out_size.actions.as_slice(),
+            [HostAction::SaveWindowSize(900, 600), HostAction::FlushStoreDebounced]
+        ));
+
+        let out_cust = dispatch_rpc(
+            &RpcRequest {
+                id: json!(3),
+                method: "customization_save_state".to_string(),
+                args: vec![json!({ "fontScale": 1.1 })],
+            },
+            &mut ctx,
+        );
+        assert!(out_cust.ok);
+        assert!(matches!(out_cust.actions.as_slice(), [HostAction::FlushStoreDebounced]));
+
+        // None of the debounced calls should have flushed synchronously yet.
+        assert!(!store.path().exists());
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn transport_state_js_and_player_source_lock_contract() {
+        let state = json!({
+            "app": "Spotify.exe",
+            "timeline": true,
+            "duration": true,
+            "source": { "id": "spotify", "name": "Spotify" },
+            "available_sources": [],
+            "locked_source_key": null,
+            "is_source_locked": false
+        });
+        let js = js_set_transport_state(&state);
+        assert!(js.starts_with("window.setTransportState && window.setTransportState("));
+        assert!(js.contains("\"app\":\"Spotify.exe\""));
+
+        let (mut store, ttml, fonts, lcache) = temp_ctx_paths("lock_player");
+        let mut locked = None;
+        let b = bindings();
+        let upd = UpdateStatus::idle("0.1.0");
+        let avail = vec![json!({
+            "key": "Spotify.exe",
+            "app_id": "Spotify.exe",
+            "title": "Song",
+            "artist": "Artist",
+            "playing": true,
+            "is_current": true,
+            "is_locked": false
+        })];
+        let view = RuntimeView {
+            always_on_top: false,
+            click_through: false,
+            mini_mode: false,
+            fullscreen: false,
+            visible: true,
+            locked_source: None,
+            available_sources: &avail,
+            audio_status: "off",
+            update_status: &upd,
+            bindings: &b,
+        };
+        let mut ctx = DispatchCtx {
+            store: &mut store,
+            ttml_lib: &ttml,
+            font_lib: &fonts,
+            lyrics_cache: &lcache,
+            locked_source: &mut locked,
+            view: &view,
+        };
+
+        let get_out = dispatch_rpc(
+            &RpcRequest {
+                id: json!(1),
+                method: "get_available_sources".to_string(),
+                args: vec![],
+            },
+            &mut ctx,
+        );
+        assert!(get_out.ok);
+        assert_eq!(get_out.payload.as_array().map(|a| a.len()), Some(1));
+        assert_eq!(get_out.payload[0]["key"], json!("Spotify.exe"));
+
+        let lock_out = dispatch_rpc(
+            &RpcRequest {
+                id: json!(2),
+                method: "lock_source".to_string(),
+                args: vec![json!("Spotify.exe")],
+            },
+            &mut ctx,
+        );
+        assert!(lock_out.ok);
+        assert_eq!(lock_out.payload["locked_source_key"], json!("Spotify.exe"));
+        assert!(matches!(
+            lock_out.actions.as_slice(),
+            [HostAction::LockSource(Some(ref k))] if k == "Spotify.exe"
+        ));
+        assert_eq!(ctx.locked_source.as_deref(), Some("Spotify.exe"));
+
+        let unlock_out = dispatch_rpc(
+            &RpcRequest {
+                id: json!(3),
+                method: "unlock_source".to_string(),
+                args: vec![],
+            },
+            &mut ctx,
+        );
+        assert!(unlock_out.ok);
+        assert_eq!(unlock_out.payload["locked_source_key"], Value::Null);
+        assert!(matches!(
+            unlock_out.actions.as_slice(),
+            [HostAction::LockSource(None)]
+        ));
+        assert!(ctx.locked_source.is_none());
 
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }

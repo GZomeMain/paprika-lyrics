@@ -441,8 +441,11 @@ assert.strictEqual(pReused, p0, 'Pool must reuse inactive slot in-place');
 // Test pluggable particle types
 assert(particles.particleTypes.has('motes'), 'Built-in type "motes" registered');
 assert(particles.particleTypes.has('stars'), 'Built-in type "stars" registered');
-assert(particles.particleTypes.has('ripples'), 'Built-in type "ripples" registered');
 assert(particles.particleTypes.has('bokeh'), 'Built-in type "bokeh" registered');
+assert(particles.particleTypes.has('fireflies'), 'Built-in type "fireflies" registered');
+assert(particles.particleTypes.has('embers'), 'Built-in type "embers" registered');
+assert(!particles.particleTypes.has('ripples'), 'Deprecated type "ripples" removed');
+assert(!particles.particleTypes.has('vinyl'), 'Deprecated type "vinyl" removed');
 
 // Test custom type registration
 let customDrawn = false;
@@ -452,19 +455,15 @@ particles.registerParticleType('custom-nebula', {
 });
 assert(particles.particleTypes.has('custom-nebula'), 'Custom particle type registered');
 
-// Test acoustic ripple emission
-const rippleIdx = particles.emitAcousticRipple(150, 150, 80, 255, 200, 150);
-assert(rippleIdx >= 0, 'emitAcousticRipple must return valid particle index');
-assert.strictEqual(pool.typeId[rippleIdx], particles.particleTypes.get('ripples').id);
-
-// Task 4: Configured particle color & theme color_mode parsing + sustained note ripple throttling
+// Task 4: Configured particle color & theme color_mode parsing + deprecated type fallback
 const coloredParticles = new PluggableParticleEngine({
   get(domain) {
-    if (domain === 'visuals') return { particle_type: 'motes', particle_color: '#10a0f0', particle_count: 10 };
+    if (domain === 'visuals') return { particle_type: 'ripples', particle_color: '#10a0f0', particle_count: 10 };
     if (domain === 'themes') return { color_mode: 'custom', accent_color: '#ff0055', glow_tint: '#00ffcc' };
     return {};
   }
 });
+assert.strictEqual(coloredParticles.options.particleType, 'motes', 'Deprecated particle_type must fall back to motes');
 assert.strictEqual(coloredParticles._useCustomColor, true);
 assert.strictEqual(coloredParticles._tintR, 16);
 assert.strictEqual(coloredParticles._tintG, 160);
@@ -475,16 +474,7 @@ assert(Math.abs(coloredParticles.pool.r[cpIdx] - 16) <= 12, 'Spawned particle R 
 assert(Math.abs(coloredParticles.pool.g[cpIdx] - 160) <= 12, 'Spawned particle G must honor configured particle_color');
 assert(Math.abs(coloredParticles.pool.b[cpIdx] - 240) <= 12, 'Spawned particle B must honor configured particle_color');
 
-// Sustained note ripple gating & throttling
-coloredParticles.options.particleType = 'motes';
-assert.strictEqual(coloredParticles.emitSustainedNoteRipple(100, 100, 600), -1, 'Sustained ripple must not emit unless particleType === "ripples"');
-coloredParticles.options.particleType = 'ripples';
-assert.strictEqual(coloredParticles.emitSustainedNoteRipple(100, 100, 250), -1, 'Sustained ripple must not emit for <400ms notes');
-const sr1 = coloredParticles.emitSustainedNoteRipple(100, 100, 500);
-assert(sr1 >= 0, 'Sustained ripple must emit for >=400ms notes when particleType === "ripples"');
-assert.strictEqual(coloredParticles.emitSustainedNoteRipple(100, 100, 500), -1, 'Rapid consecutive sustained note ripples must be throttled');
-
-console.log('PASS: PluggableParticleEngine zero-allocation recycling, color caching, sustained ripples, and pluggable architecture verified.');
+console.log('PASS: PluggableParticleEngine zero-allocation recycling, color caching, legacy fallback, and pluggable architecture verified.');
 
 
 // ---------------------------------------------------------------------------

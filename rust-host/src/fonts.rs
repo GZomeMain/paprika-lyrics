@@ -113,7 +113,7 @@ fn clean_system_font_family(raw_name: &str) -> Option<String> {
 }
 
 fn query_reg_fonts(key: &str, out: &mut BTreeMap<String, String>) {
-    let mut cmd = Command::new("reg");
+    let mut cmd = Command::new(crate::storage::system_binary_path(r"System32\reg.exe"));
     cmd.args(["query", key]);
     #[cfg(windows)]
     {
@@ -177,13 +177,11 @@ pub fn mime_for_font(path: &Path) -> &'static str {
 }
 
 pub fn is_safe_font_rel(rel: &str) -> bool {
-    let trimmed = rel.trim_start_matches('/');
-    if trimmed.is_empty() {
+    if rel.is_empty() || rel.contains('\0') || rel.contains('/') || rel.contains('\\') {
         return false;
     }
-    Path::new(trimmed)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    let mut comps = Path::new(rel).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
 }
 
 pub struct FontLibrary {
@@ -265,7 +263,7 @@ impl FontLibrary {
                 size,
             });
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         out
     }
 
@@ -338,7 +336,9 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     $dlg.FileNames | ForEach-Object { Write-Output $_ }
 }
 "#;
-        let mut cmd = Command::new("powershell");
+        let mut cmd = Command::new(crate::storage::system_binary_path(
+            r"System32\WindowsPowerShell\v1.0\powershell.exe",
+        ));
         cmd.args(["-NoProfile", "-STA", "-Command", script]);
         #[cfg(windows)]
         {
@@ -381,23 +381,33 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         }
     }
 
+    pub fn safe_reveal_target(&self, rel: &str) -> Option<PathBuf> {
+        if !is_safe_font_rel(rel) {
+            return None;
+        }
+        let target = self.dir.join(rel);
+        if !target.is_file() {
+            return None;
+        }
+        let dir_canon = fs::canonicalize(&self.dir).ok()?;
+        let target_canon = fs::canonicalize(&target).ok()?;
+        if target_canon.starts_with(&dir_canon) {
+            Some(target_canon)
+        } else {
+            None
+        }
+    }
+
     pub fn reveal(&self, rel: &str) -> bool {
         let _ = fs::create_dir_all(&self.dir);
-        if is_safe_font_rel(rel) {
-            let target = self.dir.join(rel);
-            if target.is_file() {
-                if let Ok(canon) = fs::canonicalize(&target) {
-                    return std::process::Command::new("explorer.exe")
-                        .arg(format!("/select,{}", canon.to_string_lossy()))
-                        .spawn()
-                        .is_ok();
-                }
-            }
+        let explorer = crate::storage::system_binary_path("explorer.exe");
+        if let Some(canon) = self.safe_reveal_target(rel) {
+            return Command::new(&explorer)
+                .arg(format!("/select,{}", canon.to_string_lossy()))
+                .spawn()
+                .is_ok();
         }
-        std::process::Command::new("explorer.exe")
-            .arg(&self.dir)
-            .spawn()
-            .is_ok()
+        Command::new(&explorer).arg(&self.dir).spawn().is_ok()
     }
 }
 
@@ -421,13 +431,53 @@ mod tests {
         assert_eq!(snap["count"], json!(1));
         assert_eq!(snap["entries"][0]["file"], json!("MyFont.woff2"));
         assert!(lib.read_bytes("../secret.ttf").is_none());
+        assert!(lib.read_bytes("sub/font.ttf").is_none());
+        assert!(lib.read_bytes("sub\\font.ttf").is_none());
         assert!(lib.data_url("../secret.ttf").is_empty());
         assert!(lib.data_url("MyFont.woff2").starts_with("https://paprika.localhost/fonts/"));
 
+        let spaced = "My Font, Bold.ttf";
+        fs::write(dir.join(spaced), b"spacedfont").unwrap();
+        let url = lib.data_url(spaced);
+        assert!(url.ends_with("My%20Font%2C%20Bold.ttf"));
+        let decoded = crate::lyrics::percent_decode(url.strip_prefix("https://paprika.localhost/fonts/").unwrap()).unwrap();
+        assert_eq!(decoded, spaced);
+        assert_eq!(lib.read_bytes(&decoded).unwrap().1, b"spacedfont");
+
         let after = lib.remove_file("MyFont.woff2");
-        assert_eq!(after["count"], json!(0));
+        assert_eq!(after["count"], json!(1));
         assert_eq!(after["trash"], json!(1));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reveal_target_blocks_absolute_unc_traversal_and_outside_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("paprika_fonts_rev_{}_{nanos}", std::process::id()));
+        let dir = base.join("fonts");
+        let outside = base.join("outside.ttf");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ok.ttf"), b"ok").unwrap();
+        fs::write(&outside, b"secret").unwrap();
+
+        let lib = FontLibrary::new(dir.clone());
+        assert!(lib.safe_reveal_target("ok.ttf").is_some());
+        assert!(lib.safe_reveal_target(r"C:\Windows\System32\calc.exe").is_none());
+        assert!(lib.safe_reveal_target(r"\\server\share\file.ttf").is_none());
+        assert!(lib.safe_reveal_target(r"..\outside.ttf").is_none());
+
+        #[cfg(windows)]
+        {
+            let link_path = dir.join("escape.ttf");
+            if std::os::windows::fs::symlink_file(&outside, &link_path).is_ok() {
+                assert!(lib.safe_reveal_target("escape.ttf").is_none());
+            }
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

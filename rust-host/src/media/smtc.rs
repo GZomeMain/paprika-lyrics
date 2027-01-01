@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
@@ -28,8 +29,22 @@ use windows::Media::Control::{
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
+use crate::media::source_detector::{detect_source, SourceInfo};
+
 const MAX_COVER_BYTES: usize = 2 * 1024 * 1024;
 const WINRT_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SmtcSourceEntry {
+    pub key: String,
+    pub app_id: String,
+    pub source: SourceInfo,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub is_current: bool,
+    pub is_locked: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct SmtcSnapshot {
@@ -48,6 +63,10 @@ pub struct SmtcSnapshot {
 #[derive(Debug, Clone)]
 pub enum SmtcEvent {
     Snapshot(SmtcSnapshot),
+    SourcesUpdated {
+        sources: Vec<SmtcSourceEntry>,
+        locked_source_key: Option<String>,
+    },
     CoverUpdated {
         sig: String,
         cover: Option<(String, Vec<u8>)>,
@@ -62,12 +81,14 @@ pub enum SmtcCommand {
     SkipNext,
     SkipPrevious,
     SeekPositionMs(i64),
+    LockSource(Option<String>),
     Shutdown,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum WakeReason {
     MediaChanged,
+    Command,
     Other,
 }
 
@@ -114,8 +135,6 @@ fn sniff_image_mime(bytes: &[u8], stream_content_type: &str) -> &'static str {
             "image/png"
         } else if ct.contains("webp") {
             "image/webp"
-        } else if ct.contains("jpeg") || ct.contains("jpg") {
-            "image/jpeg"
         } else {
             "image/jpeg"
         }
@@ -257,6 +276,7 @@ fn score_session(
 
 fn select_best_session(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
+    locked_key: Option<&str>,
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
     let current_aumid = mgr
         .GetCurrentSession()
@@ -273,23 +293,100 @@ fn select_best_session(
         return mgr.GetCurrentSession().ok();
     }
 
+    let mut locked_match: Option<GlobalSystemMediaTransportControlsSession> = None;
     let mut best: Option<(GlobalSystemMediaTransportControlsSession, (u8, u8, u8, u8))> = None;
     for i in 0..count {
         let Ok(sess) = list.GetAt(i) else {
             continue;
         };
+        if let Some(lock) = locked_key {
+            let app_id = sess
+                .SourceAppUserModelId()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            if !app_id.is_empty() && (app_id == lock || app_id.eq_ignore_ascii_case(lock)) {
+                locked_match = Some(sess);
+                break;
+            }
+            let src = detect_source(&app_id, "", "");
+            if src.id.eq_ignore_ascii_case(lock) {
+                locked_match = Some(sess.clone());
+            }
+        }
         let sc = score_session(&sess, &current_aumid);
         if best.as_ref().map(|(_, bs)| sc > *bs).unwrap_or(true) {
             best = Some((sess, sc));
         }
     }
-    best.map(|(s, _)| s)
+    locked_match.or_else(|| best.map(|(s, _)| s))
 }
+
+fn collect_available_sources(
+    mgr: &GlobalSystemMediaTransportControlsSessionManager,
+    active_aumid: &str,
+    locked_key: Option<&str>,
+) -> Vec<SmtcSourceEntry> {
+    let Ok(list) = mgr.GetSessions() else {
+        return Vec::new();
+    };
+    let count = list.Size().unwrap_or(0);
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let Ok(sess) = list.GetAt(i) else {
+            continue;
+        };
+        let app_id = sess
+            .SourceAppUserModelId()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        if app_id.trim().is_empty() {
+            continue;
+        }
+        let (title, artist) = sess
+            .TryGetMediaPropertiesAsync()
+            .and_then(|op| op.get())
+            .map(|p| {
+                (
+                    p.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                    p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        let playing = sess
+            .GetPlaybackInfo()
+            .ok()
+            .and_then(|info| info.PlaybackStatus().ok())
+            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            .unwrap_or(false);
+        let source = detect_source(&app_id, &title, &artist);
+        let is_locked = locked_key
+            .map(|lk| {
+                lk == app_id
+                    || lk.eq_ignore_ascii_case(&app_id)
+                    || lk.eq_ignore_ascii_case(&source.id)
+            })
+            .unwrap_or(false);
+        let is_current = !active_aumid.is_empty() && app_id == active_aumid;
+        out.push(SmtcSourceEntry {
+            key: app_id.clone(),
+            app_id,
+            source,
+            title,
+            artist,
+            playing,
+            is_current,
+            is_locked,
+        });
+    }
+    out
+}
+
+type CoverData = (String, Vec<u8>);
 
 fn read_snapshot(
     session: &GlobalSystemMediaTransportControlsSession,
     read_thumb: bool,
-) -> Option<(SmtcSnapshot, Option<(String, Vec<u8>)>)> {
+) -> Option<(SmtcSnapshot, Option<CoverData>)> {
     let source_app_id = session
         .SourceAppUserModelId()
         .map(|s| s.to_string_lossy())
@@ -373,6 +470,7 @@ fn read_snapshot(
 
 pub struct SmtcService {
     cmd_tx: SyncSender<SmtcCommand>,
+    wake_tx: SyncSender<WakeReason>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -382,23 +480,28 @@ impl SmtcService {
         F: Fn(SmtcEvent) + Send + 'static,
     {
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<SmtcCommand>(64);
+        let (wake_tx, wake_rx) = mpsc::sync_channel::<WakeReason>(32);
+        let wake_for_loop = wake_tx.clone();
         let handle = thread::Builder::new()
             .name("paprika-smtc".to_string())
-            .spawn(move || run_mta_loop(cmd_rx, on_event))
+            .spawn(move || run_mta_loop(cmd_rx, wake_for_loop, wake_rx, on_event))
             .expect("spawn paprika-smtc thread");
 
         Self {
             cmd_tx,
+            wake_tx,
             handle: Some(handle),
         }
     }
 
     pub fn send(&self, cmd: SmtcCommand) {
         let _ = self.cmd_tx.try_send(cmd);
+        let _ = self.wake_tx.try_send(WakeReason::Command);
     }
 
     pub fn shutdown(&mut self) {
         let _ = self.cmd_tx.try_send(SmtcCommand::Shutdown);
+        let _ = self.wake_tx.try_send(WakeReason::Command);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -411,14 +514,17 @@ impl Drop for SmtcService {
     }
 }
 
-fn run_mta_loop<F>(cmd_rx: Receiver<SmtcCommand>, on_event: F)
+fn run_mta_loop<F>(
+    cmd_rx: Receiver<SmtcCommand>,
+    wake_tx: SyncSender<WakeReason>,
+    wake_rx: Receiver<WakeReason>,
+    on_event: F,
+)
 where
     F: Fn(SmtcEvent) + Send + 'static,
 {
     let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let should_uninit = com_hr.is_ok();
-
-    let (wake_tx, wake_rx) = mpsc::sync_channel::<WakeReason>(32);
 
     let manager = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get())
@@ -458,34 +564,60 @@ where
     let mut active_tokens: Option<SessionTokens> = None;
     let mut current_session: Option<GlobalSystemMediaTransportControlsSession> = None;
     let mut current_aumid = String::new();
+    let mut locked_source_key: Option<String> = None;
+    let mut last_sources: Vec<SmtcSourceEntry> = Vec::new();
+    let mut last_locked_pushed: Option<String> = None;
     let mut last_track_sig = String::new();
     let mut last_cover_hash: Option<u64> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let mut last_cover_retry = Instant::now() - Duration::from_secs(10);
+    let mut followup_poll_at: Option<Instant> = None;
+    let mut pending_wake = false;
+    let mut pending_media = false;
 
     loop {
         let mut shutdown = false;
-        let mut woke = false;
-        let mut media_changed = false;
+        let mut woke = std::mem::take(&mut pending_wake);
+        let mut media_changed = std::mem::take(&mut pending_media);
 
         loop {
             match cmd_rx.try_recv() {
                 Ok(SmtcCommand::TogglePlayback) => {
                     if let Some(ref s) = current_session {
-                        let _ = s.TryTogglePlayPauseAsync();
+                        let toggled = s
+                            .TryTogglePlayPauseAsync()
+                            .and_then(|op| op.get())
+                            .unwrap_or(false);
+                        if !toggled {
+                            let is_playing = s
+                                .GetPlaybackInfo()
+                                .and_then(|p| p.PlaybackStatus())
+                                .map(|st| {
+                                    st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                                })
+                                .unwrap_or(false);
+                            if is_playing {
+                                let _ = s.TryPauseAsync().and_then(|op| op.get());
+                            } else {
+                                let _ = s.TryPlayAsync().and_then(|op| op.get());
+                            }
+                        }
                     }
+                    followup_poll_at = Some(Instant::now() + Duration::from_millis(250));
                     woke = true;
                 }
                 Ok(SmtcCommand::SkipNext) => {
                     if let Some(ref s) = current_session {
-                        let _ = s.TrySkipNextAsync();
+                        let _ = s.TrySkipNextAsync().and_then(|op| op.get());
                     }
+                    followup_poll_at = Some(Instant::now() + Duration::from_millis(250));
                     woke = true;
                 }
                 Ok(SmtcCommand::SkipPrevious) => {
                     if let Some(ref s) = current_session {
-                        let _ = s.TrySkipPreviousAsync();
+                        let _ = s.TrySkipPreviousAsync().and_then(|op| op.get());
                     }
+                    followup_poll_at = Some(Instant::now() + Duration::from_millis(250));
                     woke = true;
                 }
                 Ok(SmtcCommand::SeekPositionMs(ms)) => {
@@ -501,6 +633,11 @@ where
                     } else {
                         on_event(SmtcEvent::SeekFailed);
                     }
+                    woke = true;
+                }
+                Ok(SmtcCommand::LockSource(key)) => {
+                    locked_source_key = key.filter(|s| !s.trim().is_empty());
+                    media_changed = true;
                     woke = true;
                 }
                 Ok(SmtcCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
@@ -522,14 +659,31 @@ where
             }
         }
 
-        if woke || last_poll.elapsed() >= Duration::from_millis(500) {
+        let followup_due = followup_poll_at
+            .map(|due| Instant::now() >= due)
+            .unwrap_or(false);
+        if woke || followup_due || last_poll.elapsed() >= Duration::from_millis(500) {
+            if followup_due {
+                followup_poll_at = None;
+            }
             last_poll = Instant::now();
-            let next = select_best_session(&manager);
+            let next = select_best_session(&manager, locked_source_key.as_deref());
             let next_aumid = next
                 .as_ref()
                 .and_then(|s| s.SourceAppUserModelId().ok())
                 .map(|s| s.to_string_lossy())
                 .unwrap_or_default();
+
+            let sources =
+                collect_available_sources(&manager, &next_aumid, locked_source_key.as_deref());
+            if sources != last_sources || locked_source_key != last_locked_pushed {
+                last_sources = sources.clone();
+                last_locked_pushed = locked_source_key.clone();
+                on_event(SmtcEvent::SourcesUpdated {
+                    sources,
+                    locked_source_key: locked_source_key.clone(),
+                });
+            }
 
             let session_changed = match (&current_session, &next) {
                 (None, None) => false,
@@ -607,7 +761,27 @@ where
             }
         }
 
-        thread::sleep(Duration::from_millis(50));
+        let poll_interval = Duration::from_millis(500);
+        let elapsed = last_poll.elapsed();
+        let mut wait = poll_interval.saturating_sub(elapsed);
+        if let Some(due) = followup_poll_at {
+            let to_followup = due.saturating_duration_since(Instant::now());
+            if to_followup < wait {
+                wait = to_followup;
+            }
+        }
+        if !wait.is_zero() {
+            match wake_rx.recv_timeout(wait) {
+                Ok(WakeReason::MediaChanged) => {
+                    pending_wake = true;
+                    pending_media = true;
+                }
+                Ok(WakeReason::Command) | Ok(WakeReason::Other) => {
+                    pending_wake = true;
+                }
+                Err(_) => {}
+            }
+        }
     }
 
     if let Some(tokens) = active_tokens.take() {

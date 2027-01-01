@@ -20,6 +20,8 @@
     "setUpdateStatus"
   ]);
   var DEFAULT_IPC_TIMEOUT_MS = 1e4;
+  var INTERACTIVE_IPC_TIMEOUT_MS = 3e5;
+  var INTERACTIVE_IPC_METHODS = /* @__PURE__ */ new Set(["font_import", "ttml_import"]);
   var _nextIpcId = 1;
   var _ipcTimeoutMs = DEFAULT_IPC_TIMEOUT_MS;
   var _pendingIpc = /* @__PURE__ */ new Map();
@@ -80,7 +82,7 @@
     if (backend === "rust") {
       installRustIpcResolver(window);
       const id = _nextIpcId++;
-      const timeoutMs = _ipcTimeoutMs;
+      const timeoutMs = INTERACTIVE_IPC_METHODS.has(String(method)) ? INTERACTIVE_IPC_TIMEOUT_MS : _ipcTimeoutMs;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           if (_pendingIpc.delete(id)) {
@@ -631,25 +633,30 @@
       ctx.fillStyle = cachedSolid[0];
       ctx.fillRect(0, 0, MESH_SIZE, MESH_SIZE);
       const softness = 0.55 + blurVal / 60 * 0.75;
-      const radiusScale = softness * (1 + beatBoost * 0.06);
-      const alphaBoost = 1 + beatBoost * 0.07;
+      const radiusScale = softness * (1 + beatBoost * 0.18);
+      const alphaBoost = 1 + beatBoost * 0.14;
       const bands = computePosterizeBands(posterizePct || 0, posterizeStyle2 || "off");
       const isGraphic = posterizeStyle2 === "graphic";
       const isPop = posterizeStyle2 === "pop";
       const useWarp = warpAmt > 5e-3 && typeof ctx.save === "function" && typeof ctx.restore === "function";
+      const midStop = 0.45 - warpAmt * 0.11;
+      const beatKickAmp = beatBoost * 0.09 * MESH_SIZE;
       let lastStops = 3;
       for (let i = 0; i < blobConfigs.length; i++) {
         const cfg = blobConfigs[i];
-        const cx = (cfg.baseX + Math.sin(phase * cfg.fx + cfg.px) * cfg.ampX) * MESH_SIZE;
-        const cy = (cfg.baseY + Math.cos(phase * cfg.fy + cfg.py) * cfg.ampY) * MESH_SIZE;
+        const kickAng = phase * 0.9 + i * 1.57;
+        const cx = (cfg.baseX + Math.sin(phase * cfg.fx + cfg.px) * cfg.ampX) * MESH_SIZE + Math.cos(kickAng) * beatKickAmp;
+        const cy = (cfg.baseY + Math.cos(phase * cfg.fy + cfg.py) * cfg.ampY) * MESH_SIZE + Math.sin(kickAng) * beatKickAmp;
         const rad = cfg.radius * radiusScale * MESH_SIZE;
         if (useWarp) {
-          const wWave = Math.sin(phase * 1.45 + i * 1.25) * 0.14 + beatBoost * 0.24;
-          const w = wWave * warpAmt;
+          const wWave = Math.sin(phase * 1.85 + i * 1.35) * 0.28 + beatBoost * 0.42;
+          const w = clamp(wWave * warpAmt, -0.55, 0.75);
           const sx = 1 + w;
-          const sy = Math.max(0.55, 1 - w * 0.7);
+          const sy = Math.max(0.45, 1 - w * 0.65);
+          const rot = (Math.cos(phase * 1.35 + i * 1.1) * 0.35 + beatBoost * 0.25 * (i % 2 === 0 ? 1 : -1)) * warpAmt;
           ctx.save();
           if (typeof ctx.translate === "function") ctx.translate(cx, cy);
+          if (typeof ctx.rotate === "function") ctx.rotate(rot);
           if (typeof ctx.scale === "function") ctx.scale(sx, sy);
           if (typeof ctx.translate === "function") ctx.translate(-cx, -cy);
         }
@@ -673,7 +680,7 @@
           lastStops = stopCount + 1;
         } else {
           grad.addColorStop(0, cachedFadeIn[cfg.colorIdx]);
-          grad.addColorStop(0.45, cachedFadeMid[cfg.colorIdx]);
+          grad.addColorStop(midStop, cachedFadeMid[cfg.colorIdx]);
           grad.addColorStop(1, cachedFadeOut[cfg.colorIdx]);
           lastStops = 3;
         }
@@ -798,13 +805,16 @@
         accumMs = 0;
         needsStaticDraw = false;
         const speedMult = o.bgSpeed === void 0 ? 1 : clamp(o.bgSpeed, 0, 2);
-        if (isPlaying2 && speedMult > 0) {
-          phase += stepMs * 1e-3 * speedMult;
+        const beatBoost = isPlaying2 ? clamp(o.beatEnergy || 0, 0, 1) : 0;
+        const warpAmt = isPlaying2 ? clamp(o.beatWarp || 0, 0, 1) : 0;
+        const effectiveSpeed = speedMult + beatBoost * 2.4 + warpAmt * 0.85;
+        if (isPlaying2 && effectiveSpeed > 0) {
+          phase += stepMs * 1e-3 * effectiveSpeed;
         }
         const fadeDone = advanceCrossfade(stepMs);
         renderFrame(
-          isPlaying2 ? o.beatEnergy || 0 : 0,
-          isPlaying2 ? o.beatWarp || 0 : 0,
+          beatBoost,
+          warpAmt,
           o.blur,
           o.contrast,
           o.posterize,
@@ -1083,14 +1093,14 @@
       }
       return "cover_aurora";
     }
-    function isMeshActive() {
+    function isMeshActive2() {
       return getBackdropMode2() !== "cover_art";
     }
     function isCoverBlurActive2() {
       return getBackdropMode2() !== "aurora_mesh";
     }
     function isAuroraMeshEnabled() {
-      return isMeshActive();
+      return isMeshActive2();
     }
     function cleanupCoverLayer(el) {
       if (!el) return;
@@ -1206,13 +1216,13 @@
       if (populateMeshStepOpts) {
         populateMeshStepOpts(_meshStepOpts);
       }
-      _meshStepOpts.enabled = isMeshActive();
+      _meshStepOpts.enabled = isMeshActive2();
       const doc = getDoc();
       _meshStepOpts.hidden = doc ? Boolean(doc.hidden) : false;
       return _meshStepOpts;
     }
     function notifyBackdropMeshDirty2() {
-      if (!backdropMeshRenderer || !isMeshActive()) return;
+      if (!backdropMeshRenderer || !isMeshActive2()) return;
       if (typeof backdropMeshRenderer.markDirty === "function") {
         backdropMeshRenderer.markDirty();
       }
@@ -1392,7 +1402,7 @@
       mountBakedCoverLayer(backdrop, img);
     }
     function stepMesh(deltaMs) {
-      if (!backdropMeshRenderer || !isMeshActive()) return true;
+      if (!backdropMeshRenderer || !isMeshActive2()) return true;
       const meshRes = backdropMeshRenderer.step(deltaMs, fillMeshStepOpts());
       return meshRes ? Boolean(meshRes.settled) : true;
     }
@@ -1418,7 +1428,7 @@
     }
     return {
       getBackdropMode: getBackdropMode2,
-      isMeshActive,
+      isMeshActive: isMeshActive2,
       isCoverBlurActive: isCoverBlurActive2,
       isAuroraMeshEnabled,
       cleanupCoverLayer,
@@ -1453,7 +1463,8 @@
   var GAP_MIN_MS = 3200;
   var INTERLUDE_ENTER_MS = 320;
   var INTERLUDE_COLLAPSE_MS = 400;
-  var INTERLUDE_BREATHE_PERIOD_MS = 3200;
+  var INTERLUDE_BREATHE_PERIOD_MS = 2200;
+  var INTERLUDE_DOT_PHASE_STEP = 0.85;
   function smoothstep(edge0, edge1, x) {
     if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
     const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -1464,9 +1475,9 @@
       envelope: 0,
       breath: 1,
       dots: [
-        { fill: 0, opacity: 0, scale: 1 },
-        { fill: 0, opacity: 0, scale: 1 },
-        { fill: 0, opacity: 0, scale: 1 }
+        { fill: 0, opacity: 0, scale: 1, y: 0, glow: 0 },
+        { fill: 0, opacity: 0, scale: 1, y: 0, glow: 0 },
+        { fill: 0, opacity: 0, scale: 1, y: 0, glow: 0 }
       ]
     };
   }
@@ -1478,14 +1489,20 @@
     const enterEnv = smoothstep(0, INTERLUDE_ENTER_MS, elapsedMs);
     const exitEnv = Number.isFinite(remainingMs) ? smoothstep(0, INTERLUDE_COLLAPSE_MS, remainingMs) : 1;
     const envelope = enterEnv * exitEnv;
-    const breath = reducedMotion2 ? 1 : 0.94 + 0.06 * Math.sin(2 * Math.PI * elapsedMs / INTERLUDE_BREATHE_PERIOD_MS);
+    const waveAngle = 2 * Math.PI * elapsedMs / INTERLUDE_BREATHE_PERIOD_MS;
+    const breath = reducedMotion2 ? 1 : 0.93 + 0.07 * Math.sin(waveAngle);
+    const finalPulse = !reducedMotion2 && Number.isFinite(remainingMs) && remainingMs > INTERLUDE_COLLAPSE_MS && remainingMs < 950 ? Math.sin(smoothstep(950, INTERLUDE_COLLAPSE_MS, remainingMs) * Math.PI) * 0.14 : 0;
     const ranges = DOT_RANGES;
     for (let i = 0; i < 3; i++) {
       const fill = smoothstep(ranges[i][0], ranges[i][1], p);
       const dot = out.dots[i];
+      const dotWave = reducedMotion2 ? 0 : Math.sin(waveAngle - i * INTERLUDE_DOT_PHASE_STEP);
+      const activeSwell = reducedMotion2 ? 0 : Math.sin(fill * Math.PI) * 0.12;
       dot.fill = fill;
-      dot.opacity = (0.28 + 0.7 * fill) * envelope;
-      dot.scale = reducedMotion2 ? 1 : (0.85 + 0.25 * fill) * breath * (0.82 + 0.18 * envelope);
+      dot.opacity = (0.24 + 0.74 * fill) * envelope;
+      dot.scale = reducedMotion2 ? 1 : (0.82 + 0.28 * fill + activeSwell + finalPulse) * (0.93 + 0.07 * dotWave) * (0.82 + 0.18 * envelope);
+      dot.y = reducedMotion2 ? 0 : -3.2 * dotWave * (0.45 + 0.55 * fill) * envelope;
+      dot.glow = fill * (0.68 + 0.32 * (0.5 + 0.5 * dotWave)) * envelope;
     }
     out.envelope = envelope;
     out.breath = breath;
@@ -1744,7 +1761,24 @@
       const sel = this.select;
       const options = Array.from(sel.options || []);
       const currentValue = sel.value;
+      let lastGroupLabel = null;
       options.forEach((opt, index) => {
+        const parent = opt.parentElement;
+        const groupLabel = parent && parent.tagName === "OPTGROUP" ? parent.getAttribute("label") || null : null;
+        if (groupLabel && groupLabel !== lastGroupLabel) {
+          const hdr = document.createElement("div");
+          hdr.className = "paprika-select-group-label";
+          hdr.setAttribute("role", "presentation");
+          hdr.textContent = groupLabel;
+          menu.appendChild(hdr);
+          lastGroupLabel = groupLabel;
+        } else if (!groupLabel && lastGroupLabel !== null) {
+          const sep = document.createElement("div");
+          sep.className = "paprika-select-group-sep";
+          sep.setAttribute("role", "presentation");
+          menu.appendChild(sep);
+          lastGroupLabel = null;
+        }
         const isSelected = opt.value === currentValue || currentValue === "" && opt.selected;
         const isDisabled = Boolean(opt.disabled);
         const item = document.createElement("div");
@@ -2136,34 +2170,34 @@
       k: 115,
       c: 20.5,
       // zeta ~= 0.96
-      yRestRatio: -0.055,
-      yHeldRatio: -0.095,
+      yRestRatio: -0.048,
+      yHeldRatio: -0.088,
       onsetImpulseRatio: 0,
-      sNormal: 1.038,
+      sNormal: 1.03,
       sPassedActive: 1.012,
-      sPeakMax: 1.06
+      sPeakMax: 1.055
     },
     silk_glide: {
       k: 85,
       c: 18.44,
       // zeta = 1.00
-      yRestRatio: -0.045,
-      yHeldRatio: -0.08,
+      yRestRatio: -0.038,
+      yHeldRatio: -0.072,
       onsetImpulseRatio: 0,
-      sNormal: 1.028,
+      sNormal: 1.022,
       sPassedActive: 1.012,
-      sPeakMax: 1.045
+      sPeakMax: 1.042
     },
     kinetic_bounce: {
       k: 175,
       c: 21.7,
       // zeta ~= 0.82
-      yRestRatio: -0.07,
-      yHeldRatio: -0.115,
-      onsetImpulseRatio: 0.25,
-      sNormal: 1.042,
+      yRestRatio: -0.062,
+      yHeldRatio: -0.105,
+      onsetImpulseRatio: 0.14,
+      sNormal: 1.038,
       sPassedActive: 1.012,
-      sPeakMax: 1.08
+      sPeakMax: 1.072
     },
     minimal_fade: {
       k: 0,
@@ -2236,25 +2270,23 @@
   var REVEAL_BLOOM_MIN_DURATION_MS = 340;
   var REVEAL_BLOOM_MAX_DURATION_MS = 900;
   var REVEAL_BLOOM_MIN_CHARS = 3;
-  var REVEAL_BLOOM_OPACITY_END = 0.68;
+  var REVEAL_BLOOM_OPACITY_END = 0.78;
   var REVEAL_LETTER_RISE_MIN_DURATION_MS = 900;
   var REVEAL_LETTER_RISE_MIN_CHARS = 5;
   var REVEAL_LETTER_RISE_MEDIAN_MULT = 1.45;
   var REVEAL_LETTER_RISE_SHORT_LINE_MIN_MS = 1400;
   var REVEAL_LETTER_RISE_STAGGER = 0.62;
   var REVEAL_LETTER_RISE_WINDOW = 0.32;
-  var POP_ATTACK_SPEED_MULT = 1.45;
-  var POP_VEL_NUDGE = 5.5;
-  var POP_ENERGY_VEL_NUDGE = 4;
-  var BLOOM_ATTACK_SPEED_MULT = 1.28;
-  var BLOOM_SETTLE_MULT = 1.1;
-  var BLOOM_VEL_NUDGE = 6.5;
-  var BLOOM_ENERGY_VEL_NUDGE = 8.5;
-  var SWEEP_VEL_NUDGE = 10;
-  var SWEEP_ENERGY_VEL_NUDGE = 6;
+  var POP_ATTACK_SPEED_MULT = 1.15;
+  var POP_VEL_NUDGE = 1.2;
+  var POP_ENERGY_VEL_NUDGE = 1.5;
+  var BLOOM_ATTACK_SPEED_MULT = 0.92;
+  var BLOOM_SETTLE_MULT = 1.18;
+  var BLOOM_ENERGY_VEL_NUDGE = 1.5;
+  var SWEEP_ENERGY_VEL_NUDGE = 1.2;
   var MAX_POP_SCALE = 1.052;
   var MAX_POP_LIFT_RATIO = -0.07;
-  var MAX_BLOOM_SCALE = 1.072;
+  var MAX_BLOOM_SCALE = 1.062;
   var MAX_NORMAL_SCALE = 1.055;
   var MAX_NORMAL_LIFT_RATIO = -0.085;
   var MAX_X_OFFSET_RATIO = 0.045;
@@ -2265,7 +2297,7 @@
     minimal_fade: 0
   };
   function pickWordRevealMode(opts = {}) {
-    if (opts.reducedMotion || opts.isLineSync || opts.hasLetters) return "sweep";
+    if (opts.reducedMotion || opts.isLineSync || opts.hasLetters || opts.isMultiSyllableWord) return "sweep";
     const override = opts.highlightReveal || "dynamic";
     if (override === "sweep") return "sweep";
     if (override === "pop") return "pop";
@@ -2302,16 +2334,14 @@
   function computeWordPopOpacity(progress) {
     const p = clamp2(typeof progress === "number" && Number.isFinite(progress) ? progress : 0, 0, 1);
     if (p <= 0) return 0;
-    if (p >= 0.7) return 1;
-    const t = p / 0.7;
-    const inv = 1 - t;
-    return 1 - inv * inv * inv;
+    if (p >= 0.75) return 1;
+    return smoothstep2(0, 0.75, p);
   }
   function computeWordBloomOpacity(progress) {
     const p = clamp2(typeof progress === "number" && Number.isFinite(progress) ? progress : 0, 0, 1);
     if (p <= 0) return 0;
     if (p >= REVEAL_BLOOM_OPACITY_END) return 1;
-    return 0.22 + 0.78 * smoothstep2(0, REVEAL_BLOOM_OPACITY_END, p);
+    return smoothstep2(0, REVEAL_BLOOM_OPACITY_END, p);
   }
   function computeLetterRevealProgress(charIdx, numChars, progress) {
     if (!Number.isFinite(numChars) || numChars <= 0) return 0;
@@ -2450,7 +2480,7 @@
     const safeSettle = typeof settleMs === "number" && Number.isFinite(settleMs) && settleMs > 0 ? settleMs : BASELINE_SETTLE_MS;
     const baseF = clamp2(BASELINE_SETTLE_MS / safeSettle, 0.25, 3.5);
     const fastWeight = typeof durationMs === "number" && Number.isFinite(durationMs) ? computeFastWeight(durationMs) : 0;
-    const speedMult = 1 + 0.45 * fastWeight;
+    const speedMult = 1 + 0.3 * fastWeight;
     const f = baseF * speedMult;
     return {
       style: key,
@@ -2513,39 +2543,45 @@
     const xRatio = accent ? accent.xRatio : 0;
     const chorusBoost = !accent && opts.isChorus ? CHORUS_SWELL_BOOST : 1;
     if (opts.revealMode === "pop" && popEnabled) {
+      const pPop = clamp2(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
+      const popRise = smoothstep2(0, 0.22, pPop);
+      const popTail = 1 - 0.25 * smoothstep2(0.8, 1, pPop);
+      const popEnv = popRise * popTail;
       return {
-        xTarget: clamp2(xRatio * fontSize * intensity || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
-        yTarget: clamp2(preset.yRestRatio * 1.15 * fontSize * intensity * liftMult || 0, MAX_POP_LIFT_RATIO * fontSize, 0),
-        sTarget: clamp2(1 + (preset.sNormal - 1) * 1.25 * intensity * scaleMult, 1, MAX_POP_SCALE),
-        eTarget: clamp2(1 * glowMult, 0, 1)
+        xTarget: clamp2(xRatio * fontSize * intensity * popEnv || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
+        yTarget: clamp2(preset.yRestRatio * 1.12 * fontSize * intensity * liftMult * popEnv || 0, MAX_POP_LIFT_RATIO * fontSize, 0),
+        sTarget: clamp2(1 + (preset.sNormal - 1) * 1.2 * intensity * scaleMult * popEnv, 1, MAX_POP_SCALE),
+        eTarget: clamp2((0.25 + 0.75 * popRise) * glowMult, 0, 1)
       };
     }
     if (opts.revealMode === "bloom") {
       const pBloom = clamp2(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
-      const bloomEnv = 0.62 + 0.38 * smoothstep2(0, 0.38, pBloom);
-      const liftTarget = popEnabled ? clamp2(preset.yRestRatio * 1.1 * fontSize * intensity * liftMult * bloomEnv || 0, MAX_NORMAL_LIFT_RATIO * fontSize, 0) : 0;
-      const scaleTarget = popEnabled || stretchEnabled ? clamp2(1 + (preset.sPeakMax - 1) * 1.22 * intensity * scaleMult * bloomEnv, 1, MAX_BLOOM_SCALE) : 1;
+      const bloomRise = smoothstep2(0, 0.45, pBloom);
+      const bloomTail = 1 - 0.3 * smoothstep2(0.75, 1, pBloom);
+      const bloomEnv = bloomRise * bloomTail;
+      const liftTarget = popEnabled ? clamp2(preset.yRestRatio * 1.08 * fontSize * intensity * liftMult * bloomEnv || 0, MAX_NORMAL_LIFT_RATIO * fontSize, 0) : 0;
+      const scaleTarget = popEnabled || stretchEnabled ? clamp2(1 + (preset.sPeakMax - 1) * 1.15 * intensity * scaleMult * bloomEnv, 1, MAX_BLOOM_SCALE) : 1;
       return {
         xTarget: 0,
         yTarget: liftTarget,
         sTarget: scaleTarget,
-        eTarget: clamp2(1 * glowMult, 0, 1)
+        eTarget: clamp2((0.2 + 0.8 * bloomRise) * glowMult, 0, 1)
       };
     }
     const p = clamp2(typeof opts.progress === "number" ? opts.progress : 0, 0, 1);
     const fastWeight = computeFastWeight(dur);
     const sustainWeight = computeSustainWeight(dur);
-    const rampEnd = 0.24 - 0.12 * fastWeight;
-    const rise = p > 0 ? Math.max(fastWeight * 0.45, smoothstep2(0, rampEnd, p)) : 0;
+    const rampEnd = 0.34 - 0.12 * fastWeight;
+    const rise = smoothstep2(0, rampEnd, p);
     let xTarget = popEnabled ? xRatio * fontSize * intensity * rise : 0;
     const restY = popEnabled ? preset.yRestRatio * fontSize * intensity * liftMult : 0;
     let yTarget = restY * rise || 0;
     const normalScale = popEnabled ? 1 + (preset.sNormal - 1) * intensity * scaleMult : 1;
     let sTarget = 1 + (normalScale - 1) * rise;
-    let eTarget = clamp2((0.75 + 0.25 * Math.max(rise, fastWeight)) * glowMult, 0, 1);
+    let eTarget = clamp2((0.25 + 0.75 * rise) * glowMult, 0, 1);
     if (stretchEnabled && sustainWeight > 0) {
       let heldEnv = 1;
-      if (p < 0.35) heldEnv = smoothstep2(0, 0.35, p);
+      if (p < 0.38) heldEnv = smoothstep2(0, 0.38, p);
       else if (p > 0.7) heldEnv = 1 - 0.55 * smoothstep2(0.7, 1, p);
       if (popEnabled) {
         const heldExtraY = (preset.yHeldRatio - preset.yRestRatio) * fontSize * sustainWeight * intensity * liftMult;
@@ -2554,7 +2590,13 @@
       const peakBonus = (preset.sPeakMax - 1) * sustainWeight * chorusBoost * intensity * scaleMult;
       const sustainScale = 1 + peakBonus * heldEnv;
       sTarget = Math.max(sTarget, sustainScale);
-      eTarget = clamp2(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
+      eTarget = clamp2(Math.max(eTarget, (0.35 + 0.65 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
+    }
+    if (p > 0.72 && opts.isLineActive) {
+      const tail = smoothstep2(0.72, 1, p) * 0.4;
+      yTarget *= 1 - tail;
+      sTarget = sTarget + (1 - sTarget) * tail;
+      xTarget *= 1 - tail;
     }
     return {
       xTarget: clamp2(xTarget || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
@@ -2701,17 +2743,18 @@
       const isBloomSinging = state === "singing" && opts.revealMode === "bloom";
       const wasBloom = st.lastRevealMode === "bloom" || opts.revealMode === "bloom";
       const passedSettle = safeSettle * (1 + 0.35 * computeSustainWeight(dur)) * (wasBloom ? BLOOM_SETTLE_MULT : 1);
-      const preset = state === "passed" ? resolveSyllablePreset(style, passedSettle) : isPopSinging ? resolveSyllablePreset(style, BASELINE_SETTLE_MS, opts.durationMs) : resolveSyllablePreset(style, Math.min(safeSettle, BASELINE_SETTLE_MS), opts.durationMs);
+      const attackSettle = Math.min(safeSettle, BASELINE_SETTLE_MS) + Math.max(0, safeSettle - BASELINE_SETTLE_MS) * 0.25;
+      const preset = state === "passed" ? resolveSyllablePreset(style, passedSettle) : isPopSinging ? resolveSyllablePreset(style, BASELINE_SETTLE_MS, opts.durationMs) : resolveSyllablePreset(style, attackSettle, opts.durationMs);
       let speedMult = 1;
       const isFastSweep = state === "singing" && opts.revealMode === "sweep" && dur <= REVEAL_FAST_SWEEP_MAX_MS;
       if (state === "passed") {
-        speedMult = wasBloom ? 0.78 : 0.8;
+        speedMult = wasBloom ? 0.76 : 0.8;
       } else if (isPopSinging) {
         speedMult = POP_ATTACK_SPEED_MULT;
       } else if (isBloomSinging) {
         speedMult = BLOOM_ATTACK_SPEED_MULT;
       } else if (isFastSweep) {
-        speedMult = 1.25;
+        speedMult = 1.08;
       } else if (Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx)) {
         const accent = pickWordAccent(
           /** @type {number} */
@@ -2742,22 +2785,20 @@
       st.eTarget = eTarget;
       const progress = typeof opts.progress === "number" && Number.isFinite(opts.progress) ? clamp2(opts.progress, 0, 1) : 0;
       if (isPopSinging && prevState !== "singing" && opts.syllablePopEnabled !== false && intensity > 0) {
-        st.vy -= Math.abs(yTarget) * POP_VEL_NUDGE;
-        st.vs += (sTarget - 1) * POP_VEL_NUDGE;
+        const popLift = Math.abs(clamp2(preset.yRestRatio * 1.12 * fontSize * intensity, MAX_POP_LIFT_RATIO * fontSize, 0));
+        const popScaleBonus = clamp2((preset.sNormal - 1) * 1.2 * intensity, 0, MAX_POP_SCALE - 1);
+        st.vy -= popLift * POP_VEL_NUDGE;
+        st.vs += popScaleBonus * POP_VEL_NUDGE;
         st.ve = Math.max(st.ve, (eTarget - st.e) * POP_ENERGY_VEL_NUDGE);
       } else if (isBloomSinging && prevState !== "singing" && (opts.syllablePopEnabled !== false || opts.syllableStretchEnabled !== false) && intensity > 0) {
-        st.e = Math.max(st.e, 0.55);
-        st.vy -= Math.abs(yTarget) * BLOOM_VEL_NUDGE;
-        st.vs += (sTarget - 1) * BLOOM_VEL_NUDGE;
         st.ve = Math.max(st.ve, (eTarget - st.e) * BLOOM_ENERGY_VEL_NUDGE);
-      } else if (state === "singing" && prevState !== "singing" && opts.syllablePopEnabled !== false && intensity > 0 && progress > 0) {
-        const restLift = Math.abs(clamp2(preset.yRestRatio * fontSize * intensity, MAX_NORMAL_LIFT_RATIO * fontSize, 0));
-        const normalBonus = clamp2((preset.sNormal - 1) * intensity, 0, MAX_NORMAL_SCALE - 1);
-        st.vy -= restLift * SWEEP_VEL_NUDGE;
-        st.vs += normalBonus * SWEEP_VEL_NUDGE;
-        st.ve = Math.max(st.ve, (eTarget - st.e) * SWEEP_ENERGY_VEL_NUDGE);
-      } else if (preset.onsetImpulseRatio > 0 && prevState !== "singing" && state === "singing" && opts.syllablePopEnabled !== false) {
-        st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
+      } else if (state === "singing" && prevState !== "singing" && opts.syllablePopEnabled !== false && intensity > 0) {
+        if (progress > 0) {
+          st.ve = Math.max(st.ve, (eTarget - st.e) * SWEEP_ENERGY_VEL_NUDGE);
+        }
+        if (preset.onsetImpulseRatio > 0) {
+          st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
+        }
       }
       st.prevState = state;
       active.add(sylDom);
@@ -2803,8 +2844,8 @@
           const as = -k * (st.s - st.sTarget) - c * st.vs;
           st.vs += as * h;
           st.s += st.vs * h;
-          const ke = st.eTarget > st.e ? k * 3 : k;
-          const ce = st.eTarget > st.e ? c * Math.SQRT2 * 1.22474487139 : c;
+          const ke = st.eTarget > st.e ? k * 1.5 : k;
+          const ce = st.eTarget > st.e ? c * 1.22474487139 : c;
           const ae = -ke * (st.e - st.eTarget) - ce * st.ve;
           st.ve += ae * h;
           st.e += st.ve * h;
@@ -4848,6 +4889,9 @@
     syncWindowDrag();
     syncLyricsClearance();
     fitLyricLines();
+    if (activeLineIdx >= 0 && lyricDom[activeLineIdx]) {
+      scrollToActiveCluster([activeLineIdx]);
+    }
     if (window.airPipeline) window.airPipeline.resize();
     wakeRenderLoop();
   }
@@ -6138,7 +6182,18 @@
   var bgSkewVx = 0;
   var bgSkewVy = 0;
   function updateBackdropDrift(clampedDt) {
-    if (typeof isCoverBlurActive === "function" && !isCoverBlurActive()) {
+    const _br = getBackdropRenderer();
+    const coverActive = typeof isCoverBlurActive === "function" ? isCoverBlurActive() : true;
+    const meshActive = typeof isMeshActive === "function" ? isMeshActive() : false;
+    const layer = coverActive && _br ? _br.getCurrentCoverLayer() : null;
+    const meshCanvas = meshActive && _br ? _br.getMeshCanvas() : null;
+    const clearLayer = (el) => {
+      if (el && el.classList && el.classList.contains("bg-drift-live")) {
+        el.classList.remove("bg-drift-live");
+        if (el.style) el.style.transform = "";
+      }
+    };
+    if ((!layer || !layer.style) && (!meshCanvas || !meshCanvas.style || meshCanvas.hidden)) {
       bgDriftSpeedVel = 0;
       bgKickVx = 0;
       bgKickVy = 0;
@@ -6147,14 +6202,9 @@
       bgSkewVy = 0;
       return true;
     }
-    const _br = getBackdropRenderer();
-    const layer = _br ? _br.getCurrentCoverLayer() : null;
-    if (!layer || !layer.style) return true;
     if (!isPlaying || reducedMotion || miniMode) {
-      if (layer.classList && layer.classList.contains("bg-drift-live")) {
-        layer.classList.remove("bg-drift-live");
-        layer.style.transform = "";
-      }
+      clearLayer(layer);
+      clearLayer(meshCanvas);
       bgDriftSpeedVel = 0;
       bgKickVx = 0;
       bgKickVy = 0;
@@ -6167,8 +6217,13 @@
     const ambientSpeed = sliderBgSpeed / 100;
     const bgBeatScale = sliderBeat > 0 && beatLevel > 0 ? sliderBeat / 100 * beatMove : 0;
     const warpFrac = sliderBeatWarp / 100 * (sliderBeat > 0 && beatLevel > 0 ? Math.max(0.35, sliderBeat / 100) : 0.35);
-    if (layer.classList && !layer.classList.contains("bg-drift-live")) {
+    const driveMesh = Boolean(meshCanvas && meshCanvas.style && !meshCanvas.hidden && (bgBeatScale > 1e-3 || warpFrac > 1e-3));
+    if (!driveMesh) clearLayer(meshCanvas);
+    if (layer && layer.classList && !layer.classList.contains("bg-drift-live")) {
       layer.classList.add("bg-drift-live");
+    }
+    if (driveMesh && meshCanvas.classList && !meshCanvas.classList.contains("bg-drift-live")) {
+      meshCanvas.classList.add("bg-drift-live");
     }
     if (ambientSpeed <= 1e-3 && bgBeatScale <= 1e-3 && warpFrac <= 1e-3) {
       bgDriftSpeedVel = 0;
@@ -6178,7 +6233,10 @@
       bgKickVy = 0;
       bgRot = 0;
       bgRotVel = 0;
-      layer.style.transform = `scale(1.24) translate3d(0, 0, 0)`;
+      if (layer && layer.style) layer.style.transform = `scale(1.24) translate3d(0, 0, 0)`;
+      return true;
+    }
+    if (!layer && !driveMesh) {
       return true;
     }
     const beatBoost = beatCurrentStrength * bgBeatScale * 3.4;
@@ -6210,6 +6268,7 @@
     const rot = Math.max(-6.5, Math.min(6.5, baseRot + bgRot * beatMove));
     const zoomBoost = Math.sin(p * 1.79) * 0.032 * ambientAmp + Math.abs(beatSpringPos) * 0.045 * bgBeatScale;
     const baseScale = Math.max(1.24, 1.26 + Math.max(0, beatMove - 0.5) * 0.12 + zoomBoost + warpFrac * 0.14);
+    let tf;
     if (warpFrac > 5e-3) {
       const waveX = Math.sin(p * 3.4) * 3.2 + Math.cos(p * 5.7) * 1.8;
       const waveY = Math.cos(p * 2.9 + 0.8) * 2.6 + Math.sin(p * 5.1) * 1.4;
@@ -6218,10 +6277,12 @@
       const squash = (Math.sin(p * 4.1) * 0.065 + Math.abs(beatSpringPos) * 0.08) * warpFrac;
       const sx = baseScale * (1 + squash);
       const sy = baseScale * (1 - squash * 0.72);
-      layer.style.transform = `scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg) skew(${skX.toFixed(2)}deg, ${skY.toFixed(2)}deg)`;
+      tf = `scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg) skew(${skX.toFixed(2)}deg, ${skY.toFixed(2)}deg)`;
     } else {
-      layer.style.transform = `scale(${baseScale.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg)`;
+      tf = `scale(${baseScale.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg)`;
     }
+    if (layer && layer.style) layer.style.transform = tf;
+    if (driveMesh) meshCanvas.style.transform = tf;
     return false;
   }
   function updateBeatSprings(dt) {
@@ -6419,6 +6480,18 @@
     return ms >= moment.ms && ms <= moment.endMs ? moment : null;
   }
   var lastMomentStrengthStr = "";
+  var liveMoment = null;
+  var momentShortEnergy = 0;
+  var momentBaseEnergy = 0.28;
+  var momentHighStreakMs = 0;
+  var momentLowStreakMs = 0;
+  var lastMomentAudioAt = 0;
+  var liveMomentCooldownUntil = 0;
+  function momentSmoothstep(edge0, edge1, x) {
+    if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  }
   function releaseMomentGrade() {
     const body = document.body;
     body.classList.remove("moment-live", "moment-attack");
@@ -6431,6 +6504,13 @@
   function stopMomentEngine() {
     momentPlan = null;
     momentIndex = 0;
+    liveMoment = null;
+    momentShortEnergy = 0;
+    momentBaseEnergy = 0.28;
+    momentHighStreakMs = 0;
+    momentLowStreakMs = 0;
+    lastMomentAudioAt = 0;
+    liveMomentCooldownUntil = 0;
     momentsFired = { total: 0, drop: 0, hook: 0 };
     releaseMomentGrade();
   }
@@ -6440,23 +6520,100 @@
     if (!lyrics || !lyrics.length) return;
     momentPlan = momentStarts(lyrics, beatPlan);
   }
+  function updateLiveAudioMoment(now, sub, mid, high, flux, isDropHit) {
+    const dt = lastMomentAudioAt > 0 ? Math.min(120, Math.max(10, now - lastMomentAudioAt)) : 33;
+    lastMomentAudioAt = now;
+    const instEnergy = Math.min(1, sub * 0.52 + mid * 0.26 + flux * 0.42 + high * 0.08);
+    momentShortEnergy = momentShortEnergy === 0 ? instEnergy : momentShortEnergy * 0.72 + instEnergy * 0.28;
+    momentBaseEnergy = momentBaseEnergy * 0.982 + instEnergy * 0.018;
+    if (momentShortEnergy > 0.58 && sub > 0.42) {
+      momentHighStreakMs += dt;
+      momentLowStreakMs = 0;
+    } else if (momentShortEnergy < 0.22) {
+      momentLowStreakMs += dt;
+      momentHighStreakMs = 0;
+    } else {
+      momentHighStreakMs = Math.max(0, momentHighStreakMs - dt * 0.5);
+      momentLowStreakMs = 0;
+    }
+    if (sliderMoments === 0 || momentLevel === 0 || reducedMotion || miniMode || !isPlaying) {
+      liveMoment = null;
+      return;
+    }
+    const contrast = momentShortEnergy - momentBaseEnergy;
+    if (liveMoment) {
+      if (momentLowStreakMs >= 450 && now > liveMoment.startAt + 700) {
+        liveMoment.endAt = Math.min(liveMoment.endAt, now + 500);
+      } else if (momentShortEnergy > 0.52 && now - liveMoment.startAt < MOMENT_MAX_HOLD_MS) {
+        liveMoment.endAt = Math.min(liveMoment.startAt + MOMENT_MAX_HOLD_MS, Math.max(liveMoment.endAt, now + 1200));
+        liveMoment.strength = Math.max(liveMoment.strength * 0.98, Math.min(1, momentShortEnergy * 1.12));
+      }
+      if (now >= liveMoment.endAt) {
+        liveMoment = null;
+      }
+      return;
+    }
+    if (now < liveMomentCooldownUntil) return;
+    const strongImpact = (isDropHit || sub > 0.62 && flux > 0.34) && contrast > 0.16 && momentShortEnergy > 0.52;
+    const sustainedClimax = momentHighStreakMs >= 300 && contrast > 0.15 && momentShortEnergy > 0.62;
+    if (strongImpact || sustainedClimax) {
+      const kind = strongImpact ? "drop" : "hook";
+      const strength = Math.min(1, Math.max(0.65, momentShortEnergy * 1.18 + (strongImpact ? 0.12 : 0)));
+      const holdMs = strongImpact ? 4800 : 5200;
+      liveMoment = {
+        startAt: now,
+        endAt: now + holdMs,
+        kind,
+        strength,
+        fromLiveAudio: true
+      };
+      liveMomentCooldownUntil = now + 11e3;
+    }
+  }
   function updateMoment(ms) {
     const body = document.body;
     if (sliderMoments === 0 || momentLevel === 0 || reducedMotion || miniMode || !isPlaying || syncGlideInFlight()) {
       if (body.classList.contains("moment-live")) releaseMomentGrade();
       return;
     }
-    const moment = momentAt(ms);
-    if (!moment) {
-      if (body.classList.contains("moment-live")) releaseMomentGrade();
-      return;
+    const now = performance.now();
+    const liveFresh = typeof isLiveAudioFresh === "function" ? isLiveAudioFresh(now) : false;
+    if (liveMoment && (!liveFresh || now >= liveMoment.endAt)) {
+      liveMoment = null;
     }
-    if (moment !== momentLast) {
-      momentLast = moment;
+    let active = liveMoment;
+    let elapsed = 0;
+    let remaining = 0;
+    let baseStrength = 0;
+    if (active) {
+      elapsed = Math.max(0, now - active.startAt);
+      remaining = Math.max(0, active.endAt - now);
+      baseStrength = Math.max(active.strength, Math.min(1, momentShortEnergy * 1.1));
+    } else {
+      const planned = momentAt(ms);
+      if (!planned) {
+        if (body.classList.contains("moment-live")) releaseMomentGrade();
+        return;
+      }
+      if (liveFresh && planned.kind === "hook" && momentShortEnergy < 0.28) {
+        if (body.classList.contains("moment-live")) releaseMomentGrade();
+        return;
+      }
+      active = planned;
+      elapsed = Math.max(0, ms - planned.ms);
+      remaining = Math.max(0, planned.endMs - ms);
+      baseStrength = liveFresh ? Math.min(1, Math.max(planned.strength * 0.85, momentShortEnergy * 1.15)) : planned.strength;
+    }
+    if (active !== momentLast) {
+      momentLast = active;
       momentsFired.total += 1;
-      momentsFired[moment.kind] += 1;
-      if (moment.kind === "drop") {
-        if (window.airPipeline && sliderParticles > 0) window.airPipeline.onBeatImpulse(1.8);
+      momentsFired[active.kind] = (momentsFired[active.kind] || 0) + 1;
+      if (active.kind === "drop") {
+        if (!active.fromLiveAudio && typeof triggerBeatTransient === "function" && sliderBeat > 0 && beatLevel > 0) {
+          triggerBeatTransient(Math.max(0.85, baseStrength), true);
+        } else if (window.airPipeline && sliderParticles > 0) {
+          window.airPipeline.onBeatImpulse(1.8);
+        }
         if (sliderChroma > 0 && !reducedMotion) {
           const chromaScale = sliderChroma / 100;
           chromaAmount = Math.min(1.2, chromaAmount + 0.6 * chromaScale);
@@ -6464,13 +6621,17 @@
         }
       }
     }
-    const depth = sliderMoments / 100 * 0.7;
-    const momentStr = (moment.strength * depth).toFixed(2);
+    const attackEnv = momentSmoothstep(0, active.kind === "drop" ? 260 : 620, elapsed);
+    const releaseEnv = momentSmoothstep(0, 820, remaining);
+    const beatCoupling = sliderBeat > 0 && beatLevel > 0 ? 0.84 + 0.28 * Math.min(1, Math.abs(beatSpringPos)) : 1;
+    const depth = sliderMoments / 100 * 0.78;
+    const effectiveStrength = Math.min(1, baseStrength * depth * attackEnv * releaseEnv * beatCoupling);
+    const momentStr = effectiveStrength.toFixed(2);
     if (momentStr !== lastMomentStrengthStr) {
       lastMomentStrengthStr = momentStr;
       body.style.setProperty("--moment-strength", momentStr);
     }
-    body.classList.toggle("moment-attack", moment.kind === "drop");
+    body.classList.toggle("moment-attack", active.kind === "drop" && elapsed < 900);
     body.classList.add("moment-live");
   }
   function dustHash(i, salt) {
@@ -7249,7 +7410,13 @@
       this._accumDt = 0;
       const ctx = this.ctx;
       const p = this.pool;
-      const targetCount = sliderParticles;
+      const custVisuals = window.customizationModules && window.customizationModules.visuals ? window.customizationModules.visuals : null;
+      const custOpts = custVisuals && custVisuals.options ? custVisuals.options : null;
+      const custCount = custOpts && Number.isFinite(custOpts.particleCount) ? custOpts.particleCount : null;
+      const targetCount = custCount !== null && sliderParticles > 0 ? Math.max(0, Math.min(80, Math.round(custCount * (sliderParticles / 28)))) : sliderParticles;
+      const custSpeedMult = custOpts && Number.isFinite(custOpts.particleSpeed) ? Math.max(0.1, Math.min(3, custOpts.particleSpeed)) : 1;
+      const custSizeMult = custOpts && Number.isFinite(custOpts.particleSize) ? Math.max(0.35, Math.min(3, custOpts.particleSize / 4)) : 1;
+      const custOpacityMult = custOpts && Number.isFinite(custOpts.particleOpacity) ? Math.max(0, Math.min(1, custOpts.particleOpacity / 0.6)) : 1;
       let stasisSpeedMult = 1;
       if (window.customizationModules && window.customizationModules.stasis) {
         stasisSpeedMult = window.customizationModules.stasis.getSpeedMultiplier();
@@ -7264,10 +7431,9 @@
       ctx.scale(this.dpr, this.dpr);
       ctx.clearRect(0, 0, this.width, this.height);
       ctx.globalCompositeOperation = "lighter";
-      if (window.customizationModules && window.customizationModules.visuals) {
-        const custVisuals = window.customizationModules.visuals;
-        const custType = custVisuals.options ? custVisuals.options.particleType : "motes";
-        if (custType === "none") {
+      if (custVisuals) {
+        const custType = custOpts ? custOpts.particleType : "motes";
+        if (custType === "none" || targetCount <= 0) {
           if (this.pool.count > 0) this.pool.clear();
           clearAirSpriteCache();
           ctx.restore();
@@ -7312,8 +7478,8 @@
         const curlY = Math.cos(t * 0.6 + seed * 1.5) * 0.22 - 0.14;
         p.vx[i] = p.vx[i] * 0.95 + curlX * 0.05;
         p.vy[i] = p.vy[i] * 0.95 + curlY * 0.05;
-        const effVx = (p.vx[i] + p.beatVx[i]) * stasisSpeedMult;
-        const effVy = (p.vy[i] + p.beatVy[i]) * stasisSpeedMult;
+        const effVx = (p.vx[i] + p.beatVx[i]) * stasisSpeedMult * custSpeedMult;
+        const effVy = (p.vy[i] + p.beatVy[i]) * stasisSpeedMult * custSpeedMult;
         p.x[i] += effVx * clampedDt * 0.06;
         p.y[i] += effVy * clampedDt * 0.06;
         p.rotSpeed[i] = p.rotSpeed[i] * 0.95 + p.baseRotSpeed[i] * 0.05;
@@ -7348,7 +7514,7 @@
         alpha = Math.min(1, alpha * beatLumBoost);
         const levelMult = Math.min(1, 0.45 + sliderParticles / 80 * 0.55);
         alpha *= levelMult;
-        const opacityFactor = Math.max(0.1, Math.min(1, (sliderParticleOpacity || 80) / 100));
+        const opacityFactor = Math.max(0, Math.min(1, (sliderParticleOpacity || 80) / 100 * custOpacityMult));
         alpha *= opacityFactor;
         if (p.shapeType[i] === 0) {
           alpha *= 0.65;
@@ -7374,7 +7540,7 @@
           }
         }
         const varFactor = Math.max(0, Math.min(1, (sliderParticleSize !== void 0 ? sliderParticleSize : 70) / 100));
-        const baseEffectiveSize = p.meanSize[i] * (1 - varFactor) + p.rawSize[i] * varFactor;
+        const baseEffectiveSize = (p.meanSize[i] * (1 - varFactor) + p.rawSize[i] * varFactor) * custSizeMult;
         const size = baseEffectiveSize * scaleMult;
         const bloom = p.bloom[i] * bloomMult;
         const shape = p.shapeType[i];
@@ -7490,22 +7656,39 @@
     if (str === null || str === void 0) return "";
     return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
   }
+  function safeHttpUrl(raw, fallback = "") {
+    if (raw === null || raw === void 0) return fallback;
+    const s = String(raw).trim();
+    if (!s) return fallback;
+    if (/[\u0000-\u0020\u007f]/.test(s)) return fallback;
+    if (!/^https?:\/\//i.test(s)) return fallback;
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallback;
+      if (!parsed.hostname) return fallback;
+      return s;
+    } catch (_) {
+      return fallback;
+    }
+  }
   function openExternalUrl(url) {
-    if (!url) return;
+    const safe = safeHttpUrl(url);
+    if (!safe) return;
     try {
       if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_external_url === "function") {
-        window.pywebview.api.open_external_url(url);
+        window.pywebview.api.open_external_url(safe);
         return;
       }
     } catch (e) {
       console.warn("pywebview open_external_url failed, falling back:", e);
     }
     try {
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(safe, "_blank", "noopener,noreferrer");
     } catch (e) {
       console.error("Failed to open external url:", e);
     }
   }
+  window.safeHttpUrl = safeHttpUrl;
   window.openExternalUrl = openExternalUrl;
   var currentAttribution = null;
   var currentLyricsSource = "";
@@ -7621,7 +7804,7 @@
       displayLabel = "Unknown";
     }
     if (provider === "unison") {
-      const unisonSongUrl = attr && attr.url ? String(attr.url) : "https://unison.betterlyrics.org";
+      const unisonSongUrl = safeHttpUrl(attr && attr.url, "https://unison.betterlyrics.org");
       badgeEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(unisonSongUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Lyrics from Unison</a>`;
     } else {
       badgeEl.textContent = displayLabel;
@@ -7640,16 +7823,19 @@
       if (makerEl) {
         const uname = formatCreditUsername(unisonSubmitterName);
         const u = attr && attr.maker || {};
-        const url = unisonSubmitterUrl || (u.id ? "https://unison.betterlyrics.org/curator/" + encodeURIComponent(u.id) : "https://unison.betterlyrics.org");
-        makerEl.innerHTML = `submitted by <a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+        const url = safeHttpUrl(unisonSubmitterUrl, u.id ? "https://unison.betterlyrics.org/curator/" + encodeURIComponent(u.id) : "https://unison.betterlyrics.org");
+        const avatar = safeHttpUrl(u.avatar);
+        makerEl.innerHTML = `submitted by <a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
       }
     } else if (attr && attr.maker && (attr.maker.username || attr.maker.id)) {
       if (makerRow) makerRow.style.display = "";
       if (makerEl) {
         const u = attr.maker;
-        const url = u.url || (u.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(u.id) : "https://spicylyrics.org/u/" + encodeURIComponent(u.username));
+        const fallbackUrl = u.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(u.id) : "https://spicylyrics.org/u/" + encodeURIComponent(u.username);
+        const url = safeHttpUrl(u.url, fallbackUrl);
+        const avatar = safeHttpUrl(u.avatar);
         const uname = formatCreditUsername(u.username || u.id);
-        makerEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+        makerEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
       }
     } else {
       if (makerRow) makerRow.style.display = "none";
@@ -7659,9 +7845,11 @@
       if (uploaderRow) uploaderRow.style.display = "";
       if (uploaderEl) {
         const u = attr.uploader;
-        const url = u.url || (u.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(u.id) : "https://spicylyrics.org/u/" + encodeURIComponent(u.username));
+        const fallbackUrl = u.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(u.id) : "https://spicylyrics.org/u/" + encodeURIComponent(u.username);
+        const url = safeHttpUrl(u.url, fallbackUrl);
+        const avatar = safeHttpUrl(u.avatar);
         const uname = formatCreditUsername(u.username || u.id);
-        uploaderEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+        uploaderEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
       }
     } else {
       if (uploaderRow) uploaderRow.style.display = "none";
@@ -7710,9 +7898,11 @@
         const makerItem = document.createElement("span");
         makerItem.className = "lyrics-credit-item";
         const uname = formatCreditUsername(maker.username || maker.id);
-        const mUrl = maker.url || (maker.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(maker.id) : "https://spicylyrics.org/u/" + encodeURIComponent(maker.username));
+        const mFallback = maker.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(maker.id) : "https://spicylyrics.org/u/" + encodeURIComponent(maker.username);
+        const mUrl = safeHttpUrl(maker.url, mFallback);
+        const mAvatar = safeHttpUrl(maker.avatar);
         const rolePrefix = isSameUser ? "Made &amp; uploaded by" : "Made by";
-        makerItem.innerHTML = `${rolePrefix} <a class="lyrics-credit-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+        makerItem.innerHTML = `${rolePrefix} <a class="lyrics-credit-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${mAvatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(mAvatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
         rowEl.appendChild(makerItem);
       }
       if (uploader && (uploader.username || uploader.id) && !isSameUser) {
@@ -7723,8 +7913,10 @@
         const uploaderItem = document.createElement("span");
         uploaderItem.className = "lyrics-credit-item";
         const uname = formatCreditUsername(uploader.username || uploader.id);
-        const uUrl = uploader.url || (uploader.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(uploader.id) : "https://spicylyrics.org/u/" + encodeURIComponent(uploader.username));
-        uploaderItem.innerHTML = `Uploaded by <a class="lyrics-credit-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${uploader.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(uploader.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+        const uFallback = uploader.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(uploader.id) : "https://spicylyrics.org/u/" + encodeURIComponent(uploader.username);
+        const uUrl = safeHttpUrl(uploader.url, uFallback);
+        const uAvatar = safeHttpUrl(uploader.avatar);
+        uploaderItem.innerHTML = `Uploaded by <a class="lyrics-credit-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${uAvatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(uAvatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
         rowEl.appendChild(uploaderItem);
       }
     } else if (provider === "apple_music") {
@@ -7754,13 +7946,15 @@
       descSpan.textContent = "Lyrics provided by Spotify";
       rowEl.appendChild(descSpan);
     } else if (provider === "unison") {
-      const unisonSongUrl = attrObj.url && String(attrObj.url).trim() || "https://unison.betterlyrics.org";
+      const unisonSongUrl = safeHttpUrl(attrObj.url, "https://unison.betterlyrics.org");
       const provSpan = document.createElement("span");
       provSpan.className = "lyrics-credit-provider";
       provSpan.innerHTML = `<a class="lyrics-credit-link" href="${escapeHtml(unisonSongUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Lyrics from Unison</a>`;
       rowEl.appendChild(provSpan);
       const subName = attrObj.submitter_name || maker && (maker.username || maker.id) || "";
-      const subUrl = attrObj.submitter_url || maker && maker.url || (maker && maker.id ? "https://unison.betterlyrics.org/curator/" + encodeURIComponent(maker.id) : "https://unison.betterlyrics.org");
+      const subFallback = maker && maker.id ? "https://unison.betterlyrics.org/curator/" + encodeURIComponent(maker.id) : "https://unison.betterlyrics.org";
+      const subUrl = safeHttpUrl(attrObj.submitter_url || maker && maker.url, subFallback);
+      const subAvatar = maker ? safeHttpUrl(maker.avatar) : "";
       if (subName) {
         const dot = document.createElement("span");
         dot.className = "lyrics-credit-dot";
@@ -7769,13 +7963,13 @@
         const subItem = document.createElement("span");
         subItem.className = "lyrics-credit-item";
         const uname = formatCreditUsername(subName);
-        subItem.innerHTML = `submitted by <a class="lyrics-credit-link" href="${escapeHtml(subUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker && maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+        subItem.innerHTML = `submitted by <a class="lyrics-credit-link" href="${escapeHtml(subUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${subAvatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(subAvatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
         rowEl.appendChild(subItem);
       }
     } else if (provider === "binilyrics" || provider === "better_lyrics" || provider === "better_lyrics_portato") {
       const provSpan = document.createElement("span");
       provSpan.className = "lyrics-credit-provider";
-      const linkUrl = attrObj.url && String(attrObj.url).trim() || "";
+      const linkUrl = safeHttpUrl(attrObj.url);
       if (linkUrl) {
         provSpan.innerHTML = `<a class="lyrics-credit-link" href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">${escapeHtml(providerLabel)}</a>`;
       } else {
@@ -7855,25 +8049,29 @@
     if (isSpicyLyrics) {
       html += `<span class="hud-attr-prov">Spicy Lyrics</span>`;
       if (maker && (maker.username || maker.id)) {
-        const mUrl = maker.url || (maker.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(maker.id) : "https://spicylyrics.org/u/" + encodeURIComponent(maker.username));
+        const mFallback = maker.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(maker.id) : "https://spicylyrics.org/u/" + encodeURIComponent(maker.username);
+        const mUrl = safeHttpUrl(maker.url, mFallback);
+        const mAvatar = safeHttpUrl(maker.avatar);
         const mName = formatCreditUsername(maker.username || maker.id);
         html += `<span class="hud-attr-dot">·</span>`;
         html += `<span class="hud-attr-role">Made by</span>`;
-        html += `<a class="hud-attr-user" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(mName)}">${maker.avatar ? `<img class="hud-attr-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="hud-attr-name">${escapeHtml(mName)}</span></a>`;
+        html += `<a class="hud-attr-user" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(mName)}">${mAvatar ? `<img class="hud-attr-avatar" src="${escapeHtml(mAvatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="hud-attr-name">${escapeHtml(mName)}</span></a>`;
       }
       if (uploader && (uploader.username || uploader.id) && !isSameUser) {
-        const uUrl = uploader.url || (uploader.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(uploader.id) : "https://spicylyrics.org/u/" + encodeURIComponent(uploader.username));
+        const uFallback = uploader.id ? "https://spicylyrics.org/uid/" + encodeURIComponent(uploader.id) : "https://spicylyrics.org/u/" + encodeURIComponent(uploader.username);
+        const uUrl = safeHttpUrl(uploader.url, uFallback);
+        const uAvatar = safeHttpUrl(uploader.avatar);
         const uName = formatCreditUsername(uploader.username || uploader.id);
         html += `<span class="hud-attr-dot">·</span>`;
         html += `<span class="hud-attr-role">Uploaded by</span>`;
-        html += `<a class="hud-attr-user" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uName)}">${uploader.avatar ? `<img class="hud-attr-avatar" src="${escapeHtml(uploader.avatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="hud-attr-name">${escapeHtml(uName)}</span></a>`;
+        html += `<a class="hud-attr-user" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uName)}">${uAvatar ? `<img class="hud-attr-avatar" src="${escapeHtml(uAvatar)}" alt="" onerror="this.style.display='none'">` : ""}<span class="hud-attr-name">${escapeHtml(uName)}</span></a>`;
       }
     } else if (provider === "apple_music") {
       html += `<span class="hud-attr-prov">Apple Music</span>`;
     } else if (provider === "spotify") {
       html += `<span class="hud-attr-prov">Spotify</span>`;
     } else if (provider === "unison") {
-      const uUrl = attrObj.url || "https://unison.betterlyrics.org";
+      const uUrl = safeHttpUrl(attrObj.url, "https://unison.betterlyrics.org");
       html += `<a class="hud-attr-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Unison</span></a>`;
       if (maker && maker.username) {
         const mName = formatCreditUsername(maker.username);
@@ -7882,25 +8080,25 @@
         html += `<span class="hud-attr-name">${escapeHtml(mName)}</span>`;
       }
     } else if (provider === "amll") {
-      const aUrl = attrObj.url || "https://github.com/amll-dev/amll-ttml-db";
+      const aUrl = safeHttpUrl(attrObj.url, "https://github.com/amll-dev/amll-ttml-db");
       html += `<a class="hud-attr-link" href="${escapeHtml(aUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">AMLL TTML DB</span></a>`;
     } else if (provider === "musixmatch") {
-      const mUrl = attrObj.url || "https://www.musixmatch.com";
+      const mUrl = safeHttpUrl(attrObj.url, "https://www.musixmatch.com");
       html += `<a class="hud-attr-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Musixmatch</span></a>`;
     } else if (provider === "netease") {
-      const nUrl = attrObj.url || "https://music.163.com";
+      const nUrl = safeHttpUrl(attrObj.url, "https://music.163.com");
       html += `<a class="hud-attr-link" href="${escapeHtml(nUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">NetEase YRC</span></a>`;
     } else if (provider === "qq_music") {
-      const qUrl = attrObj.url || "https://y.qq.com";
+      const qUrl = safeHttpUrl(attrObj.url, "https://y.qq.com");
       html += `<a class="hud-attr-link" href="${escapeHtml(qUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">QQ Music QRC</span></a>`;
     } else if (provider === "binilyrics") {
-      const bUrl = attrObj.url || "https://lyricsplus.binimum.org";
+      const bUrl = safeHttpUrl(attrObj.url, "https://lyricsplus.binimum.org");
       html += `<a class="hud-attr-link" href="${escapeHtml(bUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">BiniLyrics</span></a>`;
     } else if (provider === "better_lyrics") {
-      const blUrl = attrObj.url || "https://betterlyrics.org";
+      const blUrl = safeHttpUrl(attrObj.url, "https://betterlyrics.org");
       html += `<a class="hud-attr-link" href="${escapeHtml(blUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Better Lyrics</span></a>`;
     } else if (provider === "better_lyrics_portato") {
-      const bpUrl = attrObj.url || "https://betterlyrics.org";
+      const bpUrl = safeHttpUrl(attrObj.url, "https://betterlyrics.org");
       html += `<a class="hud-attr-link" href="${escapeHtml(bpUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Better Lyrics Portato</span></a>`;
     } else if (provider === "lrclib") {
       html += `<a class="hud-attr-link" href="https://lrclib.net" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">LRCLIB</span></a>`;
@@ -8087,6 +8285,34 @@
     if (caret) caret.textContent = open ? "Hide" : "Show";
     if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) renderDiagnostics();
+  }
+  async function clearLyricsCache() {
+    const btn = document.getElementById("qp-clear-lyrics-cache");
+    const status = document.getElementById("qp-clear-cache-status");
+    if (btn) btn.disabled = true;
+    if (status) status.textContent = "Clearing…";
+    try {
+      if (!window.pywebview || !window.pywebview.api || typeof window.pywebview.api.clear_lyrics_cache !== "function") {
+        if (status) status.textContent = "Unavailable";
+        return;
+      }
+      const res = await window.pywebview.api.clear_lyrics_cache();
+      if (res && res.ok) {
+        const lyricsCount = Number.isFinite(res.cleared_lyrics) ? res.cleared_lyrics : 0;
+        const tracksCount = Number.isFinite(res.cleared_tracks) ? res.cleared_tracks : 0;
+        if (status) status.textContent = `Cleared (${lyricsCount}L / ${tracksCount}T)`;
+        if (typeof showToast === "function") {
+          showToast("Lyrics cache cleared (settings preserved)");
+        }
+      } else {
+        if (status) status.textContent = "Failed";
+      }
+    } catch (err) {
+      console.warn("clearLyricsCache failed:", err);
+      if (status) status.textContent = "Failed";
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
   var clickThrough = false;
   window.setClickThrough = function(enabled) {
@@ -9828,6 +10054,10 @@
     return r ? r.getBackdropMode() : "cover_aurora";
   }
   window.getBackdropMode = getBackdropMode;
+  function isMeshActive() {
+    const r = getBackdropRenderer();
+    return r ? r.isMeshActive() : true;
+  }
   function isCoverBlurActive() {
     const r = getBackdropRenderer();
     return r ? r.isCoverBlurActive() : true;
@@ -11776,6 +12006,12 @@
       }, 2400);
     }, { passive: true });
   }
+  function togglePlayback() {
+    if (window.pywebview && window.pywebview.api) {
+      window.pywebview.api.toggle_playback();
+    }
+  }
+  var toggleSimpMusicPlay = togglePlayback;
   function skipNext() {
     if (window.pywebview && window.pywebview.api && window.pywebview.api.skip_next) {
       window.pywebview.api.skip_next();
@@ -12041,17 +12277,17 @@
     } else {
       const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
       const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
-      let anchorY = container.clientHeight * 0.32;
-      const floatEl = document.getElementById("track-float");
-      if (floatEl && getComputedStyle(floatEl).display !== "none") {
-        const fadeTop = parseFloat(getComputedStyle(container).getPropertyValue("--lyrics-fade-top")) || 0;
-        const minAnchorY = fadeTop + lineHeight * 0.5 + 4;
-        const maxAnchorY = container.clientHeight * 0.72;
-        if (minAnchorY > anchorY) {
-          anchorY = Math.min(minAnchorY, maxAnchorY);
-        }
-      }
-      const rawTargetY = Math.max(0, lineCenterY - anchorY);
+      const anchorY = container.clientHeight * 0.32;
+      const rawActiveScale = window.customization && typeof window.customization.get === "function" ? Number(window.customization.get("lyrics.active_scale")) : NaN;
+      const activeScale = Number.isFinite(rawActiveScale) && rawActiveScale >= 1 ? rawActiveScale : 1.08;
+      const fadeTop = parseFloat(getComputedStyle(container).getPropertyValue("--lyrics-fade-top")) || 0;
+      const scaleExpandTop = Math.max(0, activeScale - 1) * 0.5 * lineHeight;
+      const safeTop = Math.min(
+        fadeTop + 36 + scaleExpandTop + 4,
+        Math.max(fadeTop + 8, container.clientHeight * 0.65)
+      );
+      const maxTopTargetY = firstLine.element.offsetTop - safeTop;
+      const rawTargetY = Math.max(0, Math.min(lineCenterY - anchorY, maxTopTargetY));
       const maxScroll = container.scrollHeight > 0 ? Math.max(0, container.scrollHeight - (container.clientHeight || 0)) : Infinity;
       targetScrollY = Math.min(rawTargetY, maxScroll);
     }
@@ -12579,10 +12815,13 @@
     let prevSyl = null;
     for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
       const wDom = lDom.words[wIdx];
-      for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
+      const wordSylCount = wDom.syllables.length;
+      for (let sIdx = 0; sIdx < wordSylCount; sIdx++) {
         const sDom = wDom.syllables[sIdx];
         hydrateSyllable(sDom);
         sDom.prevSyl = prevSyl;
+        sDom.isMultiSyllableWord = wordSylCount > 1;
+        sDom.sylIdxInWord = sIdx;
         const rawText = (sDom.text || sDom.element && sDom.element.textContent || "").trim();
         sDom.isPhraseEnd = /[.,?!;:—…]$/.test(rawText);
         prevSyl = sDom;
@@ -12618,8 +12857,10 @@
       const key = norm(line);
       const repeats = counts.get(key) || 0;
       line.isChorus = key.length >= 8 && repeats >= 2;
-      const wordCount = (line.words || []).length;
-      line.isAdlib = !line.isChorus && !line.isBackground && wordCount <= 2 && repeats < 2 && line.endTimeMs - line.startTimeMs <= 2e3;
+      const textWords = String(line.text || "").trim().split(/\s+/).filter(Boolean).length;
+      const wordCount = Math.max(textWords, (line.words || []).length);
+      const durMs = (line.endTimeMs || 0) - (line.startTimeMs || 0);
+      line.isAdlib = !line.isStatic && !line.isChorus && !line.isBackground && wordCount > 0 && wordCount <= 2 && repeats < 2 && durMs > 0 && durMs <= 2e3;
       if (line.isChorus) chorusLines++;
     }
     return chorusLines;
@@ -12651,12 +12892,12 @@
   function momentStarts(lines, plan) {
     const out = [];
     const phases = plan && plan.phases || [];
-    const MIN_MOMENT_SEP_MS = 22e3;
+    const MIN_MOMENT_SEP_MS = 12e3;
     let lastMomentEnd = -99999;
     for (const phase of phases) {
       if (phase[2] !== "drop") continue;
       const strength = Math.max(0, Math.min(1, phase[3] || 0));
-      if (strength < 0.55) continue;
+      if (strength < 0.5) continue;
       const startMs = phase[0];
       if (startMs - lastMomentEnd < MIN_MOMENT_SEP_MS) continue;
       const holdMs = Math.min(MOMENT_MAX_HOLD_MS, Math.max(2500, phase[1] - startMs));
@@ -12669,7 +12910,7 @@
       const startMs = line.startTimeMs || 0;
       if (out.some((m) => Math.abs(startMs - m.ms) < MIN_MOMENT_SEP_MS || startMs >= m.ms && startMs <= m.endMs)) continue;
       const hookStrength = momentStrengthAt(plan, startMs);
-      if (hookStrength < 0.6) continue;
+      if (hookStrength < 0.55) continue;
       const holdMs = plan ? Math.min(MOMENT_MAX_HOLD_MS, Math.max(2e3, 2 * plan.periodMs)) : MOMENT_HOOK_HOLD_MS;
       out.push({ ms: startMs, endMs: startMs + holdMs, kind: "hook", strength: hookStrength });
     }
@@ -12775,6 +13016,7 @@
       reducedMotion,
       hasLetters: Boolean(sylDom.hasLetters),
       isLineSync: lineSyncActive,
+      isMultiSyllableWord: Boolean(sylDom.isMultiSyllableWord),
       isPhraseEnd: Boolean(sylDom.isPhraseEnd),
       lineIdx: springOpts.lineIdx,
       wordIdx: springOpts.wordIdx,
@@ -12957,11 +13199,13 @@
   var gapStartMs = 0;
   var gapLastOp = ["", "", ""];
   var gapLastTf = ["", "", ""];
+  var gapLastGlow = ["", "", ""];
   var introDotsEls = null;
   var introLastOp = ["", "", ""];
   var introLastTf = ["", "", ""];
+  var introLastGlow = ["", "", ""];
   var GAP_CHIP_HTML = '<span class="gap-dot"></span><span class="gap-dot"></span><span class="gap-dot"></span>';
-  function applyInterludeDots(dotEls, lastOp, lastTf, progress, elapsedMs, remainingMs) {
+  function applyInterludeDots(dotEls, lastOp, lastTf, progress, elapsedMs, remainingMs, lastGlow) {
     if (!dotEls || dotEls.length < 3 || !_computeInterludeDotsState) return;
     const st = _computeInterludeDotsState(
       {
@@ -12983,10 +13227,18 @@
         el.style.opacity = opStr;
       }
       const scStr = d.scale.toFixed(3);
-      const tfStr = reducedMotion ? "none" : `scale3d(${scStr}, ${scStr}, 1)`;
+      const yStr = (d.y || 0).toFixed(2);
+      const tfStr = reducedMotion ? "none" : `translate3d(0, ${yStr}px, 0) scale3d(${scStr}, ${scStr}, 1)`;
       if (lastTf[i] !== tfStr) {
         lastTf[i] = tfStr;
         el.style.transform = tfStr;
+      }
+      if (lastGlow && typeof el.style.setProperty === "function") {
+        const glowStr = (d.glow || 0).toFixed(2);
+        if (lastGlow[i] !== glowStr) {
+          lastGlow[i] = glowStr;
+          el.style.setProperty("--dot-glow", glowStr);
+        }
       }
     }
   }
@@ -12999,6 +13251,7 @@
     gapStartMs = 0;
     gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = "";
     gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = "";
+    gapLastGlow[0] = gapLastGlow[1] = gapLastGlow[2] = "";
     document.querySelectorAll(".gap-indicator").forEach((el) => el.remove());
     document.body.classList.remove("gap-active");
   }
@@ -13066,6 +13319,7 @@
     gapStartMs = 0;
     gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = "";
     gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = "";
+    gapLastGlow[0] = gapLastGlow[1] = gapLastGlow[2] = "";
     const arrived = gapArrived;
     gapArrived = false;
     document.body.classList.remove("gap-active");
@@ -13107,7 +13361,7 @@
     }
     const progress = Math.min(1, Math.max(0, 1 - (remainingMs - GAP_ARRIVE_MS) / gapSpanMs));
     const elapsedMs = Math.max(0, ms - gapStartMs);
-    applyInterludeDots(gapChipDots, gapLastOp, gapLastTf, progress, elapsedMs, remainingMs);
+    applyInterludeDots(gapChipDots, gapLastOp, gapLastTf, progress, elapsedMs, remainingMs, gapLastGlow);
     if (!gapArrived && progress >= 1) {
       gapArrived = true;
       el.classList.add("arrived", "sizing");
@@ -13687,12 +13941,17 @@
     }
     const fluxHit = flux > 0.22;
     const subHit = sub > 0.45 && sub - prevLiveSub > 0.12;
+    let isDropHit = false;
     if ((fluxHit || subHit) && now - lastAudioBeatImpulseAt > 130) {
       lastAudioBeatImpulseAt = now;
       const impulse = Math.min(1, Math.max(flux * 0.9 + sub * 0.35, subHit ? sub * 0.72 : 0));
-      triggerBeatTransient(impulse, sub > 0.72 && flux > 0.45);
+      isDropHit = sub > 0.68 && flux > 0.4;
+      triggerBeatTransient(impulse, isDropHit);
     } else if (high > 0.35 && now - lastAudioBeatImpulseAt > 90 && sliderBeat >= 35) {
       subSpringVel = Math.min(1.2, subSpringVel + high * 0.45);
+    }
+    if (typeof updateLiveAudioMoment === "function") {
+      updateLiveAudioMoment(now, sub, mid, high, flux, isDropHit);
     }
     wakeRenderLoop();
   };
@@ -13807,7 +14066,7 @@
       if (firstStart > GAP_MIN_MS2 && Settings.get("showCountdownChip", "1") !== "0") {
         setIntroDotsDisplay("flex");
         const introProgress = Math.min(1, Math.max(0, ms / Math.max(1, firstStart)));
-        applyInterludeDots(introDotsEls, introLastOp, introLastTf, introProgress, Math.max(0, ms), Math.max(0, firstStart - ms));
+        applyInterludeDots(introDotsEls, introLastOp, introLastTf, introProgress, Math.max(0, ms), Math.max(0, firstStart - ms), introLastGlow);
       } else {
         setIntroDotsDisplay("none");
       }
@@ -15090,6 +15349,7 @@
       applySettingsGroup,
       applyTiltMode,
       applyWindowOpacity,
+      clearLyricsCache,
       cycleAmbient,
       cycleAutoLatency,
       cycleBeatMode,
@@ -15138,6 +15398,8 @@
       toggleFullscreen,
       toggleMiniMode,
       toggleMotion,
+      togglePlayback,
+      toggleSimpMusicPlay,
       toggleTranslations,
       updateArtProgress,
       updateLineDepthOfField,

@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -17,6 +19,12 @@ use crate::storage::UserStateStore;
 
 const MAX_TTML_BYTES: u64 = 10 * 1024 * 1024;
 const TRASH_DIR_NAME: &str = ".trash";
+
+pub type TtmlScanResult = (
+    HashMap<String, TtmlEntry>,
+    HashSet<String>,
+    Option<serde_json::Map<String, Value>>,
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtmlEntry {
@@ -63,9 +71,13 @@ fn norm(text: &str) -> String {
 }
 
 fn filename_title(stem: &str) -> String {
-    let re = Regex::new(
-        r"(?i)[\(\[]\s*(?:official\s*(?:music\s*)?video|official\s*audio|lyrics?|ttml|apple\s*music|remaster(?:ed)?(?:\s*\d{4})?|explicit|clean)\s*[\)\]]"
-    ).unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)[\(\[]\s*(?:official\s*(?:music\s*)?video|official\s*audio|lyrics?|ttml|apple\s*music|remaster(?:ed)?(?:\s*\d{4})?|explicit|clean)\s*[\)\]]",
+        )
+        .unwrap()
+    });
     let s = re.replace_all(stem, " ").replace('_', " ");
     s.split_whitespace()
         .collect::<Vec<_>>()
@@ -75,7 +87,8 @@ fn filename_title(stem: &str) -> String {
 }
 
 fn artist_parts(text: &str) -> HashSet<String> {
-    let re = Regex::new(r"(?i)[,/&]|\band\b|\sfeat\.?\s|\sft\.?\s").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)[,/&]|\band\b|\sfeat\.?\s|\sft\.?\s").unwrap());
     re.split(text)
         .map(norm)
         .filter(|s| !s.is_empty())
@@ -177,15 +190,19 @@ impl TtmlLibrary {
     fn parse_file(&self, path: &Path) -> (Vec<LyricLine>, crate::lyrics::TtmlMeta) {
         let (size, _) = mtime_secs(path);
         if size > MAX_TTML_BYTES {
-            let mut m = crate::lyrics::TtmlMeta::default();
-            m.error = "file too large (max 10MB)".to_string();
+            let m = crate::lyrics::TtmlMeta {
+                error: "file too large (max 10MB)".to_string(),
+                ..Default::default()
+            };
             return (Vec::new(), m);
         }
         match fs::read_to_string(path) {
             Ok(txt) => parse_ttml(&txt, false),
             Err(err) => {
-                let mut m = crate::lyrics::TtmlMeta::default();
-                m.error = format!("could not read file ({err})");
+                let m = crate::lyrics::TtmlMeta {
+                    error: format!("could not read file ({err})"),
+                    ..Default::default()
+                };
                 (Vec::new(), m)
             }
         }
@@ -205,11 +222,7 @@ impl TtmlLibrary {
         &mut self,
         files_snap: &serde_json::Map<String, Value>,
         force: bool,
-    ) -> (
-        HashMap<String, TtmlEntry>,
-        HashSet<String>,
-        Option<serde_json::Map<String, Value>>,
-    ) {
+    ) -> TtmlScanResult {
         let mut index: HashMap<String, TtmlEntry> = files_snap
             .iter()
             .filter_map(|(k, v)| serde_json::from_value::<TtmlEntry>(v.clone()).ok().map(|e| (k.clone(), e)))
@@ -448,7 +461,7 @@ impl TtmlLibrary {
         };
         let active_file = current.as_ref().map(|c| c.file.as_str()).unwrap_or("");
         let mut entries: Vec<TtmlEntry> = index.into_values().collect();
-        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        entries.sort_by_key(|a| a.name.to_lowercase());
         for e in &mut entries {
             if !active_file.is_empty() && e.file == active_file {
                 e.state = current.as_ref().map(|c| c.kind.clone()).unwrap_or_default();
@@ -568,22 +581,222 @@ impl TtmlLibrary {
         json!({ "ok": true, "name": entry.name })
     }
 
-    pub fn reveal(&self, rel: &str) -> bool {
-        let _ = fs::create_dir_all(&self.dir);
-        if !rel.is_empty() && !rel.contains("..") {
-            let target = self.dir.join(rel);
-            if target.is_file() {
-                if let Ok(canon) = fs::canonicalize(&target) {
-                    return std::process::Command::new("explorer.exe")
-                        .arg(format!("/select,{}", canon.to_string_lossy()))
-                        .spawn()
-                        .is_ok();
-                }
+    fn unique_target(&self, name: &str) -> PathBuf {
+        let candidate = self.dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        let stem = candidate
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        let ext = candidate
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        for i in 2..1000 {
+            let alt = self.dir.join(format!("{stem} ({i}){ext}"));
+            if !alt.exists() {
+                return alt;
             }
         }
-        std::process::Command::new("explorer.exe")
-            .arg(&self.dir)
-            .spawn()
-            .is_ok()
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.dir.join(format!("{stem}-{stamp}{ext}"))
+    }
+
+    pub fn add_files(&mut self, paths: &[PathBuf]) -> Value {
+        let _ = fs::create_dir_all(&self.dir);
+        let mut added = Vec::new();
+        let mut skipped = Vec::new();
+        let mut failed = Vec::new();
+        let lib_canon = fs::canonicalize(&self.dir).ok();
+
+        for source in paths {
+            let fname = source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| source.to_string_lossy().to_string());
+            if !source.is_file() {
+                failed.push(json!({ "name": fname, "reason": "not a file" }));
+                continue;
+            }
+            let ext = source
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "ttml" | "xml") {
+                failed.push(json!({ "name": fname, "reason": "not a .ttml file" }));
+                continue;
+            }
+            if let (Some(ref lc), Ok(src_canon)) = (&lib_canon, fs::canonicalize(source)) {
+                if src_canon.parent() == Some(lc.as_path()) {
+                    skipped.push(json!(fname));
+                    continue;
+                }
+            }
+            let target = self.unique_target(&fname);
+            let target_name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&fname)
+                .to_string();
+            if let Err(err) = fs::copy(source, &target) {
+                failed.push(json!({ "name": fname, "reason": err.to_string() }));
+                continue;
+            }
+            let (lines, meta) = self.parse_file(&target);
+            if !meta.error.is_empty() {
+                failed.push(json!({ "name": target_name, "reason": meta.error }));
+            } else {
+                added.push(json!({ "name": target_name, "lines": lines.len() }));
+            }
+        }
+
+        json!({ "added": added, "skipped": skipped, "failed": failed })
+    }
+
+    pub fn pick_files_via_dialog() -> Vec<PathBuf> {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Import TTML Lyrics for Paprika Lyrics'
+$dlg.Filter = 'TTML files (*.ttml;*.xml)|*.ttml;*.xml'
+$dlg.Multiselect = $true
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    $dlg.FileNames | ForEach-Object { Write-Output $_ }
+}
+"#;
+        let mut cmd = Command::new(crate::storage::system_binary_path(
+            r"System32\WindowsPowerShell\v1.0\powershell.exe",
+        ));
+        cmd.args(["-NoProfile", "-STA", "-Command", script]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let Ok(out) = cmd.output() else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    pub fn safe_reveal_target(&self, rel: &str) -> Option<PathBuf> {
+        if rel.is_empty() || rel.contains('\0') {
+            return None;
+        }
+        let path = Path::new(rel);
+        let mut clean = PathBuf::new();
+        for comp in path.components() {
+            match comp {
+                Component::Normal(seg) => clean.push(seg),
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return None;
+                }
+                Component::CurDir => {}
+            }
+        }
+        if clean.as_os_str().is_empty() {
+            return None;
+        }
+        let target = self.dir.join(&clean);
+        if !target.is_file() {
+            return None;
+        }
+        let dir_canon = fs::canonicalize(&self.dir).ok()?;
+        let target_canon = fs::canonicalize(&target).ok()?;
+        if target_canon.starts_with(&dir_canon) {
+            Some(target_canon)
+        } else {
+            None
+        }
+    }
+
+    pub fn reveal(&self, rel: &str) -> bool {
+        let _ = fs::create_dir_all(&self.dir);
+        let explorer = crate::storage::system_binary_path("explorer.exe");
+        if let Some(canon) = self.safe_reveal_target(rel) {
+            return Command::new(&explorer)
+                .arg(format!("/select,{}", canon.to_string_lossy()))
+                .spawn()
+                .is_ok();
+        }
+        Command::new(&explorer).arg(&self.dir).spawn().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_files_copies_skips_and_reports_invalid() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("paprika_ttml_lib_{}_{nanos}", std::process::id()));
+        let lib_dir = base.join("ttml");
+        let src_dir = base.join("src");
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let valid_ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:00.00" end="00:02.00">Hello</p></div></body></tt>"#;
+        let valid_path = src_dir.join("song.ttml");
+        let bad_ext = src_dir.join("notes.txt");
+        let in_lib = lib_dir.join("existing.ttml");
+        fs::write(&valid_path, valid_ttml).unwrap();
+        fs::write(&bad_ext, "nope").unwrap();
+        fs::write(&in_lib, valid_ttml).unwrap();
+
+        let mut lib = TtmlLibrary::new(lib_dir.clone());
+        let report = lib.add_files(&[valid_path, bad_ext, in_lib]);
+        assert_eq!(report["added"].as_array().unwrap().len(), 1);
+        assert_eq!(report["skipped"].as_array().unwrap().len(), 1);
+        assert_eq!(report["failed"].as_array().unwrap().len(), 1);
+        assert!(lib_dir.join("song.ttml").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reveal_target_blocks_absolute_unc_traversal_and_outside_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("paprika_ttml_rev_{}_{nanos}", std::process::id()));
+        let lib_dir = base.join("ttml");
+        let outside = base.join("secret.ttml");
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::write(lib_dir.join("ok.ttml"), b"<tt/>").unwrap();
+        fs::write(&outside, b"<tt/>").unwrap();
+
+        let lib = TtmlLibrary::new(lib_dir.clone());
+        assert!(lib.safe_reveal_target("ok.ttml").is_some());
+        assert!(lib.safe_reveal_target(r"C:\Windows\System32\calc.exe").is_none());
+        assert!(lib.safe_reveal_target(r"\\server\share\file.ttml").is_none());
+        assert!(lib.safe_reveal_target(r"..\secret.ttml").is_none());
+
+        #[cfg(windows)]
+        {
+            let link_path = lib_dir.join("escape.ttml");
+            if std::os::windows::fs::symlink_file(&outside, &link_path).is_ok() {
+                assert!(lib.safe_reveal_target("escape.ttml").is_none());
+            }
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -1730,6 +1730,9 @@ function applyMiniState() {
   syncWindowDrag();   // the mini bar is a drag surface too
   syncLyricsClearance();
   fitLyricLines();    // mini has its own gutters, and therefore its own column width
+  if (activeLineIdx >= 0 && lyricDom[activeLineIdx]) {
+    scrollToActiveCluster([activeLineIdx]);
+  }
   if (window.airPipeline) window.airPipeline.resize();
   wakeRenderLoop();   // entering/leaving mini animates the scroller's padding
 }
@@ -3327,20 +3330,26 @@ let bgSkewVx = 0;
 let bgSkewVy = 0;
 
 function updateBackdropDrift(clampedDt) {
-  if (typeof isCoverBlurActive === 'function' && !isCoverBlurActive()) {
+  const _br = getBackdropRenderer();
+  const coverActive = typeof isCoverBlurActive === 'function' ? isCoverBlurActive() : true;
+  const meshActive = typeof isMeshActive === 'function' ? isMeshActive() : false;
+  const layer = coverActive && _br ? _br.getCurrentCoverLayer() : null;
+  const meshCanvas = meshActive && _br ? _br.getMeshCanvas() : null;
+  const clearLayer = (el) => {
+    if (el && el.classList && el.classList.contains('bg-drift-live')) {
+      el.classList.remove('bg-drift-live');
+      if (el.style) el.style.transform = '';
+    }
+  };
+  if ((!layer || !layer.style) && (!meshCanvas || !meshCanvas.style || meshCanvas.hidden)) {
     bgDriftSpeedVel = 0;
     bgKickVx = 0; bgKickVy = 0; bgRotVel = 0;
     bgSkewVx = 0; bgSkewVy = 0;
     return true;
   }
-  const _br = getBackdropRenderer();
-  const layer = _br ? _br.getCurrentCoverLayer() : null;
-  if (!layer || !layer.style) return true;
   if (!isPlaying || reducedMotion || miniMode) {
-    if (layer.classList && layer.classList.contains('bg-drift-live')) {
-      layer.classList.remove('bg-drift-live');
-      layer.style.transform = '';
-    }
+    clearLayer(layer);
+    clearLayer(meshCanvas);
     bgDriftSpeedVel = 0;
     bgKickVx = 0; bgKickVy = 0; bgRotVel = 0;
     bgSkewVx = 0; bgSkewVy = 0;
@@ -3354,8 +3363,15 @@ function updateBackdropDrift(clampedDt) {
     : 0;
   const warpFrac = (sliderBeatWarp / 100) * (sliderBeat > 0 && beatLevel > 0 ? Math.max(0.35, sliderBeat / 100) : 0.35);
 
-  if (layer.classList && !layer.classList.contains('bg-drift-live')) {
+  // Only drive compositor transform on the mesh canvas when beat movement or warp is active.
+  const driveMesh = Boolean(meshCanvas && meshCanvas.style && !meshCanvas.hidden && (bgBeatScale > 0.001 || warpFrac > 0.001));
+  if (!driveMesh) clearLayer(meshCanvas);
+
+  if (layer && layer.classList && !layer.classList.contains('bg-drift-live')) {
     layer.classList.add('bg-drift-live');
+  }
+  if (driveMesh && meshCanvas.classList && !meshCanvas.classList.contains('bg-drift-live')) {
+    meshCanvas.classList.add('bg-drift-live');
   }
 
   // Only sit completely centered when ambient drift, beat movement, AND warp are all off.
@@ -3363,7 +3379,10 @@ function updateBackdropDrift(clampedDt) {
     bgDriftSpeedVel = 0;
     bgKickX = 0; bgKickY = 0; bgKickVx = 0; bgKickVy = 0;
     bgRot = 0; bgRotVel = 0;
-    layer.style.transform = `scale(1.24) translate3d(0, 0, 0)`;
+    if (layer && layer.style) layer.style.transform = `scale(1.24) translate3d(0, 0, 0)`;
+    return true;
+  }
+  if (!layer && !driveMesh) {
     return true;
   }
 
@@ -3402,6 +3421,7 @@ function updateBackdropDrift(clampedDt) {
   const zoomBoost = Math.sin(p * 1.79) * 0.032 * ambientAmp + Math.abs(beatSpringPos) * 0.045 * bgBeatScale;
   const baseScale = Math.max(1.24, 1.26 + Math.max(0, beatMove - 0.5) * 0.12 + zoomBoost + warpFrac * 0.14);
 
+  let tf;
   if (warpFrac > 0.005) {
     const waveX = Math.sin(p * 3.4) * 3.2 + Math.cos(p * 5.7) * 1.8;
     const waveY = Math.cos(p * 2.9 + 0.8) * 2.6 + Math.sin(p * 5.1) * 1.4;
@@ -3410,10 +3430,12 @@ function updateBackdropDrift(clampedDt) {
     const squash = (Math.sin(p * 4.1) * 0.065 + Math.abs(beatSpringPos) * 0.08) * warpFrac;
     const sx = baseScale * (1 + squash);
     const sy = baseScale * (1 - squash * 0.72);
-    layer.style.transform = `scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg) skew(${skX.toFixed(2)}deg, ${skY.toFixed(2)}deg)`;
+    tf = `scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg) skew(${skX.toFixed(2)}deg, ${skY.toFixed(2)}deg)`;
   } else {
-    layer.style.transform = `scale(${baseScale.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg)`;
+    tf = `scale(${baseScale.toFixed(4)}) translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) rotate(${rot.toFixed(3)}deg)`;
   }
+  if (layer && layer.style) layer.style.transform = tf;
+  if (driveMesh) meshCanvas.style.transform = tf;
   return false;
 }
 
@@ -3666,6 +3688,19 @@ function momentAt(ms) {
 }
 
 let lastMomentStrengthStr = '';
+let liveMoment = null;
+let momentShortEnergy = 0;
+let momentBaseEnergy = 0.28;
+let momentHighStreakMs = 0;
+let momentLowStreakMs = 0;
+let lastMomentAudioAt = 0;
+let liveMomentCooldownUntil = 0;
+
+function momentSmoothstep(edge0, edge1, x) {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
 
 function releaseMomentGrade() {
   const body = document.body;
@@ -3680,6 +3715,13 @@ function releaseMomentGrade() {
 function stopMomentEngine() {
   momentPlan = null;
   momentIndex = 0;
+  liveMoment = null;
+  momentShortEnergy = 0;
+  momentBaseEnergy = 0.28;
+  momentHighStreakMs = 0;
+  momentLowStreakMs = 0;
+  lastMomentAudioAt = 0;
+  liveMomentCooldownUntil = 0;
   momentsFired = { total: 0, drop: 0, hook: 0 };
   releaseMomentGrade();
 }
@@ -3691,23 +3733,121 @@ function startMomentEngine() {
   momentPlan = momentStarts(lyrics, beatPlan);
 }
 
+function updateLiveAudioMoment(now, sub, mid, high, flux, isDropHit) {
+  const dt = lastMomentAudioAt > 0 ? Math.min(120, Math.max(10, now - lastMomentAudioAt)) : 33;
+  lastMomentAudioAt = now;
+
+  const instEnergy = Math.min(1, sub * 0.52 + mid * 0.26 + flux * 0.42 + high * 0.08);
+  momentShortEnergy = momentShortEnergy === 0
+    ? instEnergy
+    : (momentShortEnergy * 0.72 + instEnergy * 0.28);
+  momentBaseEnergy = momentBaseEnergy * 0.982 + instEnergy * 0.018;
+
+  if (momentShortEnergy > 0.58 && sub > 0.42) {
+    momentHighStreakMs += dt;
+    momentLowStreakMs = 0;
+  } else if (momentShortEnergy < 0.22) {
+    momentLowStreakMs += dt;
+    momentHighStreakMs = 0;
+  } else {
+    momentHighStreakMs = Math.max(0, momentHighStreakMs - dt * 0.5);
+    momentLowStreakMs = 0;
+  }
+
+  if (sliderMoments === 0 || momentLevel === 0 || reducedMotion || miniMode || !isPlaying) {
+    liveMoment = null;
+    return;
+  }
+
+  const contrast = momentShortEnergy - momentBaseEnergy;
+  if (liveMoment) {
+    // Gracefully release early if the track drops into a quiet breakdown.
+    if (momentLowStreakMs >= 450 && now > liveMoment.startAt + 700) {
+      liveMoment.endAt = Math.min(liveMoment.endAt, now + 500);
+    } else if (momentShortEnergy > 0.52 && (now - liveMoment.startAt) < MOMENT_MAX_HOLD_MS) {
+      // Ride sustained chorus energy cleanly up to MOMENT_MAX_HOLD_MS.
+      liveMoment.endAt = Math.min(liveMoment.startAt + MOMENT_MAX_HOLD_MS, Math.max(liveMoment.endAt, now + 1200));
+      liveMoment.strength = Math.max(liveMoment.strength * 0.98, Math.min(1, momentShortEnergy * 1.12));
+    }
+    if (now >= liveMoment.endAt) {
+      liveMoment = null;
+    }
+    return;
+  }
+
+  if (now < liveMomentCooldownUntil) return;
+
+  // 1. Beat-locked drop impact: sharp bass/flux transient rising clearly above recent baseline.
+  const strongImpact = (isDropHit || (sub > 0.62 && flux > 0.34)) && contrast > 0.16 && momentShortEnergy > 0.52;
+  // 2. Sustained chorus/climax swell: high energy sustained >= 300ms above baseline.
+  const sustainedClimax = momentHighStreakMs >= 300 && contrast > 0.15 && momentShortEnergy > 0.62;
+
+  if (strongImpact || sustainedClimax) {
+    const kind = strongImpact ? 'drop' : 'hook';
+    const strength = Math.min(1, Math.max(0.65, momentShortEnergy * 1.18 + (strongImpact ? 0.12 : 0)));
+    const holdMs = strongImpact ? 4800 : 5200;
+    liveMoment = {
+      startAt: now,
+      endAt: now + holdMs,
+      kind,
+      strength,
+      fromLiveAudio: true,
+    };
+    liveMomentCooldownUntil = now + 11000;
+  }
+}
+
 function updateMoment(ms) {
   const body = document.body;
   if (sliderMoments === 0 || momentLevel === 0 || reducedMotion || miniMode || !isPlaying || syncGlideInFlight()) {
     if (body.classList.contains('moment-live')) releaseMomentGrade();
     return;
   }
-  const moment = momentAt(ms);
-  if (!moment) {
-    if (body.classList.contains('moment-live')) releaseMomentGrade();
-    return;
+
+  const now = performance.now();
+  const liveFresh = typeof isLiveAudioFresh === 'function' ? isLiveAudioFresh(now) : false;
+  if (liveMoment && (!liveFresh || now >= liveMoment.endAt)) {
+    liveMoment = null;
   }
-  if (moment !== momentLast) {
-    momentLast = moment;
+
+  let active = liveMoment;
+  let elapsed = 0;
+  let remaining = 0;
+  let baseStrength = 0;
+
+  if (active) {
+    elapsed = Math.max(0, now - active.startAt);
+    remaining = Math.max(0, active.endAt - now);
+    baseStrength = Math.max(active.strength, Math.min(1, momentShortEnergy * 1.1));
+  } else {
+    const planned = momentAt(ms);
+    if (!planned) {
+      if (body.classList.contains('moment-live')) releaseMomentGrade();
+      return;
+    }
+    // When live audio is active, suppress false lyric-repeat hooks during quiet/acoustic passages.
+    if (liveFresh && planned.kind === 'hook' && momentShortEnergy < 0.28) {
+      if (body.classList.contains('moment-live')) releaseMomentGrade();
+      return;
+    }
+    active = planned;
+    elapsed = Math.max(0, ms - planned.ms);
+    remaining = Math.max(0, planned.endMs - ms);
+    baseStrength = liveFresh
+      ? Math.min(1, Math.max(planned.strength * 0.85, momentShortEnergy * 1.15))
+      : planned.strength;
+  }
+
+  if (active !== momentLast) {
+    momentLast = active;
     momentsFired.total += 1;
-    momentsFired[moment.kind] += 1;
-    if (moment.kind === 'drop') {
-      if (window.airPipeline && sliderParticles > 0) window.airPipeline.onBeatImpulse(1.8);
+    momentsFired[active.kind] = (momentsFired[active.kind] || 0) + 1;
+    if (active.kind === 'drop') {
+      if (!active.fromLiveAudio && typeof triggerBeatTransient === 'function' && sliderBeat > 0 && beatLevel > 0) {
+        triggerBeatTransient(Math.max(0.85, baseStrength), true);
+      } else if (window.airPipeline && sliderParticles > 0) {
+        window.airPipeline.onBeatImpulse(1.8);
+      }
       if (sliderChroma > 0 && !reducedMotion) {
         const chromaScale = (sliderChroma / 100);
         chromaAmount = Math.min(1.2, chromaAmount + 0.60 * chromaScale);
@@ -3715,13 +3855,21 @@ function updateMoment(ms) {
       }
     }
   }
-  const depth = (sliderMoments / 100) * 0.70;
-  const momentStr = (moment.strength * depth).toFixed(2);
+
+  // Smooth attack/release envelope coupled to the live beat spring (no flat square-wave box).
+  const attackEnv = momentSmoothstep(0, active.kind === 'drop' ? 260 : 620, elapsed);
+  const releaseEnv = momentSmoothstep(0, 820, remaining);
+  const beatCoupling = (sliderBeat > 0 && beatLevel > 0)
+    ? (0.84 + 0.28 * Math.min(1, Math.abs(beatSpringPos)))
+    : 1.0;
+  const depth = (sliderMoments / 100) * 0.78;
+  const effectiveStrength = Math.min(1, baseStrength * depth * attackEnv * releaseEnv * beatCoupling);
+  const momentStr = effectiveStrength.toFixed(2);
   if (momentStr !== lastMomentStrengthStr) {
     lastMomentStrengthStr = momentStr;
     body.style.setProperty('--moment-strength', momentStr);
   }
-  body.classList.toggle('moment-attack', moment.kind === 'drop');
+  body.classList.toggle('moment-attack', active.kind === 'drop' && elapsed < 900);
   body.classList.add('moment-live');
 }
 
@@ -4624,7 +4772,23 @@ class AirParticlePipeline {
 
     const ctx = this.ctx;
     const p = this.pool;
-    const targetCount = sliderParticles;
+    const custVisuals = (window.customizationModules && window.customizationModules.visuals)
+      ? window.customizationModules.visuals
+      : null;
+    const custOpts = custVisuals && custVisuals.options ? custVisuals.options : null;
+    const custCount = (custOpts && Number.isFinite(custOpts.particleCount)) ? custOpts.particleCount : null;
+    const targetCount = (custCount !== null && sliderParticles > 0)
+      ? Math.max(0, Math.min(80, Math.round(custCount * (sliderParticles / 28))))
+      : sliderParticles;
+    const custSpeedMult = (custOpts && Number.isFinite(custOpts.particleSpeed))
+      ? Math.max(0.1, Math.min(3.0, custOpts.particleSpeed))
+      : 1.0;
+    const custSizeMult = (custOpts && Number.isFinite(custOpts.particleSize))
+      ? Math.max(0.35, Math.min(3.0, custOpts.particleSize / 4.0))
+      : 1.0;
+    const custOpacityMult = (custOpts && Number.isFinite(custOpts.particleOpacity))
+      ? Math.max(0.0, Math.min(1.0, custOpts.particleOpacity / 0.6))
+      : 1.0;
 
     let stasisSpeedMult = 1.0;
     if (window.customizationModules && window.customizationModules.stasis) {
@@ -4645,11 +4809,10 @@ class AirParticlePipeline {
     ctx.globalCompositeOperation = 'lighter';
 
     // Interfacing with PluggableParticleEngine:
-    if (window.customizationModules && window.customizationModules.visuals) {
-      const custVisuals = window.customizationModules.visuals;
-      const custType = custVisuals.options ? custVisuals.options.particleType : 'motes';
+    if (custVisuals) {
+      const custType = custOpts ? custOpts.particleType : 'motes';
 
-      if (custType === 'none') {
+      if (custType === 'none' || targetCount <= 0) {
         if (this.pool.count > 0) this.pool.clear();
         clearAirSpriteCache();
         ctx.restore();
@@ -4657,7 +4820,7 @@ class AirParticlePipeline {
       }
 
       if (custType !== 'motes') {
-        // Pluggable type selected (stars, bokeh, ripples, fireflies, vinyl)
+        // Pluggable type selected (bokeh, stars, fireflies)
         window.customizationModules.visuals.render(ctx, this.width, this.height, clampedDt * stasisSpeedMult);
         ctx.restore();
         return;
@@ -4707,9 +4870,9 @@ class AirParticlePipeline {
       p.vx[i] = p.vx[i] * 0.95 + curlX * 0.05;
       p.vy[i] = p.vy[i] * 0.95 + curlY * 0.05;
 
-      // Effective velocity combines base atmospheric curl and smooth beat impulse
-      const effVx = (p.vx[i] + p.beatVx[i]) * stasisSpeedMult;
-      const effVy = (p.vy[i] + p.beatVy[i]) * stasisSpeedMult;
+      // Effective velocity combines base atmospheric curl, Customization drift speed, and smooth beat impulse
+      const effVx = (p.vx[i] + p.beatVx[i]) * stasisSpeedMult * custSpeedMult;
+      const effVy = (p.vy[i] + p.beatVy[i]) * stasisSpeedMult * custSpeedMult;
 
       p.x[i] += effVx * clampedDt * 0.06;
       p.y[i] += effVy * clampedDt * 0.06;
@@ -4762,8 +4925,8 @@ class AirParticlePipeline {
       const levelMult = Math.min(1.0, 0.45 + (sliderParticles / 80) * 0.55);
       alpha *= levelMult;
 
-      // Master particle opacity from settings sub-option
-      const opacityFactor = Math.max(0.10, Math.min(1.0, (sliderParticleOpacity || 80) / 100));
+      // Master particle opacity from settings sub-option + Customization opacity slider
+      const opacityFactor = Math.max(0.0, Math.min(1.0, ((sliderParticleOpacity || 80) / 100) * custOpacityMult));
       alpha *= opacityFactor;
 
       if (p.shapeType[i] === 0) {
@@ -4797,9 +4960,9 @@ class AirParticlePipeline {
         }
       }
 
-      // Compute effective size based on sliderParticleSize (0% = uniform meanSize, 100% = full rawSize variation)
+      // Compute effective size based on sliderParticleSize + Customization base radius
       const varFactor = Math.max(0, Math.min(1.0, (sliderParticleSize !== undefined ? sliderParticleSize : 70) / 100));
-      const baseEffectiveSize = p.meanSize[i] * (1.0 - varFactor) + p.rawSize[i] * varFactor;
+      const baseEffectiveSize = (p.meanSize[i] * (1.0 - varFactor) + p.rawSize[i] * varFactor) * custSizeMult;
       const size = baseEffectiveSize * scaleMult;
 
       const bloom = p.bloom[i] * bloomMult;
@@ -4946,22 +5109,40 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+function safeHttpUrl(raw, fallback = '') {
+  if (raw === null || raw === undefined) return fallback;
+  const s = String(raw).trim();
+  if (!s) return fallback;
+  if (/[\u0000-\u0020\u007f]/.test(s)) return fallback;
+  if (!/^https?:\/\//i.test(s)) return fallback;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return fallback;
+    if (!parsed.hostname) return fallback;
+    return s;
+  } catch (_) {
+    return fallback;
+  }
+}
+
 function openExternalUrl(url) {
-  if (!url) return;
+  const safe = safeHttpUrl(url);
+  if (!safe) return;
   try {
     if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_external_url === 'function') {
-      window.pywebview.api.open_external_url(url);
+      window.pywebview.api.open_external_url(safe);
       return;
     }
   } catch (e) {
     console.warn("pywebview open_external_url failed, falling back:", e);
   }
   try {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    window.open(safe, '_blank', 'noopener,noreferrer');
   } catch (e) {
     console.error("Failed to open external url:", e);
   }
 }
+window.safeHttpUrl = safeHttpUrl;
 window.openExternalUrl = openExternalUrl;
 
 let currentAttribution = null;
@@ -5107,7 +5288,7 @@ function renderCreditsInSettings() {
     displayLabel = 'Unknown';
   }
   if (provider === 'unison') {
-    const unisonSongUrl = (attr && attr.url) ? String(attr.url) : 'https://unison.betterlyrics.org';
+    const unisonSongUrl = safeHttpUrl(attr && attr.url, 'https://unison.betterlyrics.org');
     badgeEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(unisonSongUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Lyrics from Unison</a>`;
   } else {
     badgeEl.textContent = displayLabel;
@@ -5128,16 +5309,19 @@ function renderCreditsInSettings() {
     if (makerEl) {
       const uname = formatCreditUsername(unisonSubmitterName);
       const u = (attr && attr.maker) || {};
-      const url = unisonSubmitterUrl || (u.id ? ('https://unison.betterlyrics.org/curator/' + encodeURIComponent(u.id)) : 'https://unison.betterlyrics.org');
-      makerEl.innerHTML = `submitted by <a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+      const url = safeHttpUrl(unisonSubmitterUrl, u.id ? ('https://unison.betterlyrics.org/curator/' + encodeURIComponent(u.id)) : 'https://unison.betterlyrics.org');
+      const avatar = safeHttpUrl(u.avatar);
+      makerEl.innerHTML = `submitted by <a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
     }
   } else if (attr && attr.maker && (attr.maker.username || attr.maker.id)) {
     if (makerRow) makerRow.style.display = '';
     if (makerEl) {
       const u = attr.maker;
-      const url = u.url || (u.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(u.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(u.username)));
+      const fallbackUrl = u.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(u.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(u.username));
+      const url = safeHttpUrl(u.url, fallbackUrl);
+      const avatar = safeHttpUrl(u.avatar);
       const uname = formatCreditUsername(u.username || u.id);
-      makerEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+      makerEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
     }
   } else {
     if (makerRow) makerRow.style.display = 'none';
@@ -5148,9 +5332,11 @@ function renderCreditsInSettings() {
     if (uploaderRow) uploaderRow.style.display = '';
     if (uploaderEl) {
       const u = attr.uploader;
-      const url = u.url || (u.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(u.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(u.username)));
+      const fallbackUrl = u.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(u.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(u.username));
+      const url = safeHttpUrl(u.url, fallbackUrl);
+      const avatar = safeHttpUrl(u.avatar);
       const uname = formatCreditUsername(u.username || u.id);
-      uploaderEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${u.avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(u.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
+      uploaderEl.innerHTML = `<a class="sp-credit-user-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${avatar ? `<img class="sp-credit-avatar" src="${escapeHtml(avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="sp-credit-username">${escapeHtml(uname)}</span></a>`;
     }
   } else {
     if (uploaderRow) uploaderRow.style.display = 'none';
@@ -5224,9 +5410,11 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
       const makerItem = document.createElement('span');
       makerItem.className = 'lyrics-credit-item';
       const uname = formatCreditUsername(maker.username || maker.id);
-      const mUrl = maker.url || (maker.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(maker.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(maker.username)));
+      const mFallback = maker.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(maker.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(maker.username));
+      const mUrl = safeHttpUrl(maker.url, mFallback);
+      const mAvatar = safeHttpUrl(maker.avatar);
       const rolePrefix = isSameUser ? 'Made &amp; uploaded by' : 'Made by';
-      makerItem.innerHTML = `${rolePrefix} <a class="lyrics-credit-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+      makerItem.innerHTML = `${rolePrefix} <a class="lyrics-credit-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${mAvatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(mAvatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
       rowEl.appendChild(makerItem);
     }
 
@@ -5239,8 +5427,10 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
       const uploaderItem = document.createElement('span');
       uploaderItem.className = 'lyrics-credit-item';
       const uname = formatCreditUsername(uploader.username || uploader.id);
-      const uUrl = uploader.url || (uploader.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(uploader.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(uploader.username)));
-      uploaderItem.innerHTML = `Uploaded by <a class="lyrics-credit-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${uploader.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(uploader.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+      const uFallback = uploader.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(uploader.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(uploader.username));
+      const uUrl = safeHttpUrl(uploader.url, uFallback);
+      const uAvatar = safeHttpUrl(uploader.avatar);
+      uploaderItem.innerHTML = `Uploaded by <a class="lyrics-credit-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${uAvatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(uAvatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
       rowEl.appendChild(uploaderItem);
     }
   } else if (provider === 'apple_music') {
@@ -5274,14 +5464,16 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
     descSpan.textContent = 'Lyrics provided by Spotify';
     rowEl.appendChild(descSpan);
   } else if (provider === 'unison') {
-    const unisonSongUrl = (attrObj.url && String(attrObj.url).trim()) || 'https://unison.betterlyrics.org';
+    const unisonSongUrl = safeHttpUrl(attrObj.url, 'https://unison.betterlyrics.org');
     const provSpan = document.createElement('span');
     provSpan.className = 'lyrics-credit-provider';
     provSpan.innerHTML = `<a class="lyrics-credit-link" href="${escapeHtml(unisonSongUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">Lyrics from Unison</a>`;
     rowEl.appendChild(provSpan);
 
     const subName = attrObj.submitter_name || (maker && (maker.username || maker.id)) || '';
-    const subUrl = attrObj.submitter_url || (maker && maker.url) || (maker && maker.id ? ('https://unison.betterlyrics.org/curator/' + encodeURIComponent(maker.id)) : 'https://unison.betterlyrics.org');
+    const subFallback = maker && maker.id ? ('https://unison.betterlyrics.org/curator/' + encodeURIComponent(maker.id)) : 'https://unison.betterlyrics.org';
+    const subUrl = safeHttpUrl(attrObj.submitter_url || (maker && maker.url), subFallback);
+    const subAvatar = maker ? safeHttpUrl(maker.avatar) : '';
     if (subName) {
       const dot = document.createElement('span');
       dot.className = 'lyrics-credit-dot';
@@ -5291,13 +5483,13 @@ function appendLyricsCredits(containerEl, attr, srcLabel) {
       const subItem = document.createElement('span');
       subItem.className = 'lyrics-credit-item';
       const uname = formatCreditUsername(subName);
-      subItem.innerHTML = `submitted by <a class="lyrics-credit-link" href="${escapeHtml(subUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${maker && maker.avatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
+      subItem.innerHTML = `submitted by <a class="lyrics-credit-link" href="${escapeHtml(subUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uname)}">${subAvatar ? `<img class="lyrics-credit-avatar" src="${escapeHtml(subAvatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="lyrics-credit-username">${escapeHtml(uname)}</span></a>`;
       rowEl.appendChild(subItem);
     }
   } else if (provider === 'binilyrics' || provider === 'better_lyrics' || provider === 'better_lyrics_portato') {
     const provSpan = document.createElement('span');
     provSpan.className = 'lyrics-credit-provider';
-    const linkUrl = (attrObj.url && String(attrObj.url).trim()) || '';
+    const linkUrl = safeHttpUrl(attrObj.url);
     if (linkUrl) {
       provSpan.innerHTML = `<a class="lyrics-credit-link" href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;">${escapeHtml(providerLabel)}</a>`;
     } else {
@@ -5400,25 +5592,29 @@ function renderCornerAttribution() {
   if (isSpicyLyrics) {
     html += `<span class="hud-attr-prov">Spicy Lyrics</span>`;
     if (maker && (maker.username || maker.id)) {
-      const mUrl = maker.url || (maker.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(maker.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(maker.username)));
+      const mFallback = maker.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(maker.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(maker.username));
+      const mUrl = safeHttpUrl(maker.url, mFallback);
+      const mAvatar = safeHttpUrl(maker.avatar);
       const mName = formatCreditUsername(maker.username || maker.id);
       html += `<span class="hud-attr-dot">·</span>`;
       html += `<span class="hud-attr-role">Made by</span>`;
-      html += `<a class="hud-attr-user" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(mName)}">${maker.avatar ? `<img class="hud-attr-avatar" src="${escapeHtml(maker.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="hud-attr-name">${escapeHtml(mName)}</span></a>`;
+      html += `<a class="hud-attr-user" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(mName)}">${mAvatar ? `<img class="hud-attr-avatar" src="${escapeHtml(mAvatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="hud-attr-name">${escapeHtml(mName)}</span></a>`;
     }
     if (uploader && (uploader.username || uploader.id) && !isSameUser) {
-      const uUrl = uploader.url || (uploader.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(uploader.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(uploader.username)));
+      const uFallback = uploader.id ? ('https://spicylyrics.org/uid/' + encodeURIComponent(uploader.id)) : ('https://spicylyrics.org/u/' + encodeURIComponent(uploader.username));
+      const uUrl = safeHttpUrl(uploader.url, uFallback);
+      const uAvatar = safeHttpUrl(uploader.avatar);
       const uName = formatCreditUsername(uploader.username || uploader.id);
       html += `<span class="hud-attr-dot">·</span>`;
       html += `<span class="hud-attr-role">Uploaded by</span>`;
-      html += `<a class="hud-attr-user" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uName)}">${uploader.avatar ? `<img class="hud-attr-avatar" src="${escapeHtml(uploader.avatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="hud-attr-name">${escapeHtml(uName)}</span></a>`;
+      html += `<a class="hud-attr-user" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;" title="${escapeHtml(uName)}">${uAvatar ? `<img class="hud-attr-avatar" src="${escapeHtml(uAvatar)}" alt="" onerror="this.style.display='none'">` : ''}<span class="hud-attr-name">${escapeHtml(uName)}</span></a>`;
     }
   } else if (provider === 'apple_music') {
     html += `<span class="hud-attr-prov">Apple Music</span>`;
   } else if (provider === 'spotify') {
     html += `<span class="hud-attr-prov">Spotify</span>`;
   } else if (provider === 'unison') {
-    const uUrl = attrObj.url || 'https://unison.betterlyrics.org';
+    const uUrl = safeHttpUrl(attrObj.url, 'https://unison.betterlyrics.org');
     html += `<a class="hud-attr-link" href="${escapeHtml(uUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Unison</span></a>`;
     if (maker && maker.username) {
       const mName = formatCreditUsername(maker.username);
@@ -5427,25 +5623,25 @@ function renderCornerAttribution() {
       html += `<span class="hud-attr-name">${escapeHtml(mName)}</span>`;
     }
   } else if (provider === 'amll') {
-    const aUrl = attrObj.url || 'https://github.com/amll-dev/amll-ttml-db';
+    const aUrl = safeHttpUrl(attrObj.url, 'https://github.com/amll-dev/amll-ttml-db');
     html += `<a class="hud-attr-link" href="${escapeHtml(aUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">AMLL TTML DB</span></a>`;
   } else if (provider === 'musixmatch') {
-    const mUrl = attrObj.url || 'https://www.musixmatch.com';
+    const mUrl = safeHttpUrl(attrObj.url, 'https://www.musixmatch.com');
     html += `<a class="hud-attr-link" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Musixmatch</span></a>`;
   } else if (provider === 'netease') {
-    const nUrl = attrObj.url || 'https://music.163.com';
+    const nUrl = safeHttpUrl(attrObj.url, 'https://music.163.com');
     html += `<a class="hud-attr-link" href="${escapeHtml(nUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">NetEase YRC</span></a>`;
   } else if (provider === 'qq_music') {
-    const qUrl = attrObj.url || 'https://y.qq.com';
+    const qUrl = safeHttpUrl(attrObj.url, 'https://y.qq.com');
     html += `<a class="hud-attr-link" href="${escapeHtml(qUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">QQ Music QRC</span></a>`;
   } else if (provider === 'binilyrics') {
-    const bUrl = attrObj.url || 'https://lyricsplus.binimum.org';
+    const bUrl = safeHttpUrl(attrObj.url, 'https://lyricsplus.binimum.org');
     html += `<a class="hud-attr-link" href="${escapeHtml(bUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">BiniLyrics</span></a>`;
   } else if (provider === 'better_lyrics') {
-    const blUrl = attrObj.url || 'https://betterlyrics.org';
+    const blUrl = safeHttpUrl(attrObj.url, 'https://betterlyrics.org');
     html += `<a class="hud-attr-link" href="${escapeHtml(blUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Better Lyrics</span></a>`;
   } else if (provider === 'better_lyrics_portato') {
-    const bpUrl = attrObj.url || 'https://betterlyrics.org';
+    const bpUrl = safeHttpUrl(attrObj.url, 'https://betterlyrics.org');
     html += `<a class="hud-attr-link" href="${escapeHtml(bpUrl)}" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">Better Lyrics Portato</span></a>`;
   } else if (provider === 'lrclib') {
     html += `<a class="hud-attr-link" href="https://lrclib.net" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(this.href); return false;"><span class="hud-attr-prov">LRCLIB</span></a>`;
@@ -10323,17 +10519,21 @@ function scrollToActiveCluster(indices) {
   } else {
     const lineHeight = firstLine.element.offsetHeight || firstLine.element.clientHeight || 0;
     const lineCenterY = firstLine.element.offsetTop + lineHeight * 0.5;
-    let anchorY = container.clientHeight * 0.32;
-    const floatEl = document.getElementById('track-float');
-    if (floatEl && getComputedStyle(floatEl).display !== 'none') {
-      const fadeTop = parseFloat(getComputedStyle(container).getPropertyValue('--lyrics-fade-top')) || 0;
-      const minAnchorY = fadeTop + lineHeight * 0.5 + 4;
-      const maxAnchorY = container.clientHeight * 0.72;
-      if (minAnchorY > anchorY) {
-        anchorY = Math.min(minAnchorY, maxAnchorY);
-      }
-    }
-    const rawTargetY = Math.max(0, lineCenterY - anchorY);
+    const anchorY = container.clientHeight * 0.32;
+    const rawActiveScale = (window.customization && typeof window.customization.get === 'function')
+      ? Number(window.customization.get('lyrics.active_scale'))
+      : NaN;
+    const activeScale = (Number.isFinite(rawActiveScale) && rawActiveScale >= 1) ? rawActiveScale : 1.08;
+    const fadeTop = parseFloat(getComputedStyle(container).getPropertyValue('--lyrics-fade-top')) || 0;
+    // Account for the 36px top mask feather + active-line upward scale expansion so
+    // row 1 of tall wrapped lyrics never clips into or above the top fade in any mode.
+    const scaleExpandTop = Math.max(0, activeScale - 1) * 0.5 * lineHeight;
+    const safeTop = Math.min(
+      fadeTop + 36 + scaleExpandTop + 4,
+      Math.max(fadeTop + 8, container.clientHeight * 0.65)
+    );
+    const maxTopTargetY = firstLine.element.offsetTop - safeTop;
+    const rawTargetY = Math.max(0, Math.min(lineCenterY - anchorY, maxTopTargetY));
     const maxScroll = container.scrollHeight > 0
       ? Math.max(0, container.scrollHeight - (container.clientHeight || 0))
       : Infinity;
@@ -11001,10 +11201,13 @@ function hydrateLine(lDom) {
   let prevSyl = null;
   for (let wIdx = 0; wIdx < lDom.words.length; wIdx++) {
     const wDom = lDom.words[wIdx];
-    for (let sIdx = 0; sIdx < wDom.syllables.length; sIdx++) {
+    const wordSylCount = wDom.syllables.length;
+    for (let sIdx = 0; sIdx < wordSylCount; sIdx++) {
       const sDom = wDom.syllables[sIdx];
       hydrateSyllable(sDom);
       sDom.prevSyl = prevSyl;
+      sDom.isMultiSyllableWord = wordSylCount > 1;
+      sDom.sylIdxInWord = sIdx;
       const rawText = (sDom.text || (sDom.element && sDom.element.textContent) || '').trim();
       sDom.isPhraseEnd = /[.,?!;:—…]$/.test(rawText);
       prevSyl = sDom;
@@ -11050,11 +11253,15 @@ function detectChorusSections(lines) {
     const repeats = counts.get(key) || 0;
     // Two or more performances of the same lyric = a chorus/hook.
     line.isChorus = key.length >= 8 && repeats >= 2;
-    const wordCount = (line.words || []).length;
-    // A short, quick line that never repeats reads as an ad-lib. Repeats are
-    // hooks (a chorus), and long one-word lines are held notes — never asides.
-    line.isAdlib = !line.isChorus && !line.isBackground && wordCount <= 2 &&
-      repeats < 2 && (line.endTimeMs - line.startTimeMs) <= 2000;
+    const textWords = String(line.text || '').trim().split(/\s+/).filter(Boolean).length;
+    const wordCount = Math.max(textWords, (line.words || []).length);
+    const durMs = (line.endTimeMs || 0) - (line.startTimeMs || 0);
+    // A short, quick timed line that never repeats reads as an ad-lib. Repeats
+    // are hooks (a chorus), long one-word lines are held notes, and untimed or
+    // static lines (durMs <= 0) must never be misclassified as ad-libs.
+    line.isAdlib = !line.isStatic && !line.isChorus && !line.isBackground &&
+      wordCount > 0 && wordCount <= 2 && repeats < 2 &&
+      durMs > 0 && durMs <= 2000;
     if (line.isChorus) chorusLines++;
   }
   return chorusLines;
@@ -11110,14 +11317,14 @@ function momentStrengthAt(plan, ms) {
 function momentStarts(lines, plan) {
   const out = [];
   const phases = (plan && plan.phases) || [];
-  const MIN_MOMENT_SEP_MS = 22000;
+  const MIN_MOMENT_SEP_MS = 12000;
   let lastMomentEnd = -99999;
 
   for (const phase of phases) {
     if (phase[2] !== 'drop') continue;
     const strength = Math.max(0, Math.min(1, phase[3] || 0));
     // Only genuine musical drops with high conviction
-    if (strength < 0.55) continue;
+    if (strength < 0.50) continue;
     const startMs = phase[0];
     if (startMs - lastMomentEnd < MIN_MOMENT_SEP_MS) continue;
     const holdMs = Math.min(MOMENT_MAX_HOLD_MS, Math.max(2500, phase[1] - startMs));
@@ -11131,7 +11338,7 @@ function momentStarts(lines, plan) {
     const startMs = line.startTimeMs || 0;
     if (out.some((m) => Math.abs(startMs - m.ms) < MIN_MOMENT_SEP_MS || (startMs >= m.ms && startMs <= m.endMs))) continue;
     const hookStrength = momentStrengthAt(plan, startMs);
-    if (hookStrength < 0.60) continue;
+    if (hookStrength < 0.55) continue;
     const holdMs = plan
       ? Math.min(MOMENT_MAX_HOLD_MS, Math.max(2000, 2 * plan.periodMs))
       : MOMENT_HOOK_HOLD_MS;
@@ -11265,6 +11472,7 @@ function setSyllableState(sylDom, state, fillPct, progress = null, ms = null, lD
         reducedMotion,
         hasLetters: Boolean(sylDom.hasLetters),
         isLineSync: lineSyncActive,
+        isMultiSyllableWord: Boolean(sylDom.isMultiSyllableWord),
         isPhraseEnd: Boolean(sylDom.isPhraseEnd),
         lineIdx: springOpts.lineIdx,
         wordIdx: springOpts.wordIdx,
@@ -11507,13 +11715,15 @@ let gapArrived = false;  // the collapse has started
 let gapStartMs = 0;      // start of the active interlude for elapsedMs / breath
 let gapLastOp = ['', '', ''];
 let gapLastTf = ['', '', ''];
+let gapLastGlow = ['', '', ''];
 let introDotsEls = null;
 let introLastOp = ['', '', ''];
 let introLastTf = ['', '', ''];
+let introLastGlow = ['', '', ''];
 
 const GAP_CHIP_HTML = '<span class="gap-dot"></span><span class="gap-dot"></span><span class="gap-dot"></span>';
 
-function applyInterludeDots(dotEls, lastOp, lastTf, progress, elapsedMs, remainingMs) {
+function applyInterludeDots(dotEls, lastOp, lastTf, progress, elapsedMs, remainingMs, lastGlow) {
   if (!dotEls || dotEls.length < 3 || !_computeInterludeDotsState) return;
   const st = _computeInterludeDotsState(
     {
@@ -11535,10 +11745,18 @@ function applyInterludeDots(dotEls, lastOp, lastTf, progress, elapsedMs, remaini
       el.style.opacity = opStr;
     }
     const scStr = d.scale.toFixed(3);
-    const tfStr = reducedMotion ? 'none' : `scale3d(${scStr}, ${scStr}, 1)`;
+    const yStr = (d.y || 0).toFixed(2);
+    const tfStr = reducedMotion ? 'none' : `translate3d(0, ${yStr}px, 0) scale3d(${scStr}, ${scStr}, 1)`;
     if (lastTf[i] !== tfStr) {
       lastTf[i] = tfStr;
       el.style.transform = tfStr;
+    }
+    if (lastGlow && typeof el.style.setProperty === 'function') {
+      const glowStr = (d.glow || 0).toFixed(2);
+      if (lastGlow[i] !== glowStr) {
+        lastGlow[i] = glowStr;
+        el.style.setProperty('--dot-glow', glowStr);
+      }
     }
   }
 }
@@ -11552,6 +11770,7 @@ function hideGapIndicator() {
   gapStartMs = 0;
   gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = '';
   gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = '';
+  gapLastGlow[0] = gapLastGlow[1] = gapLastGlow[2] = '';
   document.querySelectorAll('.gap-indicator').forEach(el => el.remove());
   document.body.classList.remove('gap-active');
 }
@@ -11623,6 +11842,7 @@ function closeGapChip() {
   gapStartMs = 0;
   gapLastOp[0] = gapLastOp[1] = gapLastOp[2] = '';
   gapLastTf[0] = gapLastTf[1] = gapLastTf[2] = '';
+  gapLastGlow[0] = gapLastGlow[1] = gapLastGlow[2] = '';
   const arrived = gapArrived;
   gapArrived = false;
   document.body.classList.remove('gap-active');
@@ -11675,7 +11895,7 @@ function updateGapIndicator(ms) {
 
   const progress = Math.min(1, Math.max(0, 1 - (remainingMs - GAP_ARRIVE_MS) / gapSpanMs));
   const elapsedMs = Math.max(0, ms - gapStartMs);
-  applyInterludeDots(gapChipDots, gapLastOp, gapLastTf, progress, elapsedMs, remainingMs);
+  applyInterludeDots(gapChipDots, gapLastOp, gapLastTf, progress, elapsedMs, remainingMs, gapLastGlow);
 
   if (!gapArrived && progress >= 1) {
     gapArrived = true;
@@ -12430,12 +12650,17 @@ window.applyAudioFrame = function(frame) {
 
   const fluxHit = flux > 0.22;
   const subHit = sub > 0.45 && (sub - prevLiveSub) > 0.12;
+  let isDropHit = false;
   if ((fluxHit || subHit) && (now - lastAudioBeatImpulseAt) > 130) {
     lastAudioBeatImpulseAt = now;
     const impulse = Math.min(1, Math.max(flux * 0.9 + sub * 0.35, subHit ? sub * 0.72 : 0));
-    triggerBeatTransient(impulse, sub > 0.72 && flux > 0.45);
+    isDropHit = sub > 0.68 && flux > 0.40;
+    triggerBeatTransient(impulse, isDropHit);
   } else if (high > 0.35 && (now - lastAudioBeatImpulseAt) > 90 && sliderBeat >= 35) {
     subSpringVel = Math.min(1.2, subSpringVel + high * 0.45);
+  }
+  if (typeof updateLiveAudioMoment === 'function') {
+    updateLiveAudioMoment(now, sub, mid, high, flux, isDropHit);
   }
   wakeRenderLoop();
 };
@@ -12598,7 +12823,7 @@ function renderProgress(ms) {
     if (firstStart > GAP_MIN_MS && Settings.get('showCountdownChip', '1') !== '0') {
       setIntroDotsDisplay('flex');
       const introProgress = Math.min(1, Math.max(0, ms / Math.max(1, firstStart)));
-      applyInterludeDots(introDotsEls, introLastOp, introLastTf, introProgress, Math.max(0, ms), Math.max(0, firstStart - ms));
+      applyInterludeDots(introDotsEls, introLastOp, introLastTf, introProgress, Math.max(0, ms), Math.max(0, firstStart - ms), introLastGlow);
     } else {
       setIntroDotsDisplay('none');
     }
@@ -14077,6 +14302,7 @@ if (typeof window !== 'undefined') {
     applySettingsGroup,
     applyTiltMode,
     applyWindowOpacity,
+    clearLyricsCache,
     cycleAmbient,
     cycleAutoLatency,
     cycleBeatMode,
@@ -14125,6 +14351,8 @@ if (typeof window !== 'undefined') {
     toggleFullscreen,
     toggleMiniMode,
     toggleMotion,
+    togglePlayback,
+    toggleSimpMusicPlay,
     toggleTranslations,
     updateArtProgress,
     updateLineDepthOfField,

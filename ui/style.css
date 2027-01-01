@@ -197,6 +197,10 @@ html, body {
   animation: none;
 }
 
+.backdrop-mesh-canvas.bg-drift-live {
+  transition: opacity 0.6s var(--island-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
 /* Low-RAM 128x128 fluid mesh backdrop (GPU bilinear upscaled, zero backdrop-filter) */
 .backdrop-mesh-canvas {
   position: absolute;
@@ -1165,26 +1169,20 @@ body.mini .fx-canvas,
 .intro-dots {
   display: none;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   margin-bottom: 34px;
-  padding-left: 2px;
+  padding: 6px 2px;
 }
 
 .intro-dots .dot {
-  width: 6px;
-  height: 6px;
+  position: relative;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.8);
-  animation: pulse-dot 1.4s infinite ease-in-out both;
-}
-
-.intro-dots .dot:nth-child(1) { animation-delay: -0.32s; }
-.intro-dots .dot:nth-child(2) { animation-delay: -0.16s; }
-.intro-dots .dot:nth-child(3) { animation-delay: 0s; }
-
-@keyframes pulse-dot {
-  0%, 80%, 100% { transform: scale(0.8); opacity: 0.4; }
-  40% { transform: scale(1.05); opacity: 0.95; filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.7)); }
+  background: rgba(255, 255, 255, 0.94);
+  opacity: 0.24;
+  transform: translate3d(0, 0, 0) scale3d(0.82, 0.82, 1);
+  will-change: transform, opacity;
 }
 
 /* =========================================================
@@ -1288,14 +1286,31 @@ body.mini .fx-canvas,
 /* Apple Music / AMLL-style progressive breathing interlude dots.
    GPU-only opacity & transform driven by frontend/src/interlude-dots.js. */
 .gap-dot {
+  position: relative;
   width: 11px;
   height: 11px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.94);
-  opacity: 0.28;
-  transform: scale3d(0.85, 0.85, 1);
-  box-shadow: 0 0 12px rgba(255, 255, 255, 0.32);
+  opacity: 0.24;
+  transform: translate3d(0, 0, 0) scale3d(0.82, 0.82, 1);
   will-change: transform, opacity;
+}
+
+.gap-dot::after,
+.intro-dots .dot::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(var(--mesh-accent-rgb, 255, 255, 255), 0.24) 46%,
+    transparent 74%
+  );
+  opacity: var(--dot-glow, 0);
+  pointer-events: none;
+  will-change: opacity;
 }
 
 .loading-box {
@@ -5691,8 +5706,8 @@ body.mini.bar-revealed .mini-buttons {
 /* Tighter gutter, and the mask's fade shortened to match the smaller top gap so
    the first line is not half-erased by it. */
 body.mini #lyrics-container {
-  --lyrics-fade-top: 48px;
-  padding: 46px 18px 90px 20px;
+  --lyrics-fade-top: 12px;
+  padding: 52px 18px 90px 20px;
 }
 
 .reduce-motion .float-art-wrap::after,
@@ -11030,6 +11045,24 @@ body.sidebar-disabled-small .sidebar-floating-tooltip {
   cursor: pointer;
   user-select: none;
   transition: background 110ms ease, color 110ms ease;
+}
+
+.paprika-select-group-label {
+  padding: 6px 10px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.42);
+  pointer-events: none;
+  user-select: none;
+}
+
+.paprika-select-group-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
 }
 
 .paprika-select-option-label {

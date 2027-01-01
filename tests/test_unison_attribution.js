@@ -75,6 +75,7 @@ const attrFixture = {
 
 const sandbox = {
   console,
+  URL,
   window: {},
   document: {
     getElementById: (id) => elements[id] || null,
@@ -99,6 +100,7 @@ const sandbox = {
 vm.createContext(sandbox);
 vm.runInContext(
   [
+    extractFunction(js, 'safeHttpUrl'),
     extractFunction(js, 'resolveAttributionProvider'),
     extractFunction(js, 'renderCreditsInSettings'),
     extractFunction(js, 'appendLyricsCredits'),

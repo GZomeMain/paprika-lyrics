@@ -254,7 +254,10 @@ pub fn parse_response(
     }
 
     let (lines, meta) = parse_kpoetools_lyrics(&payload);
-    if lines.is_empty() || lines_look_corrupt(&lines) {
+    let has_timing = lines
+        .iter()
+        .any(|l| l.start_time_ms > 0.0 || l.end_time_ms > 0.0);
+    if lines.is_empty() || !has_timing || lines_look_corrupt(&lines) {
         return None;
     }
     let is_line_only = payload
@@ -341,9 +344,7 @@ pub async fn fetch_http(
         else {
             return None;
         };
-        let Some(http_resp) = reqwest_to_http_resp(res).await else {
-            return None;
-        };
+        let http_resp = reqwest_to_http_resp(res).await?;
         if let Some(hit) = parse_response(&http_resp, query, cooldown) {
             return Some(hit);
         }

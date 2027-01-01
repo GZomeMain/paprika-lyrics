@@ -127,4 +127,19 @@ assert(custCss.includes(':not([data-reveal="bloom"])'),
   'ui/customization.css leading_edge_bloom must exclude bloom');
 console.log('[PASS] Emphasis bloom diffuse halo and performance guards verified');
 
+// 7. Overlay / Mini Mode Top Clearance & Tall Active Line Clipping Guard
+console.log('\n--- 7. Overlay / Mini Mode Top Clearance & Tall Line Guard ---');
+const miniContainerIdx = css.indexOf('body.mini #lyrics-container {');
+assert(miniContainerIdx !== -1, 'ui/style.css must define body.mini #lyrics-container');
+const miniContainerBlock = css.slice(miniContainerIdx, css.indexOf('}', miniContainerIdx) + 1);
+assert(miniContainerBlock.includes('--lyrics-fade-top: 12px;'),
+  'body.mini #lyrics-container must use compact --lyrics-fade-top: 12px so tall wrapped lines do not lose 84px at the top');
+assert(js.includes('const scaleExpandTop = Math.max(0, activeScale - 1) * 0.5 * lineHeight;'),
+  'scrollToActiveCluster must account for active-line upward scale expansion');
+assert(js.includes('const maxTopTargetY = firstLine.element.offsetTop - safeTop;'),
+  'scrollToActiveCluster must compute maxTopTargetY from top edge and safeTop');
+assert(js.includes('const rawTargetY = Math.max(0, Math.min(lineCenterY - anchorY, maxTopTargetY));'),
+  'scrollToActiveCluster must clamp rawTargetY so row 1 stays below the top fade even when #track-float is hidden');
+console.log('[PASS] Overlay/mini mode top clearance prevents clipping of tall wrapped active lyrics');
+
 console.log('\n>>> ALL LAYOUT & FULLSCREEN REGRESSION CHECKS PASSED SUCCESSFULLY! <<<');

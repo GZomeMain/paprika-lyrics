@@ -281,8 +281,27 @@ class SelectController {
     const sel = this.select;
     const options = Array.from(sel.options || []);
     const currentValue = sel.value;
+    let lastGroupLabel = null;
 
     options.forEach((opt, index) => {
+      const parent = opt.parentElement;
+      const groupLabel = (parent && parent.tagName === 'OPTGROUP')
+        ? (parent.getAttribute('label') || null)
+        : null;
+      if (groupLabel && groupLabel !== lastGroupLabel) {
+        const hdr = document.createElement('div');
+        hdr.className = 'paprika-select-group-label';
+        hdr.setAttribute('role', 'presentation');
+        hdr.textContent = groupLabel;
+        menu.appendChild(hdr);
+        lastGroupLabel = groupLabel;
+      } else if (!groupLabel && lastGroupLabel !== null) {
+        const sep = document.createElement('div');
+        sep.className = 'paprika-select-group-sep';
+        sep.setAttribute('role', 'presentation');
+        menu.appendChild(sep);
+        lastGroupLabel = null;
+      }
       const isSelected = opt.value === currentValue || (currentValue === '' && opt.selected);
       const isDisabled = Boolean(opt.disabled);
 

@@ -30,6 +30,10 @@ const applyAudioBlock = extractSlice(
   'window.applyAudioFrame = function(frame) {',
   'window.setPlaybackState = function(playing) {'
 );
+const momentEngineBlock = extractSlice(
+  'function momentAt(ms) {',
+  '// Room air: GPU Particle Simulation Canvas'
+);
 const scrollOnsetBlock = extractSlice(
   '  const primaryIdx = indices[0];',
   '  wakeRenderLoop();'
@@ -88,6 +92,18 @@ function createBeatSandbox() {
     reducedMotion: false,
     sliderBeat: 80,
     beatLevel: 2,
+    sliderMoments: 65,
+    momentLevel: 2,
+    sliderParticles: 28,
+    sliderChroma: 0,
+    miniMode: false,
+    beatSpringPos: 0,
+    momentPlan: null,
+    momentIndex: 0,
+    momentLast: null,
+    momentsFired: { total: 0, drop: 0, hook: 0 },
+    MOMENT_MAX_HOLD_MS: 8000,
+    syncGlideInFlight: () => false,
     activeScrollLineIdx: -1,
     subSpringVel: 0,
     lineCascadeEngine: null,
@@ -102,12 +118,15 @@ function createBeatSandbox() {
     clearTransients() { transients.length = 0; },
     getBeatStrength() { return props.get('--beat-strength') || ''; },
     hasBeatLive() { return classes.has('beat-live'); },
+    getMomentStrength() { return props.get('--moment-strength') || ''; },
+    hasMomentLive() { return classes.has('moment-live'); },
+    hasMomentAttack() { return classes.has('moment-attack'); },
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
 
   vm.runInContext(
-    `${audioStateBlock}\n${beatEngineBlock}\n${applyAudioBlock}\n` +
+    `${audioStateBlock}\n${beatEngineBlock}\n${momentEngineBlock}\n${applyAudioBlock}\n` +
     `function runScrollOnset(indices) {\n${scrollOnsetBlock}\n}\n`,
     sandbox,
     { filename: 'beat-sync-slice.js' }
@@ -198,6 +217,50 @@ function createBeatSandbox() {
   const grooveTarget = vm.runInContext('beatTargetStrength', s);
   assert(grooveTarget > 0 && grooveTarget < 0.4, `Expected gentle groove target in (0, 0.4), got ${grooveTarget}`);
   console.log('[PASS] Lyric onset emits gentle fallback pulses with and without beatPlan');
+}
+
+// 4. Beat-locked Big Moments: live audio drop detection, quiet hook gating, beat coupling & early breakdown release
+{
+  const s = createBeatSandbox();
+  vm.runInContext(`audioReactiveMode = 'audio-reactive'; beatPlan = null; sliderMoments = 80;`, s);
+
+  // Calm verse baseline (~1.5s) -> should NOT trigger a live moment
+  for (let i = 0; i < 40; i++) {
+    s.advanceTime(33);
+    s.applyAudioFrame({ sub: 0.14, mid: 0.16, high: 0.10, flux: 0.06, active: true });
+  }
+  vm.runInContext('updateMoment(15000);', s);
+  assert.strictEqual(s.hasMomentLive(), false, 'Calm verse must not trigger a Big Moment');
+
+  // Quiet acoustic lyric hook while live audio is quiet -> suppressed
+  vm.runInContext(`momentPlan = [{ ms: 14000, endMs: 18000, kind: 'hook', strength: 0.7 }]; updateMoment(15000);`, s);
+  assert.strictEqual(s.hasMomentLive(), false, 'Quiet acoustic lyric repeat must be suppressed when live audio energy is low');
+
+  // Real bass/flux drop hits -> fires beat-locked live drop immediately
+  for (let i = 0; i < 4; i++) {
+    s.advanceTime(33);
+    s.applyAudioFrame({ sub: 0.85, mid: 0.55, high: 0.35, flux: 0.65, active: true });
+  }
+  s.advanceTime(200);
+  vm.runInContext('beatSpringPos = 0.0; updateMoment(15500);', s);
+  assert.strictEqual(s.hasMomentLive(), true, 'Real bass/flux drop must activate body.moment-live');
+  assert.strictEqual(s.hasMomentAttack(), true, 'Drop onset must set body.moment-attack');
+  const restMomentStr = parseFloat(s.getMomentStrength());
+  vm.runInContext('beatSpringPos = 0.9; updateMoment(15520);', s);
+  const peakMomentStr = parseFloat(s.getMomentStrength());
+  assert(peakMomentStr > restMomentStr, `Big Moment strength must breathe with beatSpringPos (${peakMomentStr} > ${restMomentStr})`);
+
+  // Sudden quiet breakdown releases live moment early instead of hanging for 4.8s
+  s.advanceTime(700);
+  for (let i = 0; i < 20; i++) {
+    s.advanceTime(33);
+    s.applyAudioFrame({ sub: 0.05, mid: 0.06, high: 0.04, flux: 0.02, active: true });
+  }
+  s.advanceTime(550);
+  s.applyAudioFrame({ sub: 0.05, mid: 0.06, high: 0.04, flux: 0.02, active: true });
+  vm.runInContext('updateMoment(17500);', s);
+  assert.strictEqual(s.hasMomentLive(), false, 'Sudden quiet breakdown must release live Big Moment early');
+  console.log('[PASS] Beat-locked Big Moments: live drop detection, quiet hook gating, beat coupling & early breakdown release verified');
 }
 
 console.log('ALL BEAT SYNC TESTS PASSED');

@@ -134,6 +134,7 @@ const mockElements = {
 
 const context = {
   console,
+  URL,
   localStorage: {
     getItem(k) { return storage[k] !== undefined ? storage[k] : null; },
     setItem(k, v) { storage[k] = String(v); },
@@ -180,6 +181,8 @@ vm.runInContext(`
   function escapeHtml(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+
+  ${js.slice(js.indexOf('function safeHttpUrl('), js.indexOf('function openExternalUrl('))}
 
   function formatCreditUsername(nameOrId) {
     if (!nameOrId) return '';
@@ -230,6 +233,17 @@ assert(hudEl.innerHTML.includes('openExternalUrl'), 'Maker link must call openEx
 assert(hudEl.innerHTML.includes('@sync_pro'), 'HUD must show @sync_pro');
 assert(hudEl.innerHTML.includes('https://spicylyrics.org/uid/202'), 'HUD must link to uploader Spicy Lyrics profile');
 pass('HUD correctly formats community sync with "Spicy Lyrics" provider, maker & uploader profiles, avatars, and links');
+
+// Test B2: Unsafe URL schemes (javascript: / data:) must be stripped from href and avatar src
+context.window.setAttr({
+  provider: 'community',
+  maker: { username: 'mallory', id: '999', url: 'javascript:alert(1)', avatar: 'data:image/svg+xml,<svg onload=alert(1)>' }
+});
+context.window.renderCornerAttribution();
+assert(!hudEl.innerHTML.toLowerCase().includes('javascript:'), 'HUD must block javascript: href');
+assert(!hudEl.innerHTML.toLowerCase().includes('data:image'), 'HUD must block data: avatar src');
+assert(hudEl.innerHTML.includes('https://spicylyrics.org/uid/999'), 'HUD must fall back to safe Spicy URL');
+pass('safeHttpUrl blocks javascript: and data: URIs in attribution DOM');
 
 // Test C: Deduplication when maker == uploader (including case insensitivity & string/number ID)
 context.window.setAttr({

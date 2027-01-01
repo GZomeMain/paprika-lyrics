@@ -1407,11 +1407,11 @@
       this.customization = customization || (typeof window !== 'undefined' ? window.customization : null);
 
       this.options = {
-        particleType: 'motes', // 'motes' | 'stars' | 'ripples' | 'bokeh' | 'fireflies' | 'vinyl' | 'none'
-        particleCount: 60,
+        particleType: 'motes', // 'motes' | 'bokeh' | 'stars' | 'fireflies' | 'none'
+        particleCount: 48,
         particleSpeed: 1.0,
-        particleSize: 6.0,
-        particleOpacity: 0.8,
+        particleSize: 4.0,
+        particleOpacity: 0.6,
         particleColor: 'rgba(255, 255, 255, 0.4)',
         colorMode: 'artwork_adaptive',
         accentColor: '#ff3366',
@@ -1564,7 +1564,8 @@
       const prevAccent = this.options.accentColor;
       const prevGlow = this.options.glowTint;
 
-      this.options.particleType = getVal('particleType', 'particle_type', this.options.particleType);
+      const rawType = getVal('particleType', 'particle_type', this.options.particleType);
+      this.options.particleType = (rawType === 'ripples' || rawType === 'vinyl') ? 'motes' : rawType;
       this.options.particleCount = Number(getVal('particleCount', 'particle_count', this.options.particleCount));
       this.options.particleSpeed = Number(getVal('particleSpeed', 'particle_speed', this.options.particleSpeed));
       this.options.particleSize = Number(getVal('particleSize', 'particle_size', this.options.particleSize));
@@ -1729,22 +1730,25 @@
         }
       });
 
-      // 2. Stars: Cosmic starfield with tapered needle rays, soft halo & 3D Z-warp
+      // 2. Stars: Refined celestial stardust with delicate twinkle glints & subtle parallax
       this.registerParticleType('stars', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const r = p.size[i];
+          const beatPulse = p.param2[i] || 0;
+          const glintPhase = Math.sin(p.life[i] * 0.0028 + p.param1[i]);
+          const glint = Math.pow(Math.max(0, glintPhase), 4);
+          const r = p.size[i] * (0.85 + 0.35 * glint + beatPulse * 0.25);
           const rot = p.rot[i];
-          const alpha = p.alpha[i];
-          if (alpha <= 0.005 || r <= 0.5) return;
+          const alpha = Math.min(1.0, p.alpha[i] * (0.45 + 0.55 * glint + beatPulse * 0.35));
+          if (alpha <= 0.005 || r <= 0.4) return;
 
           ctx.save();
           ctx.translate(x, y);
           ctx.rotate(rot);
 
           // Soft celestial aura
-          const haloR = r * 1.65;
+          const haloR = r * 1.85;
           const canDrawImage = typeof ctx.drawImage === 'function';
           const haloSprite = canDrawImage ? this._getSpriteCanvas('star-halo', p.r[i], p.g[i], p.b[i]) : null;
           if (haloSprite) {
@@ -1763,30 +1767,34 @@
             ctx.fill();
           }
 
-          // Needle-tapered 4-point starlight rays
-          const rayW = Math.max(0.45, r * 0.13);
-          ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * 0.78).toFixed(3)})`;
+          // Delicate razor-thin diffraction spikes on the top ~20% hero stars when twinkling
+          const isHeroStar = dustHash(i, 7) > 0.78;
+          if (isHeroStar && r > 1.8 && (glint > 0.15 || beatPulse > 0.1)) {
+            const rayLen = r * (1.1 + 0.55 * glint + 0.35 * beatPulse);
+            const rayW = Math.max(0.28, r * 0.075);
+            ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1.0, alpha * (0.55 + 0.35 * glint)).toFixed(3)})`;
 
-          ctx.beginPath();
-          ctx.moveTo(0, -r * 1.15);
-          ctx.quadraticCurveTo(0, 0, rayW, 0);
-          ctx.quadraticCurveTo(0, 0, 0, r * 1.15);
-          ctx.quadraticCurveTo(0, 0, -rayW, 0);
-          ctx.quadraticCurveTo(0, 0, 0, -r * 1.15);
-          ctx.closePath();
-          ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(0, -rayLen);
+            ctx.quadraticCurveTo(0, 0, rayW, 0);
+            ctx.quadraticCurveTo(0, 0, 0, rayLen);
+            ctx.quadraticCurveTo(0, 0, -rayW, 0);
+            ctx.quadraticCurveTo(0, 0, 0, -rayLen);
+            ctx.closePath();
+            ctx.fill();
 
-          ctx.beginPath();
-          ctx.moveTo(-r * 1.15, 0);
-          ctx.quadraticCurveTo(0, 0, 0, rayW);
-          ctx.quadraticCurveTo(0, 0, r * 1.15, 0);
-          ctx.quadraticCurveTo(0, 0, 0, -rayW);
-          ctx.quadraticCurveTo(0, 0, -r * 1.15, 0);
-          ctx.closePath();
-          ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(-rayLen, 0);
+            ctx.quadraticCurveTo(0, 0, 0, rayW);
+            ctx.quadraticCurveTo(0, 0, rayLen, 0);
+            ctx.quadraticCurveTo(0, 0, 0, -rayW);
+            ctx.quadraticCurveTo(0, 0, -rayLen, 0);
+            ctx.closePath();
+            ctx.fill();
+          }
 
-          // Soft pinpoint core
-          const coreR = Math.max(0.6, r * 0.22);
+          // Crisp pinpoint core
+          const coreR = Math.max(0.55, r * 0.24);
           const coreSprite = canDrawImage ? this._getSpriteCanvas('star-core', 255, 255, 255) : null;
           if (coreSprite) {
             const prevAlpha = ctx.globalAlpha;
@@ -1806,82 +1814,22 @@
           ctx.restore();
         },
         onBeat: (p, i, surge) => {
-          p.rotSpeed[i] += (dustHash(i, 4) - 0.5) * 0.004 * surge;
-          p.beatVy[i] -= (0.15 + dustHash(i, 5) * 0.3) * surge;
-          p.vz[i] += surge * 2.5; // Cosmic warp acceleration along Z axis
+          p.rotSpeed[i] += (dustHash(i, 4) - 0.5) * 0.003 * surge;
+          p.beatVy[i] -= (0.14 + dustHash(i, 5) * 0.28) * surge;
+          p.vz[i] += surge * 2.0;
+          p.param2[i] = Math.min(1.0, (p.param2[i] || 0) + 0.45 * surge);
         }
       });
 
-      // 3. Ripples: Ethereal Concentric Acoustic Fluid Waves
-      this.registerParticleType('ripples', {
-        draw: (ctx, p, i) => {
-          const x = p.x[i];
-          const y = p.y[i];
-          const progress = clamp(p.life[i] / p.maxLife[i], 0, 1);
-          const easeOut = 1 - Math.pow(1 - progress, 2);
-          const currentRadius = p.size[i] * (0.25 + easeOut * 1.85);
-
-          const envelope = Math.sin(progress * Math.PI) * Math.pow(1 - progress, 0.6);
-          const alpha = p.alpha[i] * envelope * 0.45;
-          if (alpha <= 0.003 || currentRadius <= 1) return;
-
-          ctx.save();
-
-          // Soft feathered wave band
-          ctx.lineWidth = Math.max(0.6, 2.0 * (1 - progress * 0.65));
-          ctx.strokeStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(x, y, currentRadius, 0, Math.PI * 2);
-          ctx.stroke();
-
-          // Secondary harmonic trailing ring at ~72% radius
-          const innerRadius = currentRadius * 0.72;
-          const innerAlpha = alpha * 0.55;
-          if (innerRadius > 1 && innerAlpha > 0.003) {
-            ctx.lineWidth = Math.max(0.4, 1.2 * (1 - progress));
-            ctx.strokeStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${innerAlpha.toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(x, y, innerRadius, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-
-          // Subtle center luminous acoustic glow
-          const glowAlpha = alpha * 0.25 * (1 - progress);
-          if (glowAlpha > 0.005) {
-            const glowRadius = Math.max(2, currentRadius * 0.28);
-            const sprite = typeof ctx.drawImage === 'function'
-              ? this._getSpriteCanvas('ripple-glow', p.r[i], p.g[i], p.b[i])
-              : null;
-            if (sprite) {
-              const prevAlpha = ctx.globalAlpha;
-              ctx.globalAlpha = prevAlpha * glowAlpha;
-              ctx.drawImage(sprite, x - glowRadius, y - glowRadius, glowRadius * 2, glowRadius * 2);
-              ctx.globalAlpha = prevAlpha;
-            } else {
-              const grad = ctx.createRadialGradient(x, y, 0, x, y, glowRadius);
-              grad.addColorStop(0, `rgba(255, 255, 255, ${glowAlpha.toFixed(3)})`);
-              grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
-              ctx.fillStyle = grad;
-              ctx.beginPath();
-              ctx.arc(x, y, glowRadius, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-
-          ctx.restore();
-        },
-        onBeat: (p, i, surge) => {
-          p.size[i] = Math.min(240, p.size[i] + surge * 18);
-        }
-      });
-
-      // 4. Bokeh: True out-of-focus optical lens discs with feathered rim caustics
+      // 3. Bokeh: True out-of-focus optical lens discs with feathered rim caustics & beat breathing
       this.registerParticleType('bokeh', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const r = p.size[i] * 1.6;
-          const alpha = p.alpha[i] * 0.48;
+          const beatSwell = p.param2[i] || 0;
+          const breath = 1.0 + 0.06 * Math.sin(p.life[i] * 0.0012 + p.param1[i]) + beatSwell * 0.16;
+          const r = p.size[i] * 1.55 * breath;
+          const alpha = Math.min(1.0, p.alpha[i] * (0.44 + beatSwell * 0.18));
           if (alpha <= 0.005 || r <= 1) return;
 
           const sprite = typeof ctx.drawImage === 'function'
@@ -1908,21 +1856,24 @@
           ctx.fill();
         },
         onBeat: (p, i, surge) => {
-          p.beatVy[i] -= 0.1 * surge;
+          p.beatVy[i] -= (0.16 + dustHash(i, 6) * 0.22) * surge;
+          p.param2[i] = Math.min(1.0, (p.param2[i] || 0) + 0.42 * surge);
         }
       });
 
-      // 5. Fireflies: Organic bioluminescent wanderers with warm incandescent core
+      // 4. Fireflies: Organic bioluminescent wanderers with asymmetric pulse & lyric attraction
       this.registerParticleType('fireflies', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const r = p.size[i] * 0.85;
-          const pulse = 0.60 + 0.40 * Math.sin(p.life[i] * 0.0055 + p.param1[i]);
-          const alpha = p.alpha[i] * pulse;
+          const beatPulse = p.param2[i] || 0;
+          const rawWave = 0.5 + 0.5 * Math.sin(p.life[i] * 0.0036 + p.param1[i]);
+          const bioGlow = 0.25 + 0.75 * Math.pow(rawWave, 2.1);
+          const r = p.size[i] * (0.76 + 0.24 * bioGlow + beatPulse * 0.24);
+          const alpha = Math.min(1.0, p.alpha[i] * (bioGlow + beatPulse * 0.35));
           if (alpha <= 0.005 || r <= 0.2) return;
 
-          const glowR = r * 2.6;
+          const glowR = r * 2.7;
           const sprite = typeof ctx.drawImage === 'function'
             ? this._getSpriteCanvas('firefly', p.r[i], p.g[i], p.b[i])
             : null;
@@ -1935,9 +1886,9 @@
           }
 
           const grad = ctx.createRadialGradient(x, y, 0, x, y, glowR);
-          grad.addColorStop(0, `rgba(255, 252, 220, ${(alpha * 0.96).toFixed(3)})`);
-          grad.addColorStop(0.22, `rgba(255, 235, 140, ${(alpha * 0.72).toFixed(3)})`);
-          grad.addColorStop(0.55, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.28).toFixed(3)})`);
+          grad.addColorStop(0, `rgba(255, 252, 224, ${(alpha * 0.98).toFixed(3)})`);
+          grad.addColorStop(0.20, `rgba(255, 232, 138, ${(alpha * 0.74).toFixed(3)})`);
+          grad.addColorStop(0.52, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.26).toFixed(3)})`);
           grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
 
           ctx.fillStyle = grad;
@@ -1947,35 +1898,65 @@
         },
         onBeat: (p, i, surge) => {
           const angle = Math.random() * Math.PI * 2;
-          p.beatVx[i] += Math.cos(angle) * 0.35 * surge;
-          p.beatVy[i] += Math.sin(angle) * 0.35 * surge;
+          p.beatVx[i] += Math.cos(angle) * 0.38 * surge;
+          p.beatVy[i] += Math.sin(angle) * 0.38 * surge;
+          p.param2[i] = Math.min(1.0, (p.param2[i] || 0) + 0.50 * surge);
         }
       });
 
-      // 6. Vinyl: Subtle analog micro-groove arc glints and dust motes
-      this.registerParticleType('vinyl', {
+      // 5. Embers: Buoyant rising warm concert sparks with thermal sway & beat-surge trails
+      this.registerParticleType('embers', {
         draw: (ctx, p, i) => {
           const x = p.x[i];
           const y = p.y[i];
-          const alpha = p.alpha[i] * 0.55;
-          if (alpha <= 0.005) return;
+          const beatFlare = p.param2[i] || 0;
+          const flicker = 0.72 + 0.28 * Math.sin(p.life[i] * 0.011 + p.param1[i]);
+          const r = p.size[i] * (0.85 + beatFlare * 0.35);
+          const alpha = Math.min(1.0, p.alpha[i] * flicker * (0.85 + beatFlare * 0.35));
+          if (alpha <= 0.005 || r <= 0.2) return;
 
-          ctx.save();
-          ctx.translate(x, y);
-          ctx.rotate(p.rot[i]);
+          // Subtle velocity-aligned warm spark tail during upward surges
+          const vx = (p.vx[i] + p.beatVx[i]) * this.options.particleSpeed;
+          const vy = (p.vy[i] + p.beatVy[i]) * this.options.particleSpeed;
+          const speedMag = Math.hypot(vx, vy);
+          if (speedMag > 0.65 && typeof ctx.moveTo === 'function') {
+            const tailLen = Math.min(22, speedMag * 7.5 + beatFlare * 10);
+            const inv = 1 / speedMag;
+            ctx.strokeStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.42).toFixed(3)})`;
+            ctx.lineWidth = Math.max(0.8, r * 0.55);
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x - vx * inv * tailLen, y - vy * inv * tailLen);
+            ctx.stroke();
+          }
 
-          const arcR = Math.max(6, p.size[i] * 1.4);
-          ctx.lineCap = 'round';
-          ctx.lineWidth = 0.85;
-          ctx.strokeStyle = `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${alpha.toFixed(3)})`;
+          const glowR = r * 2.4;
+          const sprite = typeof ctx.drawImage === 'function'
+            ? this._getSpriteCanvas('ember', p.r[i], p.g[i], p.b[i])
+            : null;
+          if (sprite) {
+            const prevAlpha = ctx.globalAlpha;
+            ctx.globalAlpha = prevAlpha * alpha;
+            ctx.drawImage(sprite, x - glowR, y - glowR, glowR * 2, glowR * 2);
+            ctx.globalAlpha = prevAlpha;
+            return;
+          }
+
+          const grad = ctx.createRadialGradient(x, y, 0, x, y, glowR);
+          grad.addColorStop(0, `rgba(255, 250, 230, ${(alpha * 0.98).toFixed(3)})`);
+          grad.addColorStop(0.22, `rgba(255, 180, 90, ${(alpha * 0.82).toFixed(3)})`);
+          grad.addColorStop(0.55, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, ${(alpha * 0.36).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${p.r[i]}, ${p.g[i]}, ${p.b[i]}, 0)`);
+
+          ctx.fillStyle = grad;
           ctx.beginPath();
-          ctx.arc(0, 0, arcR, -0.35, 0.35);
-          ctx.stroke();
-
-          ctx.restore();
+          ctx.arc(x, y, glowR, 0, Math.PI * 2);
+          ctx.fill();
         },
         onBeat: (p, i, surge) => {
-          p.rotSpeed[i] += (Math.random() - 0.5) * 0.008 * surge;
+          p.beatVy[i] -= (0.45 + dustHash(i, 8) * 0.65) * surge;
+          p.beatVx[i] += (dustHash(i, 9) - 0.5) * 0.45 * surge;
+          p.param2[i] = Math.min(1.0, (p.param2[i] || 0) + 0.60 * surge);
         }
       });
     }
@@ -1994,44 +1975,28 @@
       const w = width || (this.attachedAirPipeline ? this.attachedAirPipeline.width : (typeof window !== 'undefined' ? window.innerWidth : 800));
       const h = height || (this.attachedAirPipeline ? this.attachedAirPipeline.height : (typeof window !== 'undefined' ? window.innerHeight : 600));
 
-      const sizeScale = Math.max(0.2, (this.options.particleSize || 6.0) / 6.0);
-      let x, y, vx, vy, size, maxLife, r, g, b, param1 = 0, param2 = 0;
+      const sizeScale = Math.max(0.2, (this.options.particleSize || 4.0) / 4.0);
+      let x, y, vx, vy, size, maxLife, r, g, b, param1 = Math.random() * Math.PI * 2, param2 = 0;
 
       switch (type) {
         case 'stars':
           x = Math.random() * w;
           y = Math.random() * h;
-          vx = (Math.random() - 0.5) * 0.25;
-          vy = (Math.random() - 0.5) * 0.25;
-          size = (3.5 + Math.random() * 5.0) * sizeScale;
-          maxLife = 5000 + Math.random() * 5000;
+          vx = (Math.random() - 0.5) * 0.18;
+          vy = (Math.random() - 0.5) * 0.18;
+          size = (2.0 + Math.random() * 3.4) * sizeScale;
+          maxLife = 5500 + Math.random() * 5500;
           r = 230 + Math.floor(Math.random() * 25);
           g = 240 + Math.floor(Math.random() * 15);
-          b = 255;
-          break;
-        case 'ripples':
-          if (this.activeLyricPos.active) {
-            x = this.activeLyricPos.x + (Math.random() - 0.5) * 120;
-            y = this.activeLyricPos.y + (Math.random() - 0.5) * 60;
-          } else {
-            x = Math.random() * w;
-            y = Math.random() * h;
-          }
-          vx = 0;
-          vy = 0;
-          size = (35 + Math.random() * 55) * sizeScale;
-          maxLife = 1800 + Math.random() * 1400;
-          r = 180 + Math.floor(Math.random() * 75);
-          g = 210 + Math.floor(Math.random() * 45);
           b = 255;
           break;
         case 'bokeh':
           x = Math.random() * w;
           y = Math.random() * h;
-          vx = (Math.random() - 0.5) * 0.25;
-          vy = -0.12 - Math.random() * 0.22;
-          size = (15 + Math.random() * 25) * sizeScale;
-          maxLife = 6000 + Math.random() * 4000;
+          vx = (Math.random() - 0.5) * 0.22;
+          vy = -0.10 - Math.random() * 0.20;
+          size = (12 + Math.random() * 20) * sizeScale;
+          maxLife = 6500 + Math.random() * 4500;
           r = 190 + Math.floor(Math.random() * 65);
           g = 205 + Math.floor(Math.random() * 50);
           b = 255;
@@ -2039,34 +2004,33 @@
         case 'fireflies':
           x = Math.random() * w;
           y = Math.random() * h;
-          vx = (Math.random() - 0.5) * 0.6;
-          vy = (Math.random() - 0.5) * 0.6;
-          size = (3.0 + Math.random() * 3.5) * sizeScale;
-          maxLife = 4500 + Math.random() * 3500;
+          vx = (Math.random() - 0.5) * 0.5;
+          vy = (Math.random() - 0.5) * 0.5;
+          size = (2.4 + Math.random() * 3.0) * sizeScale;
+          maxLife = 4800 + Math.random() * 3600;
           r = 255;
           g = 230 + Math.floor(Math.random() * 25);
           b = 110 + Math.floor(Math.random() * 40);
-          param1 = Math.random() * Math.PI * 2;
           break;
-        case 'vinyl':
+        case 'embers':
           x = Math.random() * w;
-          y = Math.random() * h;
-          vx = (Math.random() - 0.5) * 0.8;
-          vy = (Math.random() - 0.5) * 0.4;
-          size = (6.0 + Math.random() * 12.0) * sizeScale;
-          maxLife = 1200 + Math.random() * 1600;
-          r = 240;
-          g = 240;
-          b = 245;
+          y = randomizeLife ? Math.random() * h : (h + 10 + Math.random() * 30);
+          vx = (Math.random() - 0.5) * 0.45;
+          vy = -0.55 - Math.random() * 0.75;
+          size = (1.6 + Math.random() * 2.4) * sizeScale;
+          maxLife = 3600 + Math.random() * 3200;
+          r = 255;
+          g = 120 + Math.floor(Math.random() * 75);
+          b = 55 + Math.floor(Math.random() * 45);
           break;
         case 'motes':
         default:
           x = Math.random() * w;
           y = Math.random() * h;
-          vx = (Math.random() - 0.5) * 0.35;
-          vy = -0.2 - Math.random() * 0.35;
-          size = (2.0 + Math.random() * 4.0) * sizeScale;
-          maxLife = 4000 + Math.random() * 4000;
+          vx = (Math.random() - 0.5) * 0.32;
+          vy = -0.18 - Math.random() * 0.32;
+          size = (2.0 + Math.random() * 3.6) * sizeScale;
+          maxLife = 4500 + Math.random() * 4000;
           r = 210 + Math.floor(Math.random() * 45);
           g = 225 + Math.floor(Math.random() * 30);
           b = 255;
@@ -2078,11 +2042,20 @@
         r = clamp(this._tintR + jitter, 0, 255);
         g = clamp(this._tintG + jitter, 0, 255);
         b = clamp(this._tintB + jitter, 0, 255);
+      } else if (this.attachedAirPipeline && this.attachedAirPipeline.coverPixelGrid && w > 0 && h > 0 &&
+                 typeof this.attachedAirPipeline.sampleBackdropColor === 'function') {
+        const bg = this.attachedAirPipeline.sampleBackdropColor(x / w, y / h);
+        if (bg) {
+          const lift = 45;
+          r = clamp(Math.round(r * 0.35 + Math.min(255, bg.r + lift) * 0.65), 0, 255);
+          g = clamp(Math.round(g * 0.35 + Math.min(255, bg.g + lift) * 0.65), 0, 255);
+          b = clamp(Math.round(b * 0.35 + Math.min(255, bg.b + lift) * 0.65), 0, 255);
+        }
       }
 
       const idx = this.pool.spawn(typeDef.id, x, y, vx, vy, size, maxLife, r, g, b, param1, param2);
       if (idx !== -1 && randomizeLife) {
-        this.pool.life[idx] = Math.random() * maxLife * 0.85;
+        this.pool.life[idx] = (0.04 + Math.random() * 0.81) * maxLife;
       }
       return idx;
     }
@@ -2210,6 +2183,11 @@
         // Velocity integration & drag decay
         p.beatVx[i] *= acousticDrag;
         p.beatVy[i] *= acousticDrag;
+        if (p.param2[i] > 0.001) {
+          p.param2[i] *= acousticDrag;
+        } else {
+          p.param2[i] = 0;
+        }
 
         const typeId = p.typeId[i];
 
@@ -2224,15 +2202,26 @@
           p.vz[i] = Math.max(0.5, p.vz[i] * 0.96);
         }
 
-        // Fireflies gentle gravitation toward active lyric
-        if (typeId === 4 && hasLyricTarget) {
-          const dx = targetX - p.x[i];
-          const dy = targetY - p.y[i];
-          const dist = Math.hypot(dx, dy) || 1;
-          if (dist > 30) {
-            p.vx[i] += (dx / dist) * 0.012;
-            p.vy[i] += (dy / dist) * 0.012;
+        // Fireflies organic curl wandering + gentle gravitation toward active lyric
+        if (typeId === 3) {
+          const tSec = p.life[i] * 0.001;
+          p.vx[i] = p.vx[i] * 0.96 + Math.sin(tSec * 1.1 + p.param1[i]) * 0.025;
+          p.vy[i] = p.vy[i] * 0.96 + Math.cos(tSec * 0.9 + p.param1[i] * 1.3) * 0.025;
+          if (hasLyricTarget) {
+            const dx = targetX - p.x[i];
+            const dy = targetY - p.y[i];
+            const dist = Math.hypot(dx, dy) || 1;
+            if (dist > 30) {
+              p.vx[i] += (dx / dist) * 0.012;
+              p.vy[i] += (dy / dist) * 0.012;
+            }
           }
+        }
+
+        // Embers gentle horizontal thermal turbulence while rising
+        if (typeId === 4) {
+          const tSec = p.life[i] * 0.001;
+          p.vx[i] = p.vx[i] * 0.95 + Math.sin(tSec * 2.1 + p.param1[i]) * 0.04;
         }
 
         // Skip motes in pluggable pool if attached AirParticlePipeline handles them

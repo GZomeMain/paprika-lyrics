@@ -6,6 +6,7 @@ pub mod binilyrics;
 pub mod cache;
 pub mod lrclib;
 pub mod netease;
+pub mod resolver;
 pub mod spicy;
 pub mod unison;
 
@@ -252,7 +253,8 @@ pub fn user_agent() -> String {
 pub struct ProviderPipeline {
     client: reqwest::Client,
     cooldowns: Arc<Mutex<HashMap<String, ProviderCooldown>>>,
-    amll_dir: std::path::PathBuf,
+    amll_cache: amll::AmllIndexCache,
+    resolver: resolver::SpotifyResolver,
 }
 
 impl ProviderPipeline {
@@ -265,7 +267,8 @@ impl ProviderPipeline {
         Self {
             client,
             cooldowns: Arc::new(Mutex::new(HashMap::new())),
-            amll_dir,
+            amll_cache: amll::AmllIndexCache::new(amll_dir),
+            resolver: resolver::SpotifyResolver::new(),
         }
     }
 
@@ -282,8 +285,8 @@ impl ProviderPipeline {
     }
 
     /// Runs enabled providers concurrently via `tokio::task::JoinSet` (preferring
-    /// the highest-priority hit in `prefs.effective_order()`), falling back to
-    /// LRCLIB if no syllable provider matches.
+    /// the highest-priority hit in `prefs.effective_order()`), aborting remaining
+    /// lower-priority tasks as soon as all higher-priority providers have finished.
     pub async fn fetch(
         &self,
         query: TrackQuery,
@@ -325,21 +328,82 @@ impl ProviderPipeline {
             return (None, chain);
         }
 
+        let spicy_needs_resolve =
+            active.iter().any(|id| id == "spicy") && spicy_api_key.trim().starts_with("sl_pk_");
+        let cached_tid = if query.spotify_track_id.is_some() {
+            query.spotify_track_id.clone()
+        } else {
+            let tk = resolver::spotify_track_cache_key(
+                &query.clean_title,
+                &query.primary_artist,
+                query.album.as_deref(),
+            );
+            lyrics_cache.lock().ok().and_then(|mut c| c.get_track(&tk))
+        };
+        let shared_tid: Arc<tokio::sync::OnceCell<Option<String>>> =
+            Arc::new(tokio::sync::OnceCell::new());
+        if let Some(tid) = cached_tid {
+            let _ = shared_tid.set(Some(tid));
+        }
+
         // Fan out enabled providers concurrently with JoinSet and pick the best
-        // hit according to the user's priority order.
-        let mut set: tokio::task::JoinSet<(String, Option<LyricResult>, Option<ProviderCooldown>)> =
+        // hit according to the user's priority order. Keyless providers start
+        // immediately; Spotify Track ID resolution runs lazily inside Spicy/AMLL
+        // via `shared_tid` without blocking the rest of the JoinSet.
+        let mut set: tokio::task::JoinSet<(usize, String, Option<LyricResult>, Option<ProviderCooldown>)> =
             tokio::task::JoinSet::new();
 
-        for id in &active {
+        for (idx, id) in active.iter().enumerate() {
             let pid = id.clone();
             let client = self.client.clone();
-            let q = query.clone();
+            let mut q = query.clone();
             let api_key = spicy_api_key.clone();
             let unison_cache = cached_unison.clone();
-            let amll_dir = self.amll_dir.clone();
+            let amll_cache = self.amll_cache.clone();
+            let resolver = self.resolver.clone();
+            let tid_cell = shared_tid.clone();
+            let lcache = lyrics_cache.clone();
 
             set.spawn(async move {
                 let mut cd = ProviderCooldown::new(DEFAULT_RETRY_AFTER_S);
+                if matches!(pid.as_str(), "spicy" | "amll") && q.spotify_track_id.is_none() {
+                    if let Some(existing) = tid_cell.get() {
+                        q.spotify_track_id = existing.clone();
+                    } else if pid == "spicy" || spicy_needs_resolve {
+                        let resolved = tid_cell
+                            .get_or_init(|| async {
+                                let found = resolver
+                                    .resolve_track_id(
+                                        &client,
+                                        &q.clean_title,
+                                        &q.primary_artist,
+                                        q.album.as_deref(),
+                                        q.duration_ms,
+                                    )
+                                    .await;
+                                if let Some(ref tid) = found {
+                                    let tk = resolver::spotify_track_cache_key(
+                                        &q.clean_title,
+                                        &q.primary_artist,
+                                        q.album.as_deref(),
+                                    );
+                                    if let Ok(mut guard) = lcache.lock() {
+                                        guard.set_track(&tk, tid);
+                                    }
+                                    let lcache_bg = lcache.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        if let Ok(mut guard) = lcache_bg.lock() {
+                                            let _ = guard.flush();
+                                        }
+                                    });
+                                }
+                                found
+                            })
+                            .await;
+                        q.spotify_track_id = resolved.clone();
+                    }
+                }
+
                 let res = match pid.as_str() {
                     "spicy" => spicy::fetch_http(&client, &q, &api_key, &mut cd).await,
                     "binilyrics" => binilyrics::fetch_http(&client, &q, &mut cd).await,
@@ -348,35 +412,49 @@ impl ProviderPipeline {
                     "better_lyrics_portato" => {
                         better_lyrics::fetch_portato_http(&client, &q, &mut cd).await
                     }
-                    "amll" => amll::fetch_http(&client, &q, &amll_dir, &mut cd).await,
+                    "amll" => amll::fetch_http(&client, &q, &amll_cache, &mut cd).await,
                     "netease_yrc" => netease::fetch_http(&client, &q, &mut cd).await,
                     "lrclib" => lrclib::fetch_http(&client, &q).await,
                     _ => None,
                 };
                 let cd_opt = if cd.active() { Some(cd) } else { None };
-                (pid, res, cd_opt)
+                (idx, pid, res, cd_opt)
             });
         }
 
-        let mut results: HashMap<String, LyricResult> = HashMap::new();
+        let mut completed = vec![false; active.len()];
+        let mut results: HashMap<usize, LyricResult> = HashMap::new();
+        let mut best_idx: Option<usize> = None;
+
         while let Some(joined) = set.join_next().await {
-            if let Ok((pid, res_opt, cd_opt)) = joined {
+            if let Ok((idx, pid, res_opt, cd_opt)) = joined {
+                completed[idx] = true;
                 if let Some(cd) = cd_opt {
                     self.apply_cooldown(&pid, cd);
                 }
                 if let Some(r) = res_opt {
                     chain.push(format!("{pid}:hit"));
-                    results.insert(pid, r);
+                    results.insert(idx, r);
+                    best_idx = Some(match best_idx {
+                        Some(b) => b.min(idx),
+                        None => idx,
+                    });
                 } else {
                     chain.push(format!("{pid}:miss"));
+                }
+                if let Some(b) = best_idx {
+                    if completed[..b].iter().all(|&done| done) {
+                        set.abort_all();
+                        break;
+                    }
                 }
             }
         }
 
-        for id in &active {
-            if let Some(hit) = results.remove(id) {
+        if let Some(b) = best_idx {
+            if let Some(hit) = results.remove(&b) {
                 if !query.cache_key.is_empty() {
-                    if let Ok(mut guard) = lyrics_cache.lock() {
+                    let updated = if let Ok(mut guard) = lyrics_cache.lock() {
                         let entry = json!({
                             "lines": hit.lines,
                             "source": hit.source,
@@ -387,7 +465,17 @@ impl ProviderPipeline {
                             "etag": hit.extra_diag.get("etag").cloned().unwrap_or(Value::Null),
                         });
                         guard.set_lyrics(&query.cache_key, entry);
-                        let _ = guard.flush();
+                        true
+                    } else {
+                        false
+                    };
+                    if updated {
+                        let lcache_bg = lyrics_cache.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Ok(mut guard) = lcache_bg.lock() {
+                                let _ = guard.flush();
+                            }
+                        });
                     }
                 }
                 return (Some(hit), chain);
@@ -398,7 +486,25 @@ impl ProviderPipeline {
     }
 }
 
-pub async fn reqwest_to_http_resp(res: reqwest::Response) -> Option<HttpResponse> {
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+
+fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
+    if buf.len().saturating_add(chunk.len()) > max_bytes {
+        return false;
+    }
+    buf.extend_from_slice(chunk);
+    true
+}
+
+pub async fn reqwest_to_http_resp_limited(
+    mut res: reqwest::Response,
+    max_bytes: usize,
+) -> Option<HttpResponse> {
+    if let Some(len) = res.content_length() {
+        if len > max_bytes as u64 {
+            return None;
+        }
+    }
     let status = res.status().as_u16();
     let mut headers = HashMap::new();
     for (k, v) in res.headers().iter() {
@@ -406,12 +512,22 @@ pub async fn reqwest_to_http_resp(res: reqwest::Response) -> Option<HttpResponse
             headers.insert(k.as_str().to_string(), vs.to_string());
         }
     }
-    let body_text = res.text().await.unwrap_or_default();
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = res.chunk().await {
+        if !append_capped(&mut buf, &chunk, max_bytes) {
+            return None;
+        }
+    }
+    let body_text = String::from_utf8_lossy(&buf).into_owned();
     Some(HttpResponse {
         status,
         headers,
         body_text,
     })
+}
+
+pub async fn reqwest_to_http_resp(res: reqwest::Response) -> Option<HttpResponse> {
+    reqwest_to_http_resp_limited(res, DEFAULT_MAX_RESPONSE_BYTES).await
 }
 
 pub fn available_sources_meta() -> Value {
@@ -650,5 +766,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn append_capped_rejects_oversized_payloads() {
+        let mut buf = Vec::new();
+        assert!(append_capped(&mut buf, b"hello", 10));
+        assert!(append_capped(&mut buf, b"world", 10));
+        assert!(!append_capped(&mut buf, b"!", 10));
+        assert_eq!(buf, b"helloworld");
     }
 }

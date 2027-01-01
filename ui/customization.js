@@ -746,17 +746,17 @@
 
       this.registerProperty('visuals', 'particle_type', {
         type: 'select',
-        options: ['motes', 'stars', 'ripples', 'bokeh', 'fireflies', 'vinyl', 'none'],
+        options: ['motes', 'bokeh', 'stars', 'fireflies', 'embers', 'none'],
         default: 'motes',
         cssVar: '--cust-particle-type',
-        label: 'Particle Pattern',
+        label: 'Particle Style',
         tags: ['particles']
       });
       this.registerProperty('visuals', 'particle_count', {
         type: 'number',
-        default: 60,
+        default: 48,
         min: 0,
-        max: 500,
+        max: 150,
         step: 5,
         cssVar: '--cust-particle-count',
         label: 'Particle Pool Count',
@@ -1538,7 +1538,7 @@
           main_animation_style: 'kinetic_bounce'
         },
         visuals: {
-          particle_type: 'ripples',
+          particle_type: 'embers',
           particle_count: 42,
           particle_speed: 1.1,
           particle_color: '#ff6b9d',

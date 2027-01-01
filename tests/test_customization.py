@@ -231,9 +231,9 @@ class TestCustomizationRegistry(unittest.TestCase):
         vis_opts = self.registry.get_domain_options("visuals")
         self.assertEqual(
             vis_opts["particle_type"].enum_values,
-            ["motes", "stars", "ripples", "bokeh", "fireflies", "vinyl", "none"],
+            ["motes", "bokeh", "stars", "fireflies", "embers", "none"],
         )
-        for ptype in ("fireflies", "vinyl"):
+        for ptype in ("fireflies", "embers"):
             valid, coerced, _ = self.registry.validate_value(vis_opts["particle_type"], ptype)
             self.assertTrue(valid)
             self.assertEqual(coerced, ptype)

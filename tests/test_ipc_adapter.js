@@ -109,14 +109,27 @@ async function main() {
     assert.strictEqual(ipcMod.getPendingIpcCount(), 0);
     console.log('[PASS] Rust wry backend rejects cleanly on ok=false and ignores unknown IDs');
 
-    // 7. Per-call timeout rejects and cleans up Map
+    // 7. Per-call timeout rejects and cleans up Map (interactive dialogs exempted)
     ipcMod.setIpcTimeoutMs(25);
     const pTimeout = ipcMod.callHost('get_update_status');
     assert.strictEqual(ipcMod.getPendingIpcCount(), 1);
     await assert.rejects(() => pTimeout, /IPC timeout for "get_update_status"/);
     assert.strictEqual(ipcMod.getPendingIpcCount(), 0);
+
+    const pFontImport = ipcMod.callHost('font_import');
+    const pTtmlImport = ipcMod.callHost('ttml_import');
+    const fontMsg = posted[posted.length - 2];
+    const ttmlMsg = posted[posted.length - 1];
+    await new Promise((r) => setTimeout(r, 60));
+    assert.strictEqual(ipcMod.getPendingIpcCount(), 2);
+    globalThis.window.__paprikaIpcResolve(fontMsg.id, true, { count: 1 });
+    globalThis.window.__paprikaIpcResolve(ttmlMsg.id, true, { ok: true });
+    assert.deepStrictEqual(await pFontImport, { count: 1 });
+    assert.deepStrictEqual(await pTtmlImport, { ok: true });
+    assert.strictEqual(ipcMod.getPendingIpcCount(), 0);
+
     ipcMod.setIpcTimeoutMs(ipcMod.DEFAULT_IPC_TIMEOUT_MS);
-    console.log('[PASS] Rust wry backend times out and cleans up pending Map');
+    console.log('[PASS] Rust wry backend times out normally and exempts interactive dialogs');
 
     // 8. Synchronous postMessage throw cleans up pending Map and rejects
     globalThis.window.ipc = {

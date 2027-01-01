@@ -17,7 +17,6 @@ pub const PARSER_VERSION: u64 = 13;
 pub const DEFAULT_CACHE_TTL_S: f64 = 3.0 * 24.0 * 60.0 * 60.0;
 pub const MAX_CACHE_TTL_S: f64 = 30.0 * 24.0 * 60.0 * 60.0;
 pub const MAX_LYRICS_ENTRIES: usize = 250;
-#[allow(dead_code)]
 pub const MAX_TRACK_ENTRIES: usize = 800;
 
 fn now_epoch_s() -> f64 {
@@ -27,6 +26,7 @@ fn now_epoch_s() -> f64 {
         .unwrap_or(0.0)
 }
 
+#[allow(dead_code)]
 pub fn resolve_lyrics_cache_path(preferred_dir: &Path) -> PathBuf {
     resolve_data_dir(preferred_dir).join("lyrics_cache.json")
 }
@@ -82,28 +82,77 @@ impl LyricsCache {
         (now_epoch_s() - saved_at) > self.ttl_s
     }
 
+    pub fn get_track(&mut self, key: &str) -> Option<String> {
+        let map = self.ensure_map("tracks");
+        let val = map.get(key)?.as_str()?.to_string();
+        if val.is_empty() {
+            return None;
+        }
+        // Touch for LRU order (requires serde_json preserve_order).
+        if let Some(moved) = map.shift_remove(key) {
+            map.insert(key.to_string(), moved);
+            self.dirty = true;
+        }
+        Some(val)
+    }
+
+    pub fn set_track(&mut self, key: &str, track_id: &str) {
+        let map = self.ensure_map("tracks");
+        if map.contains_key(key) {
+            map.shift_remove(key);
+        } else if map.len() >= MAX_TRACK_ENTRIES {
+            if let Some(oldest) = map.keys().next().cloned() {
+                map.shift_remove(&oldest);
+            }
+        }
+        map.insert(key.to_string(), json!(track_id));
+        self.dirty = true;
+    }
+
     pub fn get_lyrics(&mut self, key: &str) -> Option<Value> {
         let entry = self.data.get("lyrics")?.get(key)?.clone();
         let ver = entry.get("parser_version").and_then(|v| v.as_u64()).unwrap_or(0);
         if ver != PARSER_VERSION || self.is_expired(&entry) {
             if let Some(map) = self.data.get_mut("lyrics").and_then(|v| v.as_object_mut()) {
-                map.remove(key);
+                map.shift_remove(key);
                 self.dirty = true;
             }
             return None;
+        }
+        if let Some(map) = self.data.get_mut("lyrics").and_then(|v| v.as_object_mut()) {
+            if let Some(moved) = map.shift_remove(key) {
+                map.insert(key.to_string(), moved);
+                self.dirty = true;
+            }
         }
         Some(entry)
     }
 
     pub fn set_lyrics(&mut self, key: &str, mut entry: Value) {
+        let saved_at = entry
+            .get("saved_at")
+            .and_then(|v| v.as_f64())
+            .filter(|&t| t > 0.0)
+            .unwrap_or_else(now_epoch_s);
         if let Some(obj) = entry.as_object_mut() {
-            obj.insert("saved_at".to_string(), json!(now_epoch_s()));
+            obj.insert("saved_at".to_string(), json!(saved_at));
             obj.insert("parser_version".to_string(), json!(PARSER_VERSION));
         }
         let map = self.ensure_map("lyrics");
-        if !map.contains_key(key) && map.len() >= MAX_LYRICS_ENTRIES {
-            if let Some(oldest) = map.keys().next().cloned() {
-                map.remove(&oldest);
+        if map.contains_key(key) {
+            map.shift_remove(key);
+        } else if map.len() >= MAX_LYRICS_ENTRIES {
+            let oldest = map
+                .iter()
+                .min_by(|(_, a), (_, b)| {
+                    let ta = a.get("saved_at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let tb = b.get("saved_at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    ta.total_cmp(&tb)
+                })
+                .map(|(k, _)| k.clone())
+                .or_else(|| map.keys().next().cloned());
+            if let Some(k) = oldest {
+                map.shift_remove(&k);
             }
         }
         map.insert(key.to_string(), entry);
@@ -161,6 +210,32 @@ mod tests {
         let (_, cleared) = reloaded.clear();
         assert_eq!(cleared, 1);
         assert!(reloaded.get_lyrics("song___artist").is_none());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn evicts_oldest_entry_not_alphabetically_first() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("paprika_lcache_lru_{}_{nanos}.json", std::process::id()));
+        let mut cache = LyricsCache::load(path.clone());
+        let now = now_epoch_s();
+
+        // Insert "zzz_oldest" first with the oldest timestamp, then fill remaining slots.
+        cache.set_lyrics("zzz_oldest", json!({ "source": "Unison", "lines": [], "saved_at": now - 500.0 }));
+        for i in 0..(MAX_LYRICS_ENTRIES - 1) {
+            cache.set_lyrics(
+                &format!("aaa_{i:03}"),
+                json!({ "source": "Unison", "lines": [], "saved_at": now - 100.0 + i as f64 * 0.1 }),
+            );
+        }
+        // Adding one more must evict "zzz_oldest", NOT "aaa_000".
+        cache.set_lyrics("mmm_newest", json!({ "source": "Unison", "lines": [], "saved_at": now }));
+        assert!(cache.get_lyrics("zzz_oldest").is_none());
+        assert!(cache.get_lyrics("aaa_000").is_some());
+        assert!(cache.get_lyrics("mmm_newest").is_some());
         let _ = fs::remove_file(path);
     }
 }

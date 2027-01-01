@@ -9,6 +9,8 @@ use serde_json::Value;
 pub const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/GZomeMain/paprika-lyrics/releases/latest";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/GZomeMain/paprika-lyrics/releases";
+const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/GZomeMain/paprika-lyrics/";
+const MAX_UPDATE_RESPONSE_BYTES: usize = 256 * 1024; // 256 KiB
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateStatus {
@@ -67,7 +69,7 @@ pub fn parse_release_json(current_version: &str, body: &Value) -> UpdateStatus {
     let release_url = body
         .get("html_url")
         .and_then(|v| v.as_str())
-        .filter(|u| u.starts_with("https://"))
+        .filter(|u| u.starts_with(ALLOWED_RELEASE_URL_PREFIX))
         .unwrap_or(RELEASES_PAGE_URL)
         .to_string();
     let update_available = is_newer_version(tag_name, current_version);
@@ -106,7 +108,12 @@ pub async fn check_for_updates(current_version: &str) -> UpdateStatus {
     if !res.status().is_success() {
         return UpdateStatus::base(current_version, "error");
     }
-    let Ok(body) = res.json::<Value>().await else {
+    let Some(resp) =
+        crate::providers::reqwest_to_http_resp_limited(res, MAX_UPDATE_RESPONSE_BYTES).await
+    else {
+        return UpdateStatus::base(current_version, "error");
+    };
+    let Some(body) = resp.json() else {
         return UpdateStatus::base(current_version, "error");
     };
     parse_release_json(current_version, &body)
@@ -139,5 +146,12 @@ mod tests {
         let up_to_date = parse_release_json("1.2.3", &body);
         assert!(!up_to_date.update_available);
         assert_eq!(up_to_date.status, "up_to_date");
+
+        let evil = json!({
+            "tag_name": "v1.2.3",
+            "html_url": "https://evil.example/fake-release"
+        });
+        let safe = parse_release_json("1.0.0", &evil);
+        assert_eq!(safe.release_url, RELEASES_PAGE_URL);
     }
 }

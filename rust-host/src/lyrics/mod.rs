@@ -215,3 +215,52 @@ pub fn percent_encode(input: &str) -> String {
     }
     out
 }
+
+/// Strict percent-decoder for URL path segments. Rejects malformed `%` escapes,
+/// decoded NUL bytes, and invalid UTF-8 sequences.
+pub fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            let b = ((hi << 4) | lo) as u8;
+            if b == 0 {
+                return None;
+            }
+            out.push(b);
+            i += 3;
+        } else if bytes[i] == 0 {
+            return None;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_handles_valid_unicode_and_rejects_bad_input() {
+        assert_eq!(
+            percent_decode("My%20Font%2C%20Bold.ttf").as_deref(),
+            Some("My Font, Bold.ttf")
+        );
+        assert_eq!(
+            percent_decode("%E3%81%82.woff2").as_deref(),
+            Some("あ.woff2")
+        );
+        assert!(percent_decode("bad%2").is_none());
+        assert!(percent_decode("bad%ZZ").is_none());
+        assert!(percent_decode("nul%00byte.ttf").is_none());
+    }
+}

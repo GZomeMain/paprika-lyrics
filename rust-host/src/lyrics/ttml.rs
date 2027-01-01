@@ -173,15 +173,19 @@ fn add_space(leaf: Option<&mut Leaf>) {
     }
 }
 
+struct WalkCtx<'a> {
+    frame_rate: f64,
+    leaves: &'a mut Vec<Leaf>,
+    groups: &'a mut usize,
+}
+
 fn walk_spans(
     el: Node<'_, '_>,
     role: &str,
     default_begin: Option<f64>,
     default_end: Option<f64>,
-    frame_rate: f64,
-    leaves: &mut Vec<Leaf>,
     group: Option<usize>,
-    groups: &mut usize,
+    ctx: &mut WalkCtx<'_>,
 ) {
     let children: Vec<Node<'_, '_>> = el.children().collect();
     for (idx, child) in children.iter().enumerate() {
@@ -192,23 +196,25 @@ fn walk_spans(
             .filter(|s| !s.is_empty())
             .unwrap_or(role)
             .to_ascii_lowercase();
-        let own_begin = parse_time(attr_local(*child, "begin"), frame_rate);
-        let own_end = parse_time(attr_local(*child, "end"), frame_rate);
+        let own_begin = parse_time(attr_local(*child, "begin"), ctx.frame_rate);
+        let own_end = parse_time(attr_local(*child, "end"), ctx.frame_rate);
         let begin = own_begin.or(default_begin);
         let end = own_end.or(default_end);
 
-        let before = leaves.len();
+        let before = ctx.leaves.len();
         let has_timed_children = child.children().any(|g| {
-            g.is_element() && local_name(g.tag_name().name()) == "span" && has_time(g, frame_rate)
+            g.is_element()
+                && local_name(g.tag_name().name()) == "span"
+                && has_time(g, ctx.frame_rate)
         });
         if has_timed_children {
-            *groups += 1;
-            let gid = *groups;
-            walk_spans(*child, &child_role, begin, end, frame_rate, leaves, Some(gid), groups);
+            *ctx.groups += 1;
+            let gid = *ctx.groups;
+            walk_spans(*child, &child_role, begin, end, Some(gid), ctx);
         } else {
             let text = iter_text(*child);
             if !text.trim().is_empty() {
-                leaves.push(Leaf {
+                ctx.leaves.push(Leaf {
                     text: norm_ws_keep_trailing(&text),
                     begin,
                     end,
@@ -218,7 +224,7 @@ fn walk_spans(
                     seq: 0,
                 });
             } else {
-                add_space(leaves.last_mut());
+                add_space(ctx.leaves.last_mut());
             }
         }
 
@@ -228,16 +234,16 @@ fn walk_spans(
                 if let Some(tail) = next.text() {
                     if !tail.is_empty() {
                         if tail.trim().is_empty() {
-                            if leaves.len() > before {
-                                add_space(leaves.last_mut());
+                            if ctx.leaves.len() > before {
+                                add_space(ctx.leaves.last_mut());
                             }
                         } else {
                             if tail.chars().next().map(|c| c.is_whitespace()).unwrap_or(false)
-                                && leaves.len() > before
+                                && ctx.leaves.len() > before
                             {
-                                add_space(leaves.last_mut());
+                                add_space(ctx.leaves.last_mut());
                             }
-                            leaves.push(Leaf {
+                            ctx.leaves.push(Leaf {
                                 text: norm_ws_keep_trailing(tail),
                                 begin: default_begin,
                                 end: default_end,
@@ -673,7 +679,12 @@ pub fn parse_ttml(text: &str, explicit_word_spaces: bool) -> (Vec<LyricLine>, Tt
 
         let mut leaves = Vec::new();
         let mut groups = 0usize;
-        walk_spans(p, "", p_begin, p_end, frame_rate, &mut leaves, None, &mut groups);
+        let mut wctx = WalkCtx {
+            frame_rate,
+            leaves: &mut leaves,
+            groups: &mut groups,
+        };
+        walk_spans(p, "", p_begin, p_end, None, &mut wctx);
 
         if leaves.iter().any(|l| l.timed) {
             word_timed = true;

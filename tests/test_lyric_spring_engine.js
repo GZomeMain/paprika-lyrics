@@ -558,7 +558,7 @@ async function main() {
     const pFast = resolveSyllablePreset('apple_flow', 520, 140);
     const pNorm = resolveSyllablePreset('apple_flow', 520, 400);
     assert(computeFastWeight(140) === 1 && computeFastWeight(320) === 0);
-    assert(pFast.k > pNorm.k * 1.9, 'Fast syllable spring must be significantly stiffer/faster');
+    assert(pFast.k > pNorm.k * 1.6 && pFast.k < pNorm.k * 1.8, `Fast syllable spring must be moderately stiffer without snapping (got ${(pFast.k / pNorm.k).toFixed(2)}x)`);
     assert(Math.abs(zeta(pFast) - zeta(pNorm)) < 0.001, 'fastWeight must preserve exact damping ratio zeta');
   }
   console.log('[PASS] Continuous duration blending, Hann fade, and fastWeight zeta preservation verified');
@@ -727,12 +727,17 @@ async function main() {
     assert.strictEqual(pickWordRevealMode({ durationMs: 900, numChars: 8, highlightReveal: 'sweep' }), 'sweep', 'Explicit sweep override');
     assert.strictEqual(pickWordRevealMode({ durationMs: 500, numChars: 6, highlightReveal: 'pop' }), 'pop', 'Explicit pop override');
 
-    // Pop opacity curve: 0 at start, liquid ease-out, 1 by 0.70 (no strobe-flash)
+    // Multi-syllable words stay unified on sweep so inner syllables never split across heights
+    assert.strictEqual(pickWordRevealMode({ durationMs: 140, numChars: 2, isMultiSyllableWord: true }), 'sweep', 'Multi-syllable fast syllable must stay sweep');
+    assert.strictEqual(pickWordRevealMode({ durationMs: 500, numChars: 4, prevRevealMode: 'pop', isMultiSyllableWord: true }), 'sweep', 'Multi-syllable bloom candidate must stay sweep');
+    assert.strictEqual(pickWordRevealMode({ durationMs: 1200, numChars: 6, isMultiSyllableWord: true }), 'sweep', 'Multi-syllable long syllable must stay sweep');
+
+    // Pop opacity curve: 0 at start, smooth Hermite onset, 1 by 0.75 (no strobe-flash)
     assert.strictEqual(computeWordPopOpacity(0), 0);
     assert.strictEqual(computeWordPopOpacity(-0.1), 0);
-    assert(computeWordPopOpacity(0.25) > 0.6 && computeWordPopOpacity(0.25) < 0.85, 'Pop curve should ease out smoothly');
-    assert(computeWordPopOpacity(0.45) < 1, 'Pop curve must not strobe-complete before 0.70');
-    assert.strictEqual(computeWordPopOpacity(0.70), 1);
+    assert(computeWordPopOpacity(0.25) > 0.2 && computeWordPopOpacity(0.25) < 0.4, 'Pop curve should ease in smoothly without initial flash');
+    assert(computeWordPopOpacity(0.50) < 1, 'Pop curve must not strobe-complete before 0.75');
+    assert.strictEqual(computeWordPopOpacity(0.75), 1);
     assert.strictEqual(computeWordPopOpacity(1), 1);
 
     // Per-letter reveal monotonicity, left-to-right order, zero leak, exact settlement
@@ -843,19 +848,21 @@ async function main() {
     // 12b. Short 180ms `pop` syllable visibly grows & lifts by 96ms with zero overshoot, preset-aligned
     const popEngine = createLyricSpringEngine();
     const popSyl = makeSyllableDom(180);
-    popEngine.setTarget(popSyl, 'singing', {
-      durationMs: 180,
-      progress: 0.05,
-      fontSizePx: 36,
-      mainAnimationStyle: 'apple_flow',
-      syllableSettleMs: 1200, // attack stays responsive even when demagnification is max
-      revealMode: 'pop',
-      isLineActive: true,
-    });
-    for (let f = 0; f < 6; f++) popEngine.step(16); // t = 96ms
-    assert(popSyl._spring.s >= 1.032, `180ms pop must visibly scale >= 1.032 by 96ms, got ${popSyl._spring.s}`);
-    assert(popSyl._spring.y <= -1.4, `180ms pop must visibly lift <= -1.4px by 96ms, got ${popSyl._spring.y}`);
-    assert(popSyl._spring.e > 0.65, `180ms pop must bloom --syl-energy smoothly by 96ms, got ${popSyl._spring.e}`);
+    for (let f = 1; f <= 6; f++) {
+      popEngine.setTarget(popSyl, 'singing', {
+        durationMs: 180,
+        progress: Math.min(1, (f * 16) / 180),
+        fontSizePx: 36,
+        mainAnimationStyle: 'apple_flow',
+        syllableSettleMs: 1200, // attack stays responsive even when demagnification is max
+        revealMode: 'pop',
+        isLineActive: true,
+      });
+      popEngine.step(16);
+    } // t = 96ms
+    assert(popSyl._spring.s >= 1.015, `180ms pop must visibly scale >= 1.015 by 96ms, got ${popSyl._spring.s}`);
+    assert(popSyl._spring.y <= -0.8, `180ms pop must visibly lift <= -0.8px by 96ms, got ${popSyl._spring.y}`);
+    assert(popSyl._spring.e > 0.50, `180ms pop must bloom --syl-energy smoothly by 96ms, got ${popSyl._spring.e}`);
 
     // Settle cleanly with zero overshoot/collision
     let maxS = popSyl._spring.s;
@@ -930,9 +937,29 @@ async function main() {
       });
       sweepEngine.step(16);
     }
-    assert(sweepSyl._spring.s >= 1.025 && sweepSyl._spring.s <= 1.055, `350ms sweep must clearly magnify within cap by mid-word, got ${sweepSyl._spring.s}`);
-    assert(sweepSyl._spring.y <= -1.2, `350ms sweep must clearly lift by mid-word, got ${sweepSyl._spring.y}`);
-    assert(sweepSyl._spring.e >= 0.80, `350ms sweep must radiate bright glow by mid-word, got ${sweepSyl._spring.e}`);
+    assert(sweepSyl._spring.s >= 1.008 && sweepSyl._spring.s <= 1.055, `350ms sweep must clearly magnify within cap by mid-word, got ${sweepSyl._spring.s}`);
+    assert(sweepSyl._spring.y <= -0.45, `350ms sweep must clearly lift by mid-word, got ${sweepSyl._spring.y}`);
+    assert(sweepSyl._spring.e >= 0.45, `350ms sweep must radiate bright glow by mid-word, got ${sweepSyl._spring.e}`);
+
+    // Zero harsh velocity kick on sweep onset even when progress > 0
+    const sweepOnsetEng = createLyricSpringEngine();
+    const sweepOnsetSyl = makeSyllableDom(350);
+    sweepOnsetEng.setTarget(sweepOnsetSyl, 'singing', {
+      durationMs: 350,
+      progress: 0.05,
+      fontSizePx: 36,
+      mainAnimationStyle: 'apple_flow',
+      revealMode: 'sweep',
+      isLineActive: true,
+    });
+    assert.strictEqual(sweepOnsetSyl._spring.vy, 0, 'sweep onset on apple_flow must have zero harsh vy kick');
+    assert.strictEqual(sweepOnsetSyl._spring.vs, 0, 'sweep onset on apple_flow must have zero harsh vs kick');
+
+    // End-of-syllable release taper eases outgoing targets partway back toward baseline
+    const midTarget = computeSyllableTarget('singing', { durationMs: 400, progress: 0.6, fontSizePx: 36, mainAnimationStyle: 'apple_flow', isLineActive: true });
+    const endTarget = computeSyllableTarget('singing', { durationMs: 400, progress: 1.0, fontSizePx: 36, mainAnimationStyle: 'apple_flow', isLineActive: true });
+    assert(Math.abs(endTarget.yTarget) < Math.abs(midTarget.yTarget), 'Final 28% tail must ease yTarget partway toward baseline');
+    assert(endTarget.sTarget < midTarget.sTarget && endTarget.sTarget > 1.015, 'Final 28% tail must ease sTarget smoothly while keeping demagnification headroom');
 
     // 12d. Demagnification duration controls `passed` return speed (1200ms >> 150ms, no 1-frame snap)
     function runPassedDecay(settleMs, durationMs = 1000) {
@@ -1002,20 +1029,37 @@ async function main() {
     assert.strictEqual(pickWordRevealMode({ durationMs: 500, numChars: 5, prevRevealMode: 'pop', mainAnimationStyle: 'minimal_fade' }), 'sweep', 'minimal_fade disables bloom');
     assert.strictEqual(pickWordRevealMode({ durationMs: 500, numChars: 5, prevRevealMode: 'pop', reducedMotion: true }), 'sweep', 'reducedMotion disables bloom');
 
-    // Smooth opacity curve: gentle onset (softer than pop), full at 0.68
+    // Smooth opacity curve: continuous from 0 (no frame-1 jump), softer than pop, full at 0.78
     assert.strictEqual(computeWordBloomOpacity(0), 0);
+    assert(computeWordBloomOpacity(0.01) < 0.01, 'bloom opacity must start continuously from 0 with no frame-1 jump');
     assert(computeWordBloomOpacity(0.20) < computeWordPopOpacity(0.20), 'bloom onset must be softer/slower than pop');
-    assert(computeWordBloomOpacity(0.60) < 1, 'bloom must not finish before 0.68');
-    assert.strictEqual(computeWordBloomOpacity(0.68), 1);
+    assert(computeWordBloomOpacity(0.70) < 1, 'bloom must not finish before 0.78');
+    assert.strictEqual(computeWordBloomOpacity(0.78), 1);
     assert.strictEqual(computeWordBloomOpacity(1), 1);
+
+    // Zero frame-1 jump on bloom target & spring energy
+    const bloomStart = computeSyllableTarget('singing', {
+      durationMs: 600, progress: 0, fontSizePx: 36,
+      mainAnimationStyle: 'apple_flow', revealMode: 'bloom', isLineActive: true,
+    });
+    assert.strictEqual(bloomStart.yTarget, 0, 'bloom must start at yTarget=0 at progress=0');
+    assert.strictEqual(bloomStart.sTarget, 1.0, 'bloom must start at sTarget=1.0 at progress=0');
+    const bloomEng = createLyricSpringEngine();
+    const bloomOnsetSyl = makeSyllableDom(600);
+    bloomEng.setTarget(bloomOnsetSyl, 'singing', {
+      durationMs: 600, progress: 0.02, fontSizePx: 36,
+      mainAnimationStyle: 'apple_flow', revealMode: 'bloom', isLineActive: true,
+    });
+    assert.strictEqual(bloomOnsetSyl._spring.e, 0, 'bloom onset must not hard-jump st.e');
+    assert.strictEqual(bloomOnsetSyl._spring.vy, 0, 'bloom onset must have zero harsh vy kick');
 
     // Strict scale/lift caps and settings alignment
     const bloomPeak = computeSyllableTarget('singing', {
-      durationMs: 600, progress: 0.9, fontSizePx: 36,
+      durationMs: 600, progress: 0.7, fontSizePx: 36,
       mainAnimationStyle: 'kinetic_bounce', wordMotionIntensity: 2.0,
       revealMode: 'bloom', isChorus: true, isLineActive: true,
     });
-    assert(bloomPeak.sTarget <= 1.072, `bloom sTarget must never exceed 1.072, got ${bloomPeak.sTarget}`);
+    assert(bloomPeak.sTarget <= 1.062, `bloom sTarget must never exceed 1.062, got ${bloomPeak.sTarget}`);
     assert(bloomPeak.sTarget > 1.055, `bloom sTarget should magnify slightly larger than normal words (>1.055), got ${bloomPeak.sTarget}`);
     assert.strictEqual(bloomPeak.xTarget, 0, 'bloom rise must stay centered (no right-side drift)');
     assert(bloomPeak.yTarget >= -0.085 * 36 - 1e-6, `bloom yTarget must never exceed -0.085*fontSize, got ${bloomPeak.yTarget}`);

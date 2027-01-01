@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Paprika Lyrics — real-time synchronized lyrics overlay for Windows">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://paprika.localhost; script-src 'self' 'unsafe-inline' https://paprika.localhost; style-src 'self' 'unsafe-inline' https://paprika.localhost https://fonts.googleapis.com; font-src 'self' https://paprika.localhost https://fonts.gstatic.com data:; img-src 'self' https://paprika.localhost https: data:; connect-src 'self' https://paprika.localhost; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>Paprika Lyrics</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1549,17 +1550,22 @@
             <section class="sp-group">
               <h2 class="sp-group-title">Visuals &amp; Particle Systems</h2>
 
-              <!-- Particle Pattern Selector -->
+              <!-- Particle Style Selector (Recategorized by Mood) -->
               <div class="qp-row qp-static">
-                <span class="qp-label">Particle Pattern</span>
+                <span class="qp-label">Particle Style</span>
                 <select class="cust-select cust-select-sm" id="cust-particle-type" onchange="onCustomizationSelectChange('visuals.particle_type', this.value)" aria-label="Particle Pattern Style">
-                  <option value="motes">Floating Motes</option>
-                  <option value="stars">Star Field &amp; Stardust</option>
-                  <option value="ripples">Acoustic Ripples</option>
-                  <option value="bokeh">Dreamy Bokeh</option>
-                  <option value="fireflies">Fireflies</option>
-                  <option value="vinyl">Vinyl Dust</option>
-                  <option value="none">None (Disabled)</option>
+                  <optgroup label="Atmospheric">
+                    <option value="motes">Ambient Dust</option>
+                    <option value="bokeh">Cinema Bokeh</option>
+                  </optgroup>
+                  <optgroup label="Celestial &amp; Luminous">
+                    <option value="stars">Night Sky</option>
+                    <option value="fireflies">Fireflies</option>
+                  </optgroup>
+                  <optgroup label="Energetic">
+                    <option value="embers">Rising Embers</option>
+                  </optgroup>
+                  <option value="none">Off</option>
                 </select>
               </div>
 
@@ -1567,16 +1573,16 @@
               <div class="sp-slider-card">
                 <div class="sp-slider-header">
                   <span class="sp-slider-title">Particle Density / Pool Size</span>
-                  <span class="sp-slider-badge" id="badge-cust-particle-density">60</span>
+                  <span class="sp-slider-badge" id="badge-cust-particle-density">48</span>
                 </div>
-                <input type="range" class="sp-range-slider" id="slider-cust-particle-density" min="0" max="300" step="5" value="60"
+                <input type="range" class="sp-range-slider" id="slider-cust-particle-density" min="0" max="150" step="5" value="48"
                        oninput="onCustomizationSliderInput('visuals.particle_count', this.value, 'badge-cust-particle-density', '', null)"
                        aria-label="Particle Density">
                 <div class="sp-slider-labels">
                   <span>0 (Off)</span>
-                  <span>60 (Standard)</span>
-                  <span>150</span>
-                  <span>300 (Dense)</span>
+                  <span>48 (Balanced)</span>
+                  <span>100</span>
+                  <span>150 (Lush)</span>
                 </div>
               </div>
 
@@ -1632,7 +1638,7 @@
               <div class="qp-row qp-static cust-color-row">
                 <div class="qp-text-wrap">
                   <span class="qp-label">Particle Tint Color</span>
-                  <span class="qp-sub">Color tint for stars, fireflies, bokeh, and vinyl</span>
+                  <span class="qp-sub">Custom tint for Ambient Dust, Bokeh, Night Sky, Fireflies, and Embers</span>
                 </div>
                 <div class="qp-val cust-color-ctrl">
                   <input type="color" id="cust-particle-color" class="cust-color-picker cust-color-picker-lg" value="#ffffff"

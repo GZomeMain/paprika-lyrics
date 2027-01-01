@@ -128,18 +128,11 @@ pub fn fallback_segment_syllables(syllables: &[RawSyllable]) -> Vec<Word> {
             let accum: String = curr_group.iter().map(|it| it.text.to_lowercase()).collect();
             let combined = format!("{accum}{next_raw}");
 
-            if raw.ends_with('-')
+            // Exact parity with `core/parser.py:725-734`: default branch is `true`
+            // so only hyphenated syllables, contractions, and known split words merge.
+            !(raw.ends_with('-')
                 || COMMON_CONTRACTIONS.iter().any(|c| next_raw.starts_with(c))
-                || COMMON_SPLIT_WORDS.contains(&combined.as_str())
-            {
-                false
-            } else if (next_s.start_time_ms - s.end_time_ms) > 220.0
-                || matches!(txt.chars().last(), Some('.' | ',' | '!' | '?' | ';' | ':'))
-            {
-                true
-            } else {
-                true
-            }
+                || COMMON_SPLIT_WORDS.contains(&combined.as_str()))
         };
 
         if is_boundary {

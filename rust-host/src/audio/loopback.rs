@@ -13,7 +13,7 @@
 
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -434,6 +434,7 @@ pub struct AudioReactiveController {
     playing: Arc<AtomicBool>,
     hidden: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
     status: Arc<Mutex<String>>,
     frame_rx: Receiver<AudioFrame>,
     frame_tx: Sender<AudioFrame>,
@@ -448,10 +449,18 @@ impl AudioReactiveController {
             playing: Arc::new(AtomicBool::new(false)),
             hidden: Arc::new(AtomicBool::new(false)),
             shutdown: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new((Mutex::new(0), Condvar::new())),
             status: Arc::new(Mutex::new("off".to_string())),
             frame_rx,
             frame_tx,
             thread: None,
+        }
+    }
+
+    fn notify_worker(&self) {
+        if let Ok(mut seq) = self.wake.0.lock() {
+            *seq = seq.wrapping_add(1);
+            self.wake.1.notify_all();
         }
     }
 
@@ -475,6 +484,7 @@ impl AudioReactiveController {
         if !playing && self.enabled.load(Ordering::Relaxed) {
             push_drop_oldest(&self.frame_tx, &self.frame_rx, AudioFrame::inactive());
         }
+        self.notify_worker();
     }
 
     pub fn set_hidden(&self, hidden: bool) {
@@ -482,6 +492,7 @@ impl AudioReactiveController {
         if hidden && self.enabled.load(Ordering::Relaxed) {
             push_drop_oldest(&self.frame_tx, &self.frame_rx, AudioFrame::inactive());
         }
+        self.notify_worker();
     }
 
     pub fn set_enabled<F>(&mut self, enabled: bool, on_notify: F) -> String
@@ -489,6 +500,7 @@ impl AudioReactiveController {
         F: Fn() + Send + 'static,
     {
         self.enabled.store(enabled, Ordering::SeqCst);
+        self.notify_worker();
         if !enabled {
             push_drop_oldest(&self.frame_tx, &self.frame_rx, AudioFrame::inactive());
             on_notify();
@@ -502,6 +514,7 @@ impl AudioReactiveController {
             let playing_f = self.playing.clone();
             let hidden_f = self.hidden.clone();
             let shutdown_f = self.shutdown.clone();
+            let wake_f = self.wake.clone();
             let status_f = self.status.clone();
             let tx = self.frame_tx.clone();
             let rx = self.frame_rx.clone();
@@ -509,7 +522,10 @@ impl AudioReactiveController {
             self.thread = thread::Builder::new()
                 .name("paprika-wasapi-loopback".to_string())
                 .spawn(move || {
-                    run_loopback_thread(enabled_f, playing_f, hidden_f, shutdown_f, status_f, tx, rx, on_notify);
+                    run_loopback_thread(
+                        enabled_f, playing_f, hidden_f, shutdown_f, wake_f, status_f, tx, rx,
+                        on_notify,
+                    );
                 })
                 .ok();
         }
@@ -527,6 +543,7 @@ impl AudioReactiveController {
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.enabled.store(false, Ordering::SeqCst);
+        self.notify_worker();
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
@@ -545,6 +562,7 @@ fn run_loopback_thread<F>(
     playing: Arc<AtomicBool>,
     hidden: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
     status: Arc<Mutex<String>>,
     tx: Sender<AudioFrame>,
     rx: Receiver<AudioFrame>,
@@ -581,7 +599,14 @@ fn run_loopback_thread<F>(
             } else {
                 set_status("off");
             }
-            thread::sleep(Duration::from_millis(80));
+            if let Ok(mut seq) = wake.0.lock() {
+                while !should_capture() && !shutdown.load(Ordering::Relaxed) {
+                    seq = match wake.1.wait(seq) {
+                        Ok(g) => g,
+                        Err(e) => e.into_inner(),
+                    };
+                }
+            }
             continue;
         }
 

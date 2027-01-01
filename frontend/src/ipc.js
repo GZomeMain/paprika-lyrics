@@ -32,6 +32,12 @@ export const HOST_IPC_ENTRYPOINTS = Object.freeze([
 /** Default per-call timeout (ms) for Rust `wry` IPC promises. */
 export const DEFAULT_IPC_TIMEOUT_MS = 10_000;
 
+/** Extended timeout (ms) for interactive native file-picker dialogs. */
+export const INTERACTIVE_IPC_TIMEOUT_MS = 300_000;
+
+/** IPC methods that open blocking OS dialogs and must not fail after 10s. */
+export const INTERACTIVE_IPC_METHODS = new Set(['font_import', 'ttml_import']);
+
 let _nextIpcId = 1;
 let _ipcTimeoutMs = DEFAULT_IPC_TIMEOUT_MS;
 /**
@@ -157,7 +163,9 @@ export function callHost(method, ...args) {
   if (backend === 'rust') {
     installRustIpcResolver(window);
     const id = _nextIpcId++;
-    const timeoutMs = _ipcTimeoutMs;
+    const timeoutMs = INTERACTIVE_IPC_METHODS.has(String(method))
+      ? INTERACTIVE_IPC_TIMEOUT_MS
+      : _ipcTimeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (_pendingIpc.delete(id)) {

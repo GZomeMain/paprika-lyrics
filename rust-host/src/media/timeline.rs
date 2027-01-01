@@ -146,7 +146,7 @@ impl PositionClock {
     pub fn grace_ms(&self) -> Option<f64> {
         if let Some(cadence) = self.cadence_ms {
             let scaled = cadence * GRACE_FACTOR + GRACE_EXTRA_MS;
-            return Some(scaled.max(MIN_GRACE_MS).min(MAX_GRACE_MS));
+            return Some(scaled.clamp(MIN_GRACE_MS, MAX_GRACE_MS));
         }
         if self.last_sample_dated {
             None
@@ -308,9 +308,7 @@ impl PositionClock {
         let Some(paused_at) = self.paused_at else {
             return Some(anchor);
         };
-        let credit_ms = ((now - paused_at) * 1000.0)
-            .max(0.0)
-            .min(MAX_RESUME_CREDIT_MS);
+        let credit_ms = ((now - paused_at) * 1000.0).clamp(0.0, MAX_RESUME_CREDIT_MS);
         Some(anchor + credit_ms * self.rate)
     }
 

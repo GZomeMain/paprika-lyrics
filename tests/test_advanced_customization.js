@@ -587,16 +587,18 @@ pass(`Critically damped spring settles back to rest cleanly in ${simFrames} fram
 
 
 // =============================================================================
-// SECTION 6: PluggableParticleEngine & All 6 Particle Types
+// SECTION 6: PluggableParticleEngine & Curated 4 Particle Types
 // =============================================================================
-console.log('\n--- SECTION 6: PluggableParticleEngine & All 6 Particle Types ---');
+console.log('\n--- SECTION 6: PluggableParticleEngine & Curated 4 Particle Types ---');
 
 const particleEngine = new PluggableParticleEngine(customization);
-const expectedTypes = ['motes', 'stars', 'ripples', 'bokeh', 'fireflies', 'vinyl'];
+const expectedTypes = ['motes', 'stars', 'bokeh', 'fireflies', 'embers'];
 for (const t of expectedTypes) {
   assert(particleEngine.particleTypes.has(t), `Particle type '${t}' must be registered`);
 }
-pass('All 6 pluggable particle types verified: motes, stars, ripples, bokeh, fireflies, vinyl');
+assert(!particleEngine.particleTypes.has('ripples'), 'Deprecated particle type ripples must be removed');
+assert(!particleEngine.particleTypes.has('vinyl'), 'Deprecated particle type vinyl must be removed');
+pass('All 5 curated pluggable particle types verified: motes, stars, bokeh, fireflies, embers');
 
 // Zero-allocation pool test with multiple particle types
 const pool = particleEngine.pool;
@@ -604,8 +606,8 @@ pool.clear();
 
 const pMotes = pool.spawn(0, 10, 10, 0.1, -0.1, 5, 5000, 255, 255, 255);
 const pStars = pool.spawn(1, 20, 20, 0.2, -0.2, 6, 6000, 200, 220, 255);
-const pFireflies = pool.spawn(4, 30, 30, 0.3, -0.3, 7, 7000, 220, 255, 180);
-const pVinyl = pool.spawn(5, 40, 40, 0.4, -0.4, 8, 8000, 150, 150, 150);
+const pBokeh = pool.spawn(2, 30, 30, 0.3, -0.3, 7, 7000, 220, 255, 180);
+const pFireflies = pool.spawn(3, 40, 40, 0.4, -0.4, 8, 8000, 255, 230, 120);
 
 assert.strictEqual(pool.count, 4);
 pool.recycle(pStars);
@@ -627,7 +629,7 @@ particleEngine.render(mockCtx, 800, 600, 16.6);
 pass('Particle engine renders frame updates across active types');
 
 // 6.2 Phase 6: Continuous Spawning, Instant Reseeding & 'none' Handling
-for (const pType of ['motes', 'stars', 'bokeh', 'ripples', 'fireflies', 'vinyl']) {
+for (const pType of ['motes', 'stars', 'bokeh', 'fireflies', 'embers']) {
   particleEngine.options.particleType = pType;
   particleEngine.reseed(800, 600);
   assert(particleEngine.pool.count > 0, `Particle type '${pType}' must spawn active particles on reseed`);
@@ -641,7 +643,7 @@ particleEngine.reseed(800, 600);
 assert.strictEqual(particleEngine.pool.count, 0, 'Particle type "none" must clear particle pool');
 particleEngine.render(mockCtx, 800, 600, 16.6);
 assert.strictEqual(particleEngine.pool.count, 0, 'Particle type "none" must skip drawing and maintain 0 count');
-pass('All particle types (motes, stars, bokeh, ripples, fireflies, vinyl, none) spawn, reseed, and render verified');
+pass('All curated particle types (motes, stars, bokeh, fireflies, none) spawn, reseed, and render verified');
 
 
 // =============================================================================

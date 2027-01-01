@@ -38,6 +38,7 @@ function createMockCanvas() {
   let fillRectCalls = 0;
   let lastFillStyle = null;
   let scaleCalls = 0;
+  let rotateCalls = 0;
   let lastStopCount = 0;
   let linearGradCalls = 0;
   const ctx = {
@@ -61,6 +62,7 @@ function createMockCanvas() {
     save() {},
     restore() {},
     translate() {},
+    rotate() { rotateCalls++; },
     scale() { scaleCalls++; },
     fillRect() { fillRectCalls++; },
   };
@@ -70,9 +72,10 @@ function createMockCanvas() {
     getContext() { return ctx; },
     getFillRectCalls() { return fillRectCalls; },
     getScaleCalls() { return scaleCalls; },
+    getRotateCalls() { return rotateCalls; },
     getLastStopCount() { return lastStopCount; },
     getLinearGradCalls() { return linearGradCalls; },
-    resetCounts() { fillRectCalls = 0; scaleCalls = 0; lastStopCount = 0; linearGradCalls = 0; },
+    resetCounts() { fillRectCalls = 0; scaleCalls = 0; rotateCalls = 0; lastStopCount = 0; linearGradCalls = 0; },
     getLastFillStyle() { return lastFillStyle; },
   };
   return canvas;
@@ -281,6 +284,16 @@ function createMockCanvas() {
   assert(stHigh.posterizeBands >= 3 && stHigh.stopCount > 3, 'Posterize must quantize radial gradient into contour stops');
   assert.strictEqual(stHigh.warpActive, true, 'beatWarp > 0 must enable warp transform');
   assert(fxCanvas.getScaleCalls() > 0, 'beatWarp > 0 must invoke ctx.scale');
+  assert(fxCanvas.getRotateCalls() > 0, 'beatWarp > 0 must invoke ctx.rotate for liquid ribbon distortion');
+
+  // Beat movement & warp surge phase even when bgSpeed is 0
+  const beatSurgeCanvas = createMockCanvas();
+  const beatSurgeRenderer = createBackdropMeshRenderer(beatSurgeCanvas);
+  beatSurgeRenderer.step(100, { isPlaying: true, bgSpeed: 0, beatEnergy: 0.8, beatWarp: 0 });
+  assert(beatSurgeRenderer.getPhase() > 0.1, 'beatEnergy > 0 must surge mesh phase even when bgSpeed is 0');
+  const phaseAfterBeat = beatSurgeRenderer.getPhase();
+  beatSurgeRenderer.step(100, { isPlaying: true, bgSpeed: 0, beatEnergy: 0, beatWarp: 0.8 });
+  assert(beatSurgeRenderer.getPhase() > phaseAfterBeat, 'beatWarp > 0 must advance warp phase even when bgSpeed is 0');
   console.log('[PASS] contrast, blur, posterize, beatEnergy, and beatWarp measurably alter output');
 
   // 8. markDirty() triggers 1 immediate redraw when paused or under reducedMotion, then parks again

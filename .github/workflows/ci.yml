@@ -134,6 +134,9 @@ jobs:
         with:
           workspaces: rust-host
 
+      - name: Run Clippy lints (strict)
+        run: cargo clippy --all-targets -- -D warnings
+
       - name: Run Rust host tests (release)
         run: cargo test --release
 

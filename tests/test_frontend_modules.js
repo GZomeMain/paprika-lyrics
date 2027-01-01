@@ -119,6 +119,12 @@ async function main() {
   sandbox.globalThis = sandbox;
 
   const ctx = vm.createContext(sandbox);
+  for (const scriptName of ['customization.js', 'customization_modules.js']) {
+    const scriptPath = path.join(rootDir, 'ui', scriptName);
+    if (fs.existsSync(scriptPath)) {
+      vm.runInContext(fs.readFileSync(scriptPath, 'utf8'), ctx, { filename: `ui/${scriptName}` });
+    }
+  }
   vm.runInContext(bundleCode, ctx, { filename: 'ui/app.js' });
   console.log('[PASS] Compiled ui/app.js executes cleanly with zero TDZ/ReferenceErrors');
 
@@ -141,16 +147,20 @@ async function main() {
   assert.strictEqual(typeof sandbox.toggleAudioReactiveMode, 'function', 'window.toggleAudioReactiveMode must be registered');
   console.log(`[PASS] All ${ipcMod.HOST_IPC_ENTRYPOINTS.length} Python->JS window.* IPC entrypoints verified on compiled bundle`);
 
-  // 3b. Verify every inline HTML handler matching a legacy-app.js top-level fn is exported on window
+  // 3b. Verify EVERY inline HTML handler call in ui/index.html is exposed on window in bundled ui/app.js
   const html = fs.readFileSync(path.join(rootDir, 'ui', 'index.html'), 'utf8');
-  const legacySrc = fs.readFileSync(path.join(rootDir, 'frontend', 'src', 'legacy-app.js'), 'utf8');
-  const topFuncs = new Set([...legacySrc.matchAll(/^function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm)].map((m) => m[1]));
+  const jsKeywordsAndBuiltins = new Set([
+    'if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'void',
+    'Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite',
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+  ]);
   const inlineHandlers = new Set();
   for (const m of html.matchAll(/\bon(?:click|change|input|keydown|keyup|mousedown|mouseup|submit|focus|blur|dblclick)\s*=\s*"([^"]*)"/g)) {
-    for (const c of m[1].matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
-      if (topFuncs.has(c[1])) inlineHandlers.add(c[1]);
+    for (const c of m[1].matchAll(/(?<![.\w$])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+      if (!jsKeywordsAndBuiltins.has(c[1])) inlineHandlers.add(c[1]);
     }
   }
+  assert(inlineHandlers.size > 0, 'Expected to find inline HTML handlers in ui/index.html');
   const missingInline = [...inlineHandlers].filter((name) => typeof sandbox[name] !== 'function');
   assert.strictEqual(
     missingInline.length,

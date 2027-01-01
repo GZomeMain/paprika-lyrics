@@ -7,7 +7,15 @@
 //! `tao::window::Window::set_ignore_cursor_events`), and `WS_EX_LAYERED`
 //! always initializes `SetLayeredWindowAttributes` immediately.
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use windows::core::HSTRING;
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT,
+    WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
     DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -15,14 +23,19 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    INFINITE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, PostMessageW, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTCAPTION, LWA_ALPHA,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
-    WM_NCLBUTTONDOWN, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-    WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, MessageBoxW, PostMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GWL_EXSTYLE, GWL_STYLE, HTCAPTION, LWA_ALPHA, MB_ICONERROR, MB_OK, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WM_NCLBUTTONDOWN, WS_BORDER,
+    WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 const DWMWCP_DONOTROUND: u32 = 1;
@@ -315,4 +328,176 @@ pub fn is_cursor_inside_window(raw_hwnd: isize) -> bool {
         }
     }
     pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+}
+
+/// Restores (if minimized) and foregrounds the top-level window.
+pub fn focus_window(raw_hwnd: isize) {
+    let hwnd = to_hwnd(raw_hwnd);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Holds a named Win32 mutex and wake event alive for the lifetime of the process.
+pub struct SingleInstanceGuard {
+    mutex: HANDLE,
+    wake_event: HANDLE,
+    shutdown: Arc<AtomicBool>,
+    waiter: Option<JoinHandle<()>>,
+}
+
+impl SingleInstanceGuard {
+    /// Spawns a zero-CPU blocking waiter on the named wake event so a second
+    /// launch routes through the primary instance's event loop (keeping tray,
+    /// visibility, and audio state in sync).
+    pub fn start_wake_listener<F>(&mut self, on_wake: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+        if self.wake_event.is_invalid() || self.waiter.is_some() {
+            return;
+        }
+        let raw_ev = self.wake_event.0 as isize;
+        let shutdown = self.shutdown.clone();
+        self.waiter = thread::Builder::new()
+            .name("paprika-single-instance".to_string())
+            .spawn(move || {
+                let ev = HANDLE(raw_ev as *mut core::ffi::c_void);
+                while !shutdown.load(Ordering::Relaxed) {
+                    let res = unsafe { WaitForSingleObject(ev, INFINITE) };
+                    if shutdown.load(Ordering::Relaxed) || res != WAIT_OBJECT_0 {
+                        break;
+                    }
+                    on_wake();
+                }
+            })
+            .ok();
+    }
+
+    /// Signals and joins the wake listener thread before handles are closed.
+    pub fn shutdown(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.wake_event);
+            }
+        }
+        if let Some(handle) = self.waiter.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        self.shutdown();
+        if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.wake_event);
+            }
+        }
+        if !self.mutex.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.mutex);
+            }
+        }
+    }
+}
+
+/// Acquires a named Win32 mutex and auto-reset wake event to enforce a single
+/// running instance. Returns `None` if an instance is already running after
+/// signaling the existing instance (falling back to `FindWindowW` if needed).
+pub fn acquire_single_instance(
+    mutex_name: &str,
+    event_name: &str,
+    window_title: &str,
+) -> Option<SingleInstanceGuard> {
+    let name = HSTRING::from(mutex_name);
+    let ev_name = HSTRING::from(event_name);
+    let handle = match unsafe { CreateMutexW(None, false, &name) } {
+        Ok(h) => h,
+        // If mutex creation unexpectedly fails, avoid blocking app startup.
+        Err(_) => {
+            return Some(SingleInstanceGuard {
+                mutex: HANDLE::default(),
+                wake_event: HANDLE::default(),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                waiter: None,
+            });
+        }
+    };
+    let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if already_exists {
+        unsafe {
+            let _ = CloseHandle(handle);
+            let signaled = match OpenEventW(EVENT_MODIFY_STATE, false, &ev_name) {
+                Ok(ev) if !ev.is_invalid() => {
+                    let ok = SetEvent(ev).is_ok();
+                    let _ = CloseHandle(ev);
+                    ok
+                }
+                _ => false,
+            };
+            if !signaled {
+                let title = HSTRING::from(window_title);
+                if let Ok(hwnd) = FindWindowW(None, &title) {
+                    if !hwnd.0.is_null() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    let wake_event = unsafe { CreateEventW(None, false, false, &ev_name) }.unwrap_or_default();
+    Some(SingleInstanceGuard {
+        mutex: handle,
+        wake_event,
+        shutdown: Arc::new(AtomicBool::new(false)),
+        waiter: None,
+    })
+}
+
+/// Displays a modal Win32 error dialog so startup failures remain visible when
+/// running under `windows_subsystem = "windows"`.
+pub fn show_error_dialog(title: &str, message: &str) {
+    let title_w = HSTRING::from(title);
+    let message_w = HSTRING::from(message);
+    unsafe {
+        let _ = MessageBoxW(None, &message_w, &title_w, MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn second_instance_signals_primary_wake_listener() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let mutex_name = format!("Local\\PaprikaTestMutex_{}_{nanos}", std::process::id());
+        let event_name = format!("Local\\PaprikaTestEvent_{}_{nanos}", std::process::id());
+
+        let mut primary = acquire_single_instance(&mutex_name, &event_name, "NonExistentTitle")
+            .expect("first instance acquires guard");
+        let (tx, rx) = mpsc::channel();
+        primary.start_wake_listener(move || {
+            let _ = tx.send(());
+        });
+
+        assert!(acquire_single_instance(&mutex_name, &event_name, "NonExistentTitle").is_none());
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "primary wake listener should fire when second instance launches"
+        );
+
+        primary.shutdown();
+    }
 }

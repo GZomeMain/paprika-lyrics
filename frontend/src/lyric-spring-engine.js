@@ -17,32 +17,32 @@ export const SYLLABLE_SPRING_PRESETS = {
   apple_flow: {
     k: 115,
     c: 20.5, // zeta ~= 0.96
-    yRestRatio: -0.055,
-    yHeldRatio: -0.095,
+    yRestRatio: -0.048,
+    yHeldRatio: -0.088,
     onsetImpulseRatio: 0,
-    sNormal: 1.038,
+    sNormal: 1.030,
     sPassedActive: 1.012,
-    sPeakMax: 1.06,
+    sPeakMax: 1.055,
   },
   silk_glide: {
     k: 85,
     c: 18.44, // zeta = 1.00
-    yRestRatio: -0.045,
-    yHeldRatio: -0.08,
+    yRestRatio: -0.038,
+    yHeldRatio: -0.072,
     onsetImpulseRatio: 0,
-    sNormal: 1.028,
+    sNormal: 1.022,
     sPassedActive: 1.012,
-    sPeakMax: 1.045,
+    sPeakMax: 1.042,
   },
   kinetic_bounce: {
     k: 175,
     c: 21.7, // zeta ~= 0.82
-    yRestRatio: -0.07,
-    yHeldRatio: -0.115,
-    onsetImpulseRatio: 0.25,
-    sNormal: 1.042,
+    yRestRatio: -0.062,
+    yHeldRatio: -0.105,
+    onsetImpulseRatio: 0.14,
+    sNormal: 1.038,
     sPassedActive: 1.012,
-    sPeakMax: 1.08,
+    sPeakMax: 1.072,
   },
   minimal_fade: {
     k: 0,
@@ -121,7 +121,7 @@ export const REVEAL_FAST_SWEEP_MAX_MS = 260;
 export const REVEAL_BLOOM_MIN_DURATION_MS = 340;
 export const REVEAL_BLOOM_MAX_DURATION_MS = 900;
 export const REVEAL_BLOOM_MIN_CHARS = 3;
-export const REVEAL_BLOOM_OPACITY_END = 0.68;
+export const REVEAL_BLOOM_OPACITY_END = 0.78;
 export const REVEAL_LETTER_RISE_MIN_DURATION_MS = 900;
 export const REVEAL_LETTER_RISE_MIN_CHARS = 5;
 export const REVEAL_LETTER_RISE_MEDIAN_MULT = 1.45;
@@ -130,18 +130,18 @@ export const REVEAL_LETTER_RISE_STAGGER = 0.62;
 export const REVEAL_LETTER_RISE_WINDOW = 0.32;
 export const REVEAL_LETTER_RISE_HALF_WIDTH = 0.30;
 
-export const POP_ATTACK_SPEED_MULT = 1.45;
-export const POP_VEL_NUDGE = 5.5;
-export const POP_ENERGY_VEL_NUDGE = 4.0;
-export const BLOOM_ATTACK_SPEED_MULT = 1.28;
-export const BLOOM_SETTLE_MULT = 1.10;
-export const BLOOM_VEL_NUDGE = 6.5;
-export const BLOOM_ENERGY_VEL_NUDGE = 8.5;
-export const SWEEP_VEL_NUDGE = 10.0;
-export const SWEEP_ENERGY_VEL_NUDGE = 6.0;
+export const POP_ATTACK_SPEED_MULT = 1.15;
+export const POP_VEL_NUDGE = 1.2;
+export const POP_ENERGY_VEL_NUDGE = 1.5;
+export const BLOOM_ATTACK_SPEED_MULT = 0.92;
+export const BLOOM_SETTLE_MULT = 1.18;
+export const BLOOM_VEL_NUDGE = 0;
+export const BLOOM_ENERGY_VEL_NUDGE = 1.5;
+export const SWEEP_VEL_NUDGE = 0;
+export const SWEEP_ENERGY_VEL_NUDGE = 1.2;
 export const MAX_POP_SCALE = 1.052;
 export const MAX_POP_LIFT_RATIO = -0.070;
-export const MAX_BLOOM_SCALE = 1.072;
+export const MAX_BLOOM_SCALE = 1.062;
 export const MAX_NORMAL_SCALE = 1.055;
 export const MAX_NORMAL_LIFT_RATIO = -0.085;
 export const MAX_X_OFFSET_RATIO = 0.045;
@@ -168,6 +168,7 @@ const LETTER_RISE_PRESET_MULT = {
  * @param {boolean} [opts.reducedMotion=false]
  * @param {boolean} [opts.hasLetters=false]
  * @param {boolean} [opts.isLineSync=false]
+ * @param {boolean} [opts.isMultiSyllableWord=false]
  * @param {boolean} [opts.isAccented=false]
  * @param {boolean} [opts.isPhraseEnd=false]
  * @param {number} [opts.lineIdx]
@@ -179,7 +180,7 @@ const LETTER_RISE_PRESET_MULT = {
  * @returns {'sweep' | 'pop' | 'bloom' | 'letter-rise'}
  */
 export function pickWordRevealMode(opts = {}) {
-  if (opts.reducedMotion || opts.isLineSync || opts.hasLetters) return 'sweep';
+  if (opts.reducedMotion || opts.isLineSync || opts.hasLetters || opts.isMultiSyllableWord) return 'sweep';
 
   const override = opts.highlightReveal || 'dynamic';
   if (override === 'sweep') return 'sweep';
@@ -242,23 +243,21 @@ export function pickWordRevealMode(opts = {}) {
 }
 
 /**
- * Liquid cubic ease-out opacity curve for whole-word impact pop (`data-reveal="pop"`).
- * Reaches full opacity at `progress = 0.70` so fast 140-220ms words don't strobe-flash.
+ * Smooth Hermite opacity curve for whole-word impact pop (`data-reveal="pop"`).
+ * Reaches full opacity at `progress = 0.75` with zero initial flash.
  * @param {number} progress
  * @returns {number}
  */
 export function computeWordPopOpacity(progress) {
   const p = clamp(typeof progress === 'number' && Number.isFinite(progress) ? progress : 0, 0, 1);
   if (p <= 0) return 0;
-  if (p >= 0.70) return 1;
-  const t = p / 0.70;
-  const inv = 1 - t;
-  return 1 - inv * inv * inv;
+  if (p >= 0.75) return 1;
+  return smoothstep(0, 0.75, p);
 }
 
 /**
  * Silky Hermite smoothstep opacity curve for whole-word emphasis bloom (`data-reveal="bloom"`).
- * Gentle onset (zero strobe flash), lush mid-word glow swell, full opacity at `0.80`.
+ * Continuous from 0 (zero frame-1 jump), lush mid-word glow swell, full opacity at `0.78`.
  * @param {number} progress
  * @returns {number}
  */
@@ -266,7 +265,7 @@ export function computeWordBloomOpacity(progress) {
   const p = clamp(typeof progress === 'number' && Number.isFinite(progress) ? progress : 0, 0, 1);
   if (p <= 0) return 0;
   if (p >= REVEAL_BLOOM_OPACITY_END) return 1;
-  return 0.22 + 0.78 * smoothstep(0, REVEAL_BLOOM_OPACITY_END, p);
+  return smoothstep(0, REVEAL_BLOOM_OPACITY_END, p);
 }
 
 /**
@@ -541,7 +540,7 @@ export function resolveSyllablePreset(style = 'apple_flow', settleMs = BASELINE_
   const fastWeight = (typeof durationMs === 'number' && Number.isFinite(durationMs))
     ? computeFastWeight(durationMs)
     : 0;
-  const speedMult = 1 + 0.45 * fastWeight;
+  const speedMult = 1 + 0.30 * fastWeight;
   const f = baseF * speedMult;
   return {
     style: key,
@@ -631,31 +630,37 @@ export function computeSyllableTarget(state, opts = {}) {
   const xRatio = accent ? accent.xRatio : 0;
   const chorusBoost = (!accent && opts.isChorus) ? CHORUS_SWELL_BOOST : 1.0;
 
-  // state === 'singing': preset-aware liquid punch for `pop` words with collision-free caps.
+  // state === 'singing': preset-aware liquid punch for `pop` words with smooth onset/tail and collision-free caps.
   if (opts.revealMode === 'pop' && popEnabled) {
+    const pPop = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
+    const popRise = smoothstep(0, 0.22, pPop);
+    const popTail = 1.0 - 0.25 * smoothstep(0.80, 1.0, pPop);
+    const popEnv = popRise * popTail;
     return {
-      xTarget: clamp((xRatio * fontSize * intensity) || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
-      yTarget: clamp((preset.yRestRatio * 1.15 * fontSize * intensity * liftMult) || 0, MAX_POP_LIFT_RATIO * fontSize, 0),
-      sTarget: clamp(1.0 + (preset.sNormal - 1.0) * 1.25 * intensity * scaleMult, 1.0, MAX_POP_SCALE),
-      eTarget: clamp(1.0 * glowMult, 0, 1),
+      xTarget: clamp((xRatio * fontSize * intensity * popEnv) || 0, 0, MAX_X_OFFSET_RATIO * fontSize),
+      yTarget: clamp((preset.yRestRatio * 1.12 * fontSize * intensity * liftMult * popEnv) || 0, MAX_POP_LIFT_RATIO * fontSize, 0),
+      sTarget: clamp(1.0 + (preset.sNormal - 1.0) * 1.20 * intensity * scaleMult * popEnv, 1.0, MAX_POP_SCALE),
+      eTarget: clamp((0.25 + 0.75 * popRise) * glowMult, 0, 1),
     };
   }
 
   // state === 'singing': lush whole-word magnify & diffuse glow swell for `bloom` words.
   if (opts.revealMode === 'bloom') {
     const pBloom = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
-    const bloomEnv = 0.62 + 0.38 * smoothstep(0, 0.38, pBloom);
+    const bloomRise = smoothstep(0, 0.45, pBloom);
+    const bloomTail = 1.0 - 0.30 * smoothstep(0.75, 1.0, pBloom);
+    const bloomEnv = bloomRise * bloomTail;
     const liftTarget = popEnabled
-      ? clamp((preset.yRestRatio * 1.10 * fontSize * intensity * liftMult * bloomEnv) || 0, MAX_NORMAL_LIFT_RATIO * fontSize, 0)
+      ? clamp((preset.yRestRatio * 1.08 * fontSize * intensity * liftMult * bloomEnv) || 0, MAX_NORMAL_LIFT_RATIO * fontSize, 0)
       : 0;
     const scaleTarget = (popEnabled || stretchEnabled)
-      ? clamp(1.0 + (preset.sPeakMax - 1.0) * 1.22 * intensity * scaleMult * bloomEnv, 1.0, MAX_BLOOM_SCALE)
+      ? clamp(1.0 + (preset.sPeakMax - 1.0) * 1.15 * intensity * scaleMult * bloomEnv, 1.0, MAX_BLOOM_SCALE)
       : 1.0;
     return {
       xTarget: 0,
       yTarget: liftTarget,
       sTarget: scaleTarget,
-      eTarget: clamp(1.0 * glowMult, 0, 1),
+      eTarget: clamp((0.20 + 0.80 * bloomRise) * glowMult, 0, 1),
     };
   }
 
@@ -663,8 +668,8 @@ export function computeSyllableTarget(state, opts = {}) {
   const p = clamp(typeof opts.progress === 'number' ? opts.progress : 0, 0, 1);
   const fastWeight = computeFastWeight(dur);
   const sustainWeight = computeSustainWeight(dur);
-  const rampEnd = 0.24 - 0.12 * fastWeight;
-  const rise = p > 0 ? Math.max(fastWeight * 0.45, smoothstep(0, rampEnd, p)) : 0;
+  const rampEnd = 0.34 - 0.12 * fastWeight;
+  const rise = smoothstep(0, rampEnd, p);
 
   let xTarget = popEnabled ? (xRatio * fontSize * intensity * rise) : 0;
   const restY = popEnabled ? (preset.yRestRatio * fontSize * intensity * liftMult) : 0;
@@ -673,11 +678,11 @@ export function computeSyllableTarget(state, opts = {}) {
   const normalScale = popEnabled ? (1.0 + (preset.sNormal - 1.0) * intensity * scaleMult) : 1.0;
   let sTarget = 1.0 + (normalScale - 1.0) * rise;
 
-  let eTarget = clamp((0.75 + 0.25 * Math.max(rise, fastWeight)) * glowMult, 0, 1);
+  let eTarget = clamp((0.25 + 0.75 * rise) * glowMult, 0, 1);
 
   if (stretchEnabled && sustainWeight > 0) {
     let heldEnv = 1.0;
-    if (p < 0.35) heldEnv = smoothstep(0, 0.35, p);
+    if (p < 0.38) heldEnv = smoothstep(0, 0.38, p);
     else if (p > 0.70) heldEnv = 1.0 - 0.55 * smoothstep(0.70, 1.0, p);
 
     if (popEnabled) {
@@ -689,7 +694,16 @@ export function computeSyllableTarget(state, opts = {}) {
     const sustainScale = 1.0 + peakBonus * heldEnv;
     sTarget = Math.max(sTarget, sustainScale);
 
-    eTarget = clamp(Math.max(eTarget, (0.6 + 0.4 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
+    eTarget = clamp(Math.max(eTarget, (0.35 + 0.65 * heldEnv * sustainWeight * chorusBoost) * glowMult), 0, 1);
+  }
+
+  // Gently ease lift/scale/x partway toward baseline over the final 28% so
+  // outgoing syllables blend into incoming ones without a cliff at p = 1.0.
+  if (p > 0.72 && opts.isLineActive) {
+    const tail = smoothstep(0.72, 1.0, p) * 0.40;
+    yTarget *= (1.0 - tail);
+    sTarget = sTarget + (1.0 - sTarget) * tail;
+    xTarget *= (1.0 - tail);
   }
 
   return {
@@ -912,21 +926,23 @@ export function createLyricSpringEngine() {
     const isBloomSinging = state === 'singing' && opts.revealMode === 'bloom';
     const wasBloom = st.lastRevealMode === 'bloom' || opts.revealMode === 'bloom';
     const passedSettle = safeSettle * (1 + 0.35 * computeSustainWeight(dur)) * (wasBloom ? BLOOM_SETTLE_MULT : 1.0);
+    const attackSettle = Math.min(safeSettle, BASELINE_SETTLE_MS)
+      + Math.max(0, safeSettle - BASELINE_SETTLE_MS) * 0.25;
     const preset = state === 'passed'
       ? resolveSyllablePreset(style, passedSettle)
       : (isPopSinging
           ? resolveSyllablePreset(style, BASELINE_SETTLE_MS, opts.durationMs)
-          : resolveSyllablePreset(style, Math.min(safeSettle, BASELINE_SETTLE_MS), opts.durationMs));
+          : resolveSyllablePreset(style, attackSettle, opts.durationMs));
     let speedMult = 1.0;
     const isFastSweep = state === 'singing' && opts.revealMode === 'sweep' && dur <= REVEAL_FAST_SWEEP_MAX_MS;
     if (state === 'passed') {
-      speedMult = wasBloom ? 0.78 : 0.80;
+      speedMult = wasBloom ? 0.76 : 0.80;
     } else if (isPopSinging) {
       speedMult = POP_ATTACK_SPEED_MULT;
     } else if (isBloomSinging) {
       speedMult = BLOOM_ATTACK_SPEED_MULT;
     } else if (isFastSweep) {
-      speedMult = 1.25;
+      speedMult = 1.08;
     } else if (Number.isInteger(opts.lineIdx) && Number.isInteger(opts.wordIdx)) {
       const accent = pickWordAccent(/** @type {number} */ (opts.lineIdx), /** @type {number} */ (opts.wordIdx), {
         isChorus: Boolean(opts.isChorus),
@@ -950,26 +966,24 @@ export function createLyricSpringEngine() {
     st.sTarget = sTarget;
     st.eTarget = eTarget;
 
-    // Gentle critically-damped velocity nudge for `pop`, `bloom`, and `sweep`/`letter-rise` words (zero overshoot).
+    // Keep onset critically damped with zero harsh velocity kicks on sweep/bloom.
     const progress = typeof opts.progress === 'number' && Number.isFinite(opts.progress) ? clamp(opts.progress, 0, 1) : 0;
     if (isPopSinging && prevState !== 'singing' && opts.syllablePopEnabled !== false && intensity > 0) {
-      st.vy -= Math.abs(yTarget) * POP_VEL_NUDGE;
-      st.vs += (sTarget - 1.0) * POP_VEL_NUDGE;
+      const popLift = Math.abs(clamp(preset.yRestRatio * 1.12 * fontSize * intensity, MAX_POP_LIFT_RATIO * fontSize, 0));
+      const popScaleBonus = clamp((preset.sNormal - 1.0) * 1.20 * intensity, 0, MAX_POP_SCALE - 1.0);
+      st.vy -= popLift * POP_VEL_NUDGE;
+      st.vs += popScaleBonus * POP_VEL_NUDGE;
       st.ve = Math.max(st.ve, (eTarget - st.e) * POP_ENERGY_VEL_NUDGE);
     } else if (isBloomSinging && prevState !== 'singing' && (opts.syllablePopEnabled !== false || opts.syllableStretchEnabled !== false) && intensity > 0) {
-      st.e = Math.max(st.e, 0.55);
-      st.vy -= Math.abs(yTarget) * BLOOM_VEL_NUDGE;
-      st.vs += (sTarget - 1.0) * BLOOM_VEL_NUDGE;
       st.ve = Math.max(st.ve, (eTarget - st.e) * BLOOM_ENERGY_VEL_NUDGE);
-    } else if (state === 'singing' && prevState !== 'singing' && opts.syllablePopEnabled !== false && intensity > 0 && progress > 0) {
-      const restLift = Math.abs(clamp(preset.yRestRatio * fontSize * intensity, MAX_NORMAL_LIFT_RATIO * fontSize, 0));
-      const normalBonus = clamp((preset.sNormal - 1.0) * intensity, 0, MAX_NORMAL_SCALE - 1.0);
-      st.vy -= restLift * SWEEP_VEL_NUDGE;
-      st.vs += normalBonus * SWEEP_VEL_NUDGE;
-      st.ve = Math.max(st.ve, (eTarget - st.e) * SWEEP_ENERGY_VEL_NUDGE);
-    } else if (preset.onsetImpulseRatio > 0 && prevState !== 'singing' && state === 'singing' && opts.syllablePopEnabled !== false) {
-      // Onset velocity kick is 0 for apple_flow & silk_glide; tiny nudge only for kinetic_bounce.
-      st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
+    } else if (state === 'singing' && prevState !== 'singing' && opts.syllablePopEnabled !== false && intensity > 0) {
+      if (progress > 0) {
+        st.ve = Math.max(st.ve, (eTarget - st.e) * SWEEP_ENERGY_VEL_NUDGE);
+      }
+      if (preset.onsetImpulseRatio > 0) {
+        // Onset velocity kick is 0 for apple_flow & silk_glide; gentle nudge only for kinetic_bounce.
+        st.vy -= preset.onsetImpulseRatio * fontSize * intensity;
+      }
     }
     st.prevState = state;
     active.add(sylDom);
@@ -1029,8 +1043,8 @@ export function createLyricSpringEngine() {
         st.vs += as * h;
         st.s += st.vs * h;
 
-        const ke = st.eTarget > st.e ? k * 3.0 : k;
-        const ce = st.eTarget > st.e ? c * Math.SQRT2 * 1.22474487139 : c; // sqrt(3) preserves exact zeta
+        const ke = st.eTarget > st.e ? k * 1.5 : k;
+        const ce = st.eTarget > st.e ? c * 1.22474487139 : c; // sqrt(1.5) preserves exact zeta
         const ae = -ke * (st.e - st.eTarget) - ce * st.ve;
         st.ve += ae * h;
         st.e += st.ve * h;

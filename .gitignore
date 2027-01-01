@@ -50,3 +50,12 @@ dist-onefile/
 
 # Node build/typecheck tooling (devDependencies only; ui/app.js is compiled output).
 node_modules/
+
+# Rust host runtime state, caches, and portable/scratch artifacts.
+user_state.json
+lyrics_cache.json
+amll_index.jsonl
+amll_index.meta.json
+dist-portable/
+.cloud-attachments/
+.tmp.drive*
