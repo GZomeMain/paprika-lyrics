@@ -1165,9 +1165,9 @@ async function run(label) {
   }
   const starts = momentStarts(fixtureLines, fixturePlan);
   result.momentStarts = starts.map((m) => m.kind + '@' + m.ms);
-  // In track order, not grouped by kind: under MIN_MOMENT_SEP_MS (22s), drop@20000 suppresses nearby hooks.
+  // In track order, not grouped by kind: under MIN_MOMENT_SEP_MS (12s), hook@2000, drop@20000, and hook@40000 are all spaced >= 12s apart.
   if (JSON.stringify(result.momentStarts) !==
-      JSON.stringify(['drop@20000'])) {
+      JSON.stringify(['hook@2000', 'drop@20000', 'hook@40000'])) {
     problems.push('moment starts are ' + result.momentStarts.join(','));
   }
   // A hook arriving inside an open drop is the drop, not a second moment.
@@ -1177,11 +1177,11 @@ async function run(label) {
   if (JSON.stringify(result.momentHookInsideDrop) !== JSON.stringify(['drop'])) {
     problems.push('a hook inside a drop fired again: ' + result.momentHookInsideDrop.join(','));
   }
-  // No plan: hooks still arrive, at a neutral strength, with a fixed hold (spaced by MIN_MOMENT_SEP_MS).
+  // No plan: hooks still arrive, at a neutral strength, with a fixed hold (spaced by MIN_MOMENT_SEP_MS = 12s).
   const noPlan = momentStarts(fixtureLines, null);
   result.momentStartsWithoutPlan = noPlan.map((m) => m.kind + '@' + m.ms);
   result.momentNeutralStrength = noPlan.every((m) => m.strength > 0 && m.strength <= 1);
-  if (result.momentStartsWithoutPlan.length !== 2 || !result.momentNeutralStrength) {
+  if (result.momentStartsWithoutPlan.length !== 3 || !result.momentNeutralStrength) {
     problems.push('hooks do not survive a track with no plan: ' +
       result.momentStartsWithoutPlan.join(','));
   }
