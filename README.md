@@ -11,7 +11,6 @@ Bring an Apple Music-style animated lyrics overlay to whatever your PC is playin
 [![CI](https://github.com/GZomeMain/paprika-lyrics/actions/workflows/ci.yml/badge.svg)](https://github.com/GZomeMain/paprika-lyrics/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/GZomeMain/paprika-lyrics?color=purple&label=Release)](https://github.com/GZomeMain/paprika-lyrics/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/GZomeMain/paprika-lyrics/total?color=purple&label=Downloads)](https://github.com/GZomeMain/paprika-lyrics/releases)
-[![Rust](https://img.shields.io/badge/Rust-wry%20%C2%B7%20tao%20%C2%B7%20windows--rs-orange.svg)](#️-architecture--building-locally)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#-quick-start)
 
 [**⬇️ Download Latest Release (v0.4.0)**](https://github.com/GZomeMain/paprika-lyrics/releases/latest) · [Features](#-features) · [Supported Players](#-supported-players) · [Quick Start](#-quick-start) · [Controls](#️-controls--shortcuts) · [FAQ](#-faq--troubleshooting)
